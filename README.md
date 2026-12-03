@@ -9,5 +9,6 @@ An open-source, API-first, headless, self-hostable agent management server built
 - [Documentation index](docs/README.md)
 - [Offline architecture atlas](docs/atlas.html)
 - [System context](docs/architecture/context.md)
-- [KasiTek integration contract](docs/integration/kasitek.md)
+- [Application integration contract](docs/integration/application-integration.md)
+- [Example integration: KasiTek Platform](docs/integration/kasitek.md)
 - [Contributing](CONTRIBUTING.md)

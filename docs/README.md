@@ -22,7 +22,8 @@ Start with system context and component architecture, then the execution flow an
 
 ## Integration
 
-- [KasiTek integration](integration/kasitek.md)
+- [Application integration](integration/application-integration.md)
+- [Example integration: KasiTek Platform](integration/kasitek.md)
 
 ## Research
 

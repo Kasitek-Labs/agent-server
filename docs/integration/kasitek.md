@@ -1,19 +1,13 @@
-# KasiTek integration
+# Example integration: KasiTek Platform
 
-> Status: proposed v0.1. Validate against implementation as it evolves.
+> Status: proposed v0.1. Illustrative example of a host application consuming the generic [Application integration contract](application-integration.md).
 
-KasiTek builds directly on the Agent Server public API and client SDK. Its backend manages business users, billing, domain-specific workflows and tools; the server manages generic agents and executions. The management UI is another API consumer, not a required runtime dependency.
+KasiTek Platform is one example of a commercial host application built on Agent Server. It uses the exact same public API, TypeScript SDK, SSE/webhook streams and custom tool provider contract available to any third-party adopter—with no privileged integration path and no direct access to Agent Server or Execution Engine databases.
 
-## Contract surface
-- Versioned REST API and TypeScript SDK for agents, deployments, conversations and runs.
-- SSE for live responses and run events; signed webhooks for asynchronous notifications.
-- Scoped custom tool endpoints for inventory, bookings, campaigns and other business operations.
-- Tenant/service identity mapping and explicit grants; no direct database access by KasiTek.
+## How KasiTek maps onto the public contract
+- **Identity & tenancy**: KasiTek's backend authenticates as a service principal (or delegates verified business-user identity); Agent Server resolves tenant boundaries and capability grants server-side.
+- **Agent lifecycle**: KasiTek creates drafts, attaches scoped tool/knowledge references and publishes immutable versions via the public Management API.
+- **Runs & streaming**: KasiTek submits runs with scoped idempotency keys via the Run API and consumes live provisional responses over SSE plus signed webhooks for asynchronous updates.
+- **Domain tools**: KasiTek exposes scoped custom tool endpoints (inventory, bookings, campaigns) that Agent Server workers invoke only when authorized by the run's grants.
 
-Use a mock KasiTek client in integration tests. Pin a compatible server version and run consumer contract tests before releases. A minimal self-hosted reference deployment should work independently of the commercial application.
-
-## Diagram
-
-![KasiTek integration](../diagrams/09-integration.svg)
-
-[Editable Mermaid source](../diagrams/09-integration.mmd) · [Documentation index](../README.md)
+[Application integration contract](application-integration.md) · [Documentation index](../README.md)

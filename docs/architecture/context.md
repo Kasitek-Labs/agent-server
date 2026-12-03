@@ -2,11 +2,11 @@
 
 > Status: proposed v0.1. Validate against implementation as it evolves.
 
-Agent Server is an API-first, headless, self-hostable agent management application. It is the open-source foundation on which the commercial KasiTek product builds. Its optional management UI and KasiTek both consume the public contract; neither needs direct access to engine storage or internal worker protocols.
+Agent Server is an open-source, API-first, headless, self-hostable agent management application built by KasiTek Labs for any host or client application. Both its optional management UI and integrating host applications (such as KasiTek Platform or third-party SaaS apps) consume the same public contract; none require privileged paths, direct database access or internal worker protocols.
 
-The server owns generic management, capability configuration and run-facing APIs. Workers embed the TypeScript Agent Runtime and communicate with the independent Rust Execution Engine. The engine owns workload coordination and durable state. Business rules, subscriptions and business-specific tools remain in KasiTek.
+The server owns generic agent management, capability configuration and run-facing APIs. Workers embed the TypeScript Agent Runtime and communicate with the independent Rust Execution Engine. The engine owns workload coordination and durable state. Domain logic, billing and application-specific tools remain in the consuming host application.
 
-The server should be deployable without KasiTek and should not require a particular business domain.
+The server is designed to be adopted and deployed standalone without requiring any specific business domain or external platform.
 
 ## Diagram
 

@@ -9,7 +9,7 @@
 | Execution progress, attempts, retries and timers | Execution Engine |
 | Knowledge documents and indexes | Application-managed capability provider |
 | Semantic memory | Scoped memory provider |
-| Business records and billing | KasiTek |
+| Application domain records and billing | Consuming host application |
 
 Redis is optional and non-authoritative for durable records. Workers use scoped repositories or interfaces; the engine does not query application tables. Keep secret references separate from secret values. Define retention, deletion, migration and backup policies per store, and reconciliation for derived views.
 

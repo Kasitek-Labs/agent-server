@@ -6,7 +6,7 @@ Study self-hostable agent platforms such as Dify, Flowise and n8n as integration
 
 | Hypothesis | Experiment |
 |---|---|
-| Thin API minimizes integration complexity | Implement a mock KasiTek client using only public contracts |
+| Thin API minimizes integration complexity | Implement a mock host application client using only public contracts |
 | Separate workers improve isolation | Compare API tail latency under saturated execution load |
 | Reliable submission closes cross-store gaps | Inject crashes around outbox and result projection |
 | Optional infrastructure reduces deployment cost | Compare minimal deployment with caching enabled under equal workloads |

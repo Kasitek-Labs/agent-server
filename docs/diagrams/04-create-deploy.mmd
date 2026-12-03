@@ -1,20 +1,20 @@
 sequenceDiagram
- participant K as KasiTek
+ participant C as Client app
  participant A as Agent API
  participant R as Registry
  participant C as Capability store
  participant D as App DB
- K->>A: Create draft
+ C->>A: Create draft
  A->>R: Authorize and validate
  R->>D: Persist draft
  D-->>R: Draft ID
  R-->>A: Draft created
- A-->>K: Agent ID
- K->>A: Attach tools and knowledge
+ A-->>C: Agent ID
+ C->>A: Attach tools and knowledge
  A->>C: Validate grants and references
  C-->>A: Approved references
- K->>A: Publish version
+ C->>A: Publish version
  A->>R: Freeze configuration
  R->>D: Commit immutable version
  D-->>A: Version ID
- A-->>K: Deployment ID
+ A-->>C: Deployment ID
