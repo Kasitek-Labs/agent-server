@@ -1,0 +1,13 @@
+flowchart TD
+ API --> I[Identity and policy]
+ I --> A[Agent registry]
+ I --> C[Capability management]
+ I --> H[Conversations]
+ A --> R[Run management]
+ R --> E[Execution Engine]
+ R --> V[Event delivery]
+ V --> O[Observability]
+ C --> S[(Application storage)]
+ H --> S
+ R --> S
+ R --> W[Worker integration]

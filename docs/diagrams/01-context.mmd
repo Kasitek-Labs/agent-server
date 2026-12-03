@@ -1,0 +1,8 @@
+flowchart TD
+ K[KasiTek Platform] --> A[Agent Server API]
+ U[Management UI] --> A
+ X[Other apps] --> A
+ A --> S[(Application storage)]
+ A --> E[Execution Engine]
+ E <--> W[Agent workers]
+ A <--> W

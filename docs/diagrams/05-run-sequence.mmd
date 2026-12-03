@@ -1,0 +1,22 @@
+sequenceDiagram
+ participant K as KasiTek
+ participant A as Agent API
+ participant D as App storage
+ participant E as Engine
+ participant W as Worker / runtime
+ participant P as Providers
+ K->>A: POST /runs + request key
+ A->>D: Commit run + outbox
+ D-->>A: Run ID
+ A-->>K: 202 Accepted
+ A->>E: Submit idempotent work
+ E->>W: Dispatch / claim
+ W->>D: Scoped configuration and history
+ D-->>W: Version and context inputs
+ W->>P: Retrieve context and call model
+ P-->>W: Tool request
+ W->>P: Authorized tool and model loop
+ P-->>W: Final answer
+ W->>E: Commit completion
+ W->>A: Publish result / events
+ A-->>K: SSE / webhook / status

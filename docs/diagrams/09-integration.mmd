@@ -1,0 +1,8 @@
+flowchart TD
+ UX[KasiTek UX] --> B[Business backend]
+ B --> M[Agent management API]
+ B --> R[Run API]
+ V[Event delivery] --> B
+ R --> E[Execution Engine]
+ E <--> W[Worker runtime]
+ W --> T[KasiTek business tools]

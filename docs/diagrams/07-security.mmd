@@ -1,0 +1,7 @@
+flowchart TD
+ K[KasiTek backend] --> A[Authentication]
+ A --> P[Authorization]
+ P --> E[Engine]
+ E <--> W[Worker runtime]
+ W --> S[Secret provider]
+ W --> T[Tool / knowledge authorization]

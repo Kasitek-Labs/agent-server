@@ -1,0 +1,12 @@
+flowchart TD
+ C[Clients] --> A[Agent Server replicas]
+ A --> DB[(Application DB)]
+ A <--> R[(Optional Redis: cache / rate limits / SSE fanout)]
+ W1 -. live deltas .-> R
+ W2 -. live deltas .-> R
+ A --> E[Execution Engine]
+ E --> ES[(Engine storage)]
+ E <--> W1[Worker A]
+ E <--> W2[Worker B through N]
+ W1 --> P[External providers]
+ W2 --> P
