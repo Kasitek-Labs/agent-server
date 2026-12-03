@@ -106,7 +106,7 @@
  R --&gt; E[Execution Engine]
  E &lt;--&gt; W[Worker runtime]
  W --&gt; T[KasiTek business tools]
-</pre></details></section></main></div></div><div id="documentation-view" role="tabpanel" aria-labelledby="tab-docs" hidden><div class="doc-layout"><nav class="doc-nav" aria-label="Documentation"><b>Architecture</b><a href="#doc-architecture-context">System context</a><a href="#doc-architecture-components">Component architecture</a><a href="#doc-architecture-containers">Deployment topology</a><a href="#doc-architecture-concepts">Concepts and public contracts</a><a href="#doc-architecture-data-ownership">Data ownership</a><a href="#doc-architecture-security">Security and trust boundaries</a><b>Execution</b><a href="#doc-execution-create-deploy">Create and deploy an agent</a><a href="#doc-execution-execution-flow">End-to-end execution</a><a href="#doc-execution-lifecycle">Run lifecycle</a><b>Integration</b><a href="#doc-integration-kasitek">Application integration</a><b>Research</b><a href="#doc-research-plan">Research plan</a><b>Benchmarks</b><a href="#doc-benchmarks-methodology">Benchmark methodology</a><b>Verification</b><a href="#doc-verification-test-strategy">Verification and roadmap</a><b>Decisions</b><a href="#doc-decisions-README">Architecture decisions</a><b>Contributing</b><a href="#doc-contributing-documentation">Contributor guide to the architecture</a></nav><main class="doc-content"><article class="doc-page" id="doc-architecture-context"><div class="path">docs/architecture/context.md · Proposed v0.1</div><h1>System context</h1>
+</pre></details></section></main></div></div><div id="documentation-view" role="tabpanel" aria-labelledby="tab-docs" hidden><div class="doc-layout"><nav class="doc-nav" aria-label="Documentation"><b>Architecture</b><a href="#doc-architecture-context">System context</a><a href="#doc-architecture-components">Component architecture</a><a href="#doc-architecture-containers">Deployment topology</a><a href="#doc-architecture-concepts">Concepts and public contracts</a><a href="#doc-architecture-data-ownership">Data ownership</a><a href="#doc-architecture-security">Security and trust boundaries</a><b>Execution</b><a href="#doc-execution-create-deploy">Create and deploy an agent</a><a href="#doc-execution-execution-flow">End-to-end execution</a><a href="#doc-execution-lifecycle">Run lifecycle</a><b>Integration</b><a href="#doc-integration-kasitek">Application integration</a><b>Verification</b><a href="#doc-verification-test-strategy">Verification</a><b>Decisions</b><a href="#doc-decisions-README">Architecture decisions</a><b>Contributing</b><a href="#doc-contributing-documentation">Contributor guide to the architecture</a></nav><main class="doc-content"><article class="doc-page" id="doc-architecture-context"><div class="path">docs/architecture/context.md · Proposed v0.1</div><h1>System context</h1>
 <p>Agent Server is an open-source, API-first, headless, self-hostable agent management application built by KasiTek Labs for any host or client application. Both its optional management UI and integrating host applications (such as KasiTek Platform or third-party SaaS apps) consume the same public contract; none require privileged paths, direct database access or internal worker protocols.</p>
 <p>The server owns generic agent management, capability configuration and run-facing APIs. Workers embed the TypeScript Agent Runtime and communicate with the independent Rust Execution Engine. The engine owns workload coordination and durable state. Domain logic, billing and application-specific tools remain in the consuming host application.</p>
 <p>The server is designed to be adopted and deployed standalone without requiring any specific business domain or external platform.</p>
@@ -264,42 +264,7 @@
 <li>Tenant/service identity mapping and explicit grants; no direct database access by consuming applications.</li>
 </ul>
 <p>Use a mock host-application client in integration tests. Pin a compatible server version and run consumer contract tests before releases. A minimal self-hosted reference deployment works standalone without any external platform.</p>
-<a class="diagram-link" href="#09-integration">View corresponding diagram →</a></article><article class="doc-page" id="doc-research-plan"><div class="path">docs/research/plan.md · Proposed v0.1</div><h1>Research plan</h1>
-<p>Study self-hostable agent platforms such as Dify, Flowise and n8n as integration and deployment references, not as feature parity targets. Study OpenAI Agents SDK + Temporal as an independent reference stack. Verify license and version constraints before borrowing implementation ideas.</p>
-<table>
-<thead>
-<tr>
-  <th>Hypothesis</th>
-  <th>Experiment</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-  <td>Thin API minimizes integration complexity</td>
-  <td>Implement a mock host application client using only public contracts</td>
-</tr>
-<tr>
-  <td>Separate workers improve isolation</td>
-  <td>Compare API tail latency under saturated execution load</td>
-</tr>
-<tr>
-  <td>Reliable submission closes cross-store gaps</td>
-  <td>Inject crashes around outbox and result projection</td>
-</tr>
-<tr>
-  <td>Optional infrastructure reduces deployment cost</td>
-  <td>Compare minimal deployment with caching enabled under equal workloads</td>
-</tr>
-</tbody>
-</table>
-<h2>Research workflow</h2>
-<p>Record a question, competing designs, hypothesis, baseline, workload, acceptance criterion and result. Publish failures and limitations alongside improvements. No performance claim is accepted without reproducible measurements.</p>
-</article><article class="doc-page" id="doc-benchmarks-methodology"><div class="path">docs/benchmarks/methodology.md · Proposed v0.1</div><h1>Benchmark methodology</h1>
-<p>Measure API acceptance latency, end-to-end latency, time to first token, SSE delivery lag, webhook retry behavior, reconciliation lag, CPU/RSS of the whole stack, throughput and cost per successful run. Include agent creation, publishing, concurrent runs and restart scenarios. Separate scripted-provider overhead from real-model latency; verify that public state converges after failure.</p>
-<h2>Reproducibility</h2>
-<p>Pin commits, runtime versions, hardware, deployment settings, dataset and random seeds where relevant. Warm up, repeat trials, report sample counts and distributions, and retain raw machine-readable results. Avoid comparing different guarantees or hiding error rates. Use a dedicated measurement environment for release claims; CI smoke checks are not authoritative performance measurements. Record results under <code>benchmarks/</code> only after an actual experiment.</p>
-</article><article class="doc-page" id="doc-verification-test-strategy"><div class="path">docs/verification/test-strategy.md · Proposed v0.1</div><h1>Verification and roadmap</h1>
-<p>Start with create/publish/run/status through one API and worker; integrate the minimal engine and runtime. Add tools, conversations and knowledge; add failure reconciliation and SSE; then permissions, tenant boundaries, webhooks and configurable infrastructure. Every slice is runnable via a reference client; do not build a full UI before the API contract works.</p>
+<a class="diagram-link" href="#09-integration">View corresponding diagram →</a></article><article class="doc-page" id="doc-verification-test-strategy"><div class="path">docs/verification/test-strategy.md · Proposed v0.1</div><h1>Verification</h1>
 <h2>Test pyramid</h2>
 <ul>
 <li>Unit: domain rules and transitions with deterministic fixtures.</li>
@@ -307,9 +272,8 @@
 <li>End-to-end: a minimal Agent Server deployment using the runtime and engine.</li>
 <li>Fault injection: restart, disconnect, duplicate delivery and overload.</li>
 <li>Security: adversarial inputs, denied access and resource limits.</li>
-<li>Benchmark: regression comparison against a pinned baseline.</li>
 </ul>
-<p>A slice is complete when its contract, tests, documentation and known limitations agree. Larger load tests run outside noisy PR environments. A failing correctness or security invariant blocks performance claims.</p>
+<p>A change is complete when its contract, tests, documentation and known limitations agree. A failing correctness or security invariant blocks performance claims.</p>
 </article><article class="doc-page" id="doc-decisions-README"><div class="path">docs/decisions/README.md · Proposed v0.1</div><h1>Architecture decisions</h1>
 <p>Use short numbered architecture decision records (ADRs). Status: proposed, accepted, superseded or rejected. A diagram does not constitute acceptance of a design decision.</p>
 <h2>ADR template</h2>
@@ -320,7 +284,6 @@
 <li>Consequences: benefits, costs, risks and migration implications.</li>
 <li>Verification: tests, benchmark links and review criteria.</li>
 </ul>
-<p>Initial decisions to investigate: public API contract, identity mapping, submission and reconciliation strategy, provider configuration and deployment dependencies.</p>
 </article><article class="doc-page" id="doc-contributing-documentation"><div class="path">docs/contributing/documentation.md · Proposed v0.1</div><h1>Contributor guide to the architecture</h1>
 <p>Begin with system context and components, then read the primary execution journey. Read the relevant lifecycle, security and dependency/data ownership pages before changing a module. Use diagrams as a map, not a substitute for tests or code.</p>
 <h2>Documentation changes</h2>

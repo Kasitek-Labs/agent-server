@@ -25,17 +25,9 @@ Start with system context and component architecture, then the execution flow an
 - [Application integration](integration/application-integration.md)
 - [Example integration: KasiTek Platform](integration/kasitek.md)
 
-## Research
-
-- [Research plan](research/plan.md)
-
-## Benchmarks
-
-- [Benchmark methodology](benchmarks/methodology.md)
-
 ## Verification
 
-- [Verification and roadmap](verification/test-strategy.md)
+- [Verification](verification/test-strategy.md)
 
 ## Decisions
 
