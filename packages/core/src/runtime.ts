@@ -7,6 +7,7 @@ import {
   type AgentSessionPort,
   type AgentSessionPolicy,
   type AgentSessionStore,
+  type ExecutionAdapter,
   type JsonValue,
   type ModelProviderPort,
   type RunEvent,
@@ -156,10 +157,11 @@ export function createSessionPort(input: {
   grants?: readonly string[];
   policy?: AgentSessionPolicy;
   onEvent?: (event: RunEvent) => void;
+  executionAdapter?: ExecutionAdapter;
 }): AgentSessionPort {
   return createLocalAgentSessionPort({
     model: input.model,
-    executionAdapter: createLocalExecutionAdapter(),
+    executionAdapter: input.executionAdapter ?? createLocalExecutionAdapter(),
     identity: { tenantId: input.tenantId, principalId: input.principalId, grants: input.grants ?? [] },
     agents: input.agents,
     ...(input.store ? { store: input.store } : {}),
