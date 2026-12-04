@@ -6,7 +6,7 @@ import { createEngineClient, EngineWorker } from "./engine-executor.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);
-await migrate(db);
+if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 const client = createEngineClient(config);
 const executor = new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) });
 const worker = new EngineWorker(client, db, executor, config.workerId);

@@ -5,6 +5,7 @@ export interface AuthContext {
   tenantId: string;
   principalId: string;
   grants: readonly string[];
+  role: "admin" | "user";
 }
 
 export function hashApiKey(key: string): string {
@@ -19,6 +20,7 @@ export async function seedIdentity(
     principalId: string;
     principalName?: string;
     grants?: readonly string[];
+    role?: "admin" | "user";
     apiKey: string;
   },
 ): Promise<void> {
@@ -28,9 +30,9 @@ export async function seedIdentity(
     [input.tenantId, input.tenantName ?? input.tenantId],
   );
   await db.query(
-    `insert into principals(id, tenant_id, name, grants) values ($1, $2, $3, $4::jsonb)
-     on conflict (id) do update set tenant_id = excluded.tenant_id, name = excluded.name, grants = excluded.grants`,
-    [input.principalId, input.tenantId, input.principalName ?? input.principalId, JSON.stringify(input.grants ?? [])],
+    `insert into principals(id, tenant_id, name, grants, role) values ($1, $2, $3, $4::jsonb, $5)
+     on conflict (id) do update set tenant_id = excluded.tenant_id, name = excluded.name, grants = excluded.grants, role = excluded.role`,
+    [input.principalId, input.tenantId, input.principalName ?? input.principalId, JSON.stringify(input.grants ?? []), input.role ?? "user"],
   );
   await db.query(
     `insert into api_keys(key_hash, tenant_id, principal_id, label)
@@ -44,11 +46,13 @@ export async function authenticate(db: Database, header: string | undefined): Pr
   if (!header?.startsWith("Bearer ")) return undefined;
   const key = header.slice("Bearer ".length).trim();
   if (!key) return undefined;
-  const row = await db.one<{ tenant_id: string; principal_id: string; grants: string[] }>(
-    `select k.tenant_id, k.principal_id, p.grants from api_keys k
+  const row = await db.one<{ tenant_id: string; principal_id: string; grants: string[]; role: string }>(
+    `select k.tenant_id, k.principal_id, p.grants, p.role from api_keys k
      join principals p on p.id = k.principal_id
      where k.key_hash = $1 and k.revoked_at is null`,
     [hashApiKey(key)],
   );
-  return row ? { tenantId: row.tenant_id, principalId: row.principal_id, grants: row.grants ?? [] } : undefined;
+  return row
+    ? { tenantId: row.tenant_id, principalId: row.principal_id, grants: row.grants ?? [], role: row.role === "admin" ? "admin" : "user" }
+    : undefined;
 }

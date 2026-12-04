@@ -2,6 +2,7 @@ import { ApprovalSuspensionSignal, type ApprovalDecision, type ApprovalRequest, 
 import type { ServerConfig } from "./config.js";
 import type { Database } from "./db.js";
 import type { LocalRunExecutor } from "./executor.js";
+import type { RunExecutor } from "./run-executor.js";
 import { EngineHttpClient, type EngineLease, type JsonValue } from "./engine-client.js";
 import { EngineRunSession } from "./engine-run-session.js";
 
@@ -11,11 +12,28 @@ export function createEngineClient(config: ServerConfig): EngineHttpClient {
     baseUrl: config.engine.baseUrl,
     token: config.engine.token,
     ...(config.engine.tenantId ? { tenantId: config.engine.tenantId } : {}),
+    ...(config.engine.workerSecret ? { workerSecret: config.engine.workerSecret } : {}),
   });
 }
 
+export class EngineRunExecutor implements RunExecutor {
+  constructor(private readonly client: EngineHttpClient) {}
+
+  async executeRun(runId: string): Promise<void> {
+    await this.client.submit(runId, runId);
+  }
+
+  async resumeRun(): Promise<void> {
+    throw new Error("Engine approvals are resumed with resolveEngineApproval");
+  }
+
+  cancelRun(runId: string, reason: string): void {
+    void this.client.cancel(runId, reason).catch(() => undefined);
+  }
+}
+
 export async function submitEngineRun(config: ServerConfig, runId: string): Promise<void> {
-  await createEngineClient(config).submit(runId, runId);
+  await new EngineRunExecutor(createEngineClient(config)).executeRun(runId);
 }
 
 export class EngineExecutionAdapter implements ExecutionAdapter {

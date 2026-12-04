@@ -53,3 +53,5 @@ export class AgentServerClient {
   cancelRun(id: string, reason?: string) { return this.request("POST", `/v1/runs/${encodeURIComponent(id)}/cancel`, { ...(reason ? { reason } : {}) }); }
   approveRun(id: string, approved: boolean, reason?: string) { return this.request("POST", `/v1/runs/${encodeURIComponent(id)}/approve`, { approved, ...(reason ? { reason } : {}) }); }
 }
+
+export * from "./generated.js";

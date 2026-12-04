@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export interface EngineLease {
@@ -27,6 +29,7 @@ export interface EngineClientOptions {
   baseUrl: string;
   token?: string;
   tenantId?: string;
+  workerSecret?: string;
 }
 
 export class EngineApiError extends Error {
@@ -40,11 +43,13 @@ export class EngineHttpClient {
   private readonly baseUrl: string;
   private readonly token?: string;
   private readonly tenantId: string;
+  private readonly workerSecret?: string;
 
   constructor(options: EngineClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.token = options.token;
     this.tenantId = options.tenantId ?? "default";
+    this.workerSecret = options.workerSecret;
   }
 
   private headers(contentType = false): Headers {
@@ -87,12 +92,31 @@ export class EngineHttpClient {
     return this.getJson(`/v1/executions/${encodeURIComponent(id)}`);
   }
 
+  private async workerPost<T>(path: string, workerId: string, body: unknown): Promise<T> {
+    const headers = this.headers(true);
+    if (this.workerSecret) {
+      const timestamp = Date.now();
+      const signature = createHmac("sha256", this.workerSecret)
+        .update(`${timestamp}\nPOST\n${path}\n${workerId}`)
+        .digest("hex");
+      headers.set("x-worker-id", workerId);
+      headers.set("x-worker-timestamp", String(timestamp));
+      headers.set("x-worker-signature", signature);
+    }
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    return this.parse<T>(response);
+  }
+
   async lease(workerId: string, leaseMs: number): Promise<EngineLease | null> {
-    return this.post("/v1/worker/lease", { worker_id: workerId, lease_ms: leaseMs });
+    return this.workerPost("/v1/worker/lease", workerId, { worker_id: workerId, lease_ms: leaseMs });
   }
 
   async heartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
-    return this.post("/v1/worker/heartbeat", { lease, lease_ms: leaseMs });
+    return this.workerPost("/v1/worker/heartbeat", lease.worker_id, { lease, lease_ms: leaseMs });
   }
 
   async getStep(id: string, key: string): Promise<EngineStepRecord | null> {
@@ -107,6 +131,10 @@ export class EngineHttpClient {
     output: JsonValue,
   ): Promise<EngineStepRecord> {
     return this.post("/v1/worker/steps", { lease, key, kind, input, output });
+  }
+
+  async cancel(id: string, reason: string): Promise<EngineExecution> {
+    return this.post(`/v1/executions/${encodeURIComponent(id)}/cancel`, { reason });
   }
 
   async complete(lease: EngineLease, output: JsonValue): Promise<EngineExecution> {

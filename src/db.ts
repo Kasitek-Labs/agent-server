@@ -43,7 +43,14 @@ export function createDatabase(connectionString: string): Database {
 }
 
 export async function migrate(db: Database): Promise<void> {
-  await db.query(`
+  await db.tx(async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('kasitek_agent_server_migrate'))");
+    await migrateWithClient(client);
+  });
+}
+
+async function migrateWithClient(client: PoolClient): Promise<void> {
+  await client.query(`
     create table if not exists tenants (
       id text primary key,
       name text not null,
@@ -54,6 +61,7 @@ export async function migrate(db: Database): Promise<void> {
       tenant_id text not null references tenants(id) on delete cascade,
       name text not null,
       grants jsonb not null default '[]',
+      role text not null default 'user',
       created_at timestamptz not null default now()
     );
     create table if not exists api_keys (
@@ -234,6 +242,8 @@ export async function migrate(db: Database): Promise<void> {
       run_id text not null references runs(id) on delete cascade,
       status text not null default 'pending',
       attempts integer not null default 0,
+      lease_owner text,
+      lease_expires_at timestamptz,
       available_at timestamptz not null default now(),
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
@@ -249,9 +259,12 @@ export async function migrate(db: Database): Promise<void> {
       primary key(tenant_id, scope, key)
     );
   `);
-  await db.query(`alter table principals add column if not exists grants jsonb not null default '[]'`);
-  await db.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
-  await db.query(`
+  await client.query(`alter table principals add column if not exists grants jsonb not null default '[]'`);
+  await client.query(`alter table principals add column if not exists role text not null default 'user'`);
+  await client.query(`alter table outbox_jobs add column if not exists lease_owner text`);
+  await client.query(`alter table outbox_jobs add column if not exists lease_expires_at timestamptz`);
+  await client.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
+  await client.query(`
     create index if not exists agents_tenant on agents(tenant_id);
     create index if not exists deployments_tenant on deployments(tenant_id);
     create index if not exists tools_tenant on tools(tenant_id);

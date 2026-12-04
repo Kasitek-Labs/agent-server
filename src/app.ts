@@ -90,7 +90,7 @@ async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promis
 
 async function sessionHandle(
   deps: AppDependencies,
-  auth: { tenantId: string; principalId: string; grants: readonly string[] },
+  auth: { tenantId: string; principalId: string; grants: readonly string[]; role: "admin" | "user" },
   sessionId: string,
 ) {
   const row = await deps.db.one<{ descriptor: AgentSessionDescriptor; conversation_id: string | null }>(
@@ -175,6 +175,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     logger: app.log,
   });
   const limiter = new FixedWindowRateLimiter();
+  const metrics = { requests: 0, errors: 0, durationMs: 0, sseConnections: 0 };
+  app.addHook("onRequest", async () => { metrics.requests += 1; });
+  app.addHook("onResponse", async (_request, reply) => {
+    metrics.durationMs += reply.elapsedTime;
+    if (reply.statusCode >= 400) metrics.errors += 1;
+  });
 
   app.get("/ui", async (_request, reply) => {
     const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
@@ -204,6 +210,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `kasitek_queue_depth ${queue?.count ?? "0"}`,
       `kasitek_conversations ${conversations?.count ?? "0"}`,
       `kasitek_sessions ${sessions?.count ?? "0"}`,
+      `kasitek_http_requests_total ${metrics.requests}`,
+      `kasitek_http_errors_total ${metrics.errors}`,
+      `kasitek_http_duration_ms_sum ${metrics.durationMs}`,
+      `kasitek_sse_connections ${metrics.sseConnections}`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -252,7 +262,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
       );
     });
-    await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+    try {
+      await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+    } catch (error) {
+      return { error: { code: "INVALID_TOOL_REFERENCE", message: error instanceof Error ? error.message : String(error) } };
+    }
     await audit(deps.db, auth, "agent.create", "agent", agentId, { versionId });
     return { id: agentId, versionId, version: 1, tenantId: auth.tenantId };
   });
@@ -329,18 +343,32 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "agent not found" } };
     }
-    const latest = await deps.db.one<{ version: number }>(
-      `select coalesce(max(version), 0) as version from agent_versions where agent_id = $1`,
-      [id],
-    );
-    const version = (latest?.version ?? 0) + 1;
+    const expectedVersion = (request.body as { expectedVersion?: number })?.expectedVersion;
+    let version = 0;
     const versionId = randomUUID();
-    await deps.db.query(
-      `insert into agent_versions(id, agent_id, version, config, config_hash)
-       values ($1, $2, $3, $4::jsonb, $5)`,
-      [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
-    );
-    await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+    try {
+      await deps.db.tx(async (client) => {
+        await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [id]);
+        const latest = await client.query<{ version: number }>(
+          `select coalesce(max(version), 0) as version from agent_versions where agent_id = $1`,
+          [id],
+        );
+        version = (latest.rows[0]?.version ?? 0) + 1;
+        if (expectedVersion !== undefined && version !== expectedVersion + 1) {
+          throw new Error(`version conflict: expected ${expectedVersion}, latest ${version - 1}`);
+        }
+        await client.query(
+          `insert into agent_versions(id, agent_id, version, config, config_hash)
+           values ($1, $2, $3, $4::jsonb, $5)`,
+          [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+        );
+        const { bindToolsWithClient } = await import("./app-bind.js");
+        await bindToolsWithClient(client, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+      });
+    } catch (error) {
+      reply.code(409);
+      return { error: { code: "VERSION_CONFLICT", message: error instanceof Error ? error.message : String(error) } };
+    }
     return { id: versionId, agentId: id, version };
   });
 
@@ -457,8 +485,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     };
   });
 
-  app.post("/v1/api-keys", async (request) => {
+  app.post("/v1/api-keys", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     const body = (request.body ?? {}) as { label?: string };
     const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
     const hash = hashApiKey(raw);
@@ -470,8 +502,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { key: raw, hash, label: body.label ?? "api-key" };
   });
 
-  app.get("/v1/api-keys", async (request) => {
+  app.get("/v1/api-keys", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     return {
       keys: await deps.db.query(
         `select key_hash, label, created_at, revoked_at from api_keys
@@ -483,6 +519,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.post("/v1/api-keys/:hash/rotate", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     const { hash } = request.params as { hash: string };
     const existing = await deps.db.one<{ principal_id: string; label: string | null }>(
       `select principal_id, label from api_keys where key_hash = $1 and tenant_id = $2 and revoked_at is null`,
@@ -506,6 +546,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.delete("/v1/api-keys/:hash", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     const { hash } = request.params as { hash: string };
     const updated = await deps.db.one(
       `update api_keys set revoked_at = now() where key_hash = $1 and tenant_id = $2 returning key_hash`,
@@ -519,8 +563,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { revoked: true, hash };
   });
 
-  app.post("/v1/secret-refs", async (request) => {
+  app.post("/v1/secret-refs", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     const body = request.body as { name?: string; provider?: string; reference?: string };
     if (!body?.name || !body.provider || !body.reference) {
       return { error: { code: "INVALID_SECRET_REF", message: "name, provider, and reference are required" } };
@@ -533,8 +581,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { id, name: body.name, provider: body.provider };
   });
 
-  app.get("/v1/secret-refs", async (request) => {
+  app.get("/v1/secret-refs", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     return {
       secretRefs: await deps.db.query(
         `select id, name, provider, reference, created_at from secret_refs where tenant_id = $1 order by name`,
@@ -713,8 +765,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { sessionId: id, status: "cancelled" };
   });
 
-  app.get("/v1/audit", async (request) => {
+  app.get("/v1/audit", async (request, reply) => {
     const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
     return {
       entries: await deps.db.query(
         `select id, action, resource_type, resource_id, metadata, created_at
@@ -913,6 +969,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!run) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    if (["completed", "failed", "cancelled", "handoff"].includes(run.status)) {
+      reply.code(409);
+      return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
     executor.cancelRun(id, body.reason ?? "Cancelled by client");
     await deps.db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [id]);
