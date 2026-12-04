@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
-import { runRetention } from "../packages/core/src/retention.js";
+import { retentionForTenant, runRetention } from "../packages/core/src/retention.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for retention tests");
@@ -111,5 +111,17 @@ describe("retention", () => {
     expect(counts.auditLog).toBe(0);
     const message = await db.one(`select 1 from messages`);
     expect(message).toBeDefined();
+  });
+});
+
+describe("retentionForTenant", () => {
+  it("deletes terminal runs and related rows before the cutoff", async () => {
+    await seedOldData();
+    const result = await retentionForTenant(db, "tenant-r", new Date());
+    expect(result.runs).toBe(1);
+    const run = await db.one(`select 1 from runs where tenant_id = 'tenant-r'`);
+    expect(run).toBeUndefined();
+    const events = await db.query(`select 1 from run_events where tenant_id = 'tenant-r'`);
+    expect(events).toHaveLength(0);
   });
 });

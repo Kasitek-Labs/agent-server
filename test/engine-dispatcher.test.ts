@@ -90,6 +90,19 @@ class RecordingSubmitter implements EngineSubmitter {
     budget?: { max_tokens?: number; max_cost_micros?: number };
     workloadVersion?: string;
   }> = [];
+  readonly contracts: Array<{
+    workload: string;
+    version: string;
+    dynamicKeys?: boolean;
+    allowedKinds?: string[];
+  }> = [];
+  readonly reservedChildCalls: Array<{
+    parentExecutionId: string;
+    executionId: string;
+    runId: string;
+    budget: { max_tokens?: number; max_cost_micros?: number };
+    workloadVersion?: string;
+  }> = [];
   results: Array<Error | undefined> = [];
 
   async submit(
@@ -125,6 +138,40 @@ class RecordingSubmitter implements EngineSubmitter {
     });
     return { id: executionId };
   }
+
+  async registerContract(
+    workload: string,
+    version: string,
+    contract: {
+      dynamic_keys?: boolean;
+      allowed_kinds?: string[];
+    },
+  ): Promise<unknown> {
+    this.contracts.push({
+      workload,
+      version,
+      ...(contract.dynamic_keys ? { dynamicKeys: true } : {}),
+      ...(contract.allowed_kinds ? { allowedKinds: contract.allowed_kinds } : {}),
+    });
+    return {};
+  }
+
+  async submitChildReserved(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget: { max_tokens?: number; max_cost_micros?: number },
+    workloadVersion?: string,
+  ): Promise<unknown> {
+    this.reservedChildCalls.push({
+      parentExecutionId,
+      executionId,
+      runId,
+      budget,
+      ...(workloadVersion ? { workloadVersion } : {}),
+    });
+    return { id: executionId };
+  }
 }
 
 async function makeJobReady(jobId: string): Promise<void> {
@@ -141,9 +188,16 @@ describe("engine dispatcher", () => {
     const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
 
     expect(await dispatcher.runOnce()).toBe(true);
+    expect(await dispatcher.runOnce()).toBe(false);
     expect(submitter.calls).toEqual([
       { executionId: runId, runId, workloadVersion: "1" },
     ]);
+    expect(submitter.contracts[0]).toMatchObject({
+      workload: "agent-run",
+      version: "1",
+      dynamicKeys: true,
+      allowedKinds: expect.arrayContaining(["model", "tool", "approval"]),
+    });
     const job = await db.one<{ status: string; lease_owner: string | null }>(
       `select status, lease_owner from outbox_jobs where id = $1`,
       [jobId],
@@ -263,6 +317,28 @@ describe("engine dispatcher", () => {
     expect(await dispatcher.runOnce()).toBe(true);
     expect(tenantA.calls[0]?.runId).toBe(runId);
     expect(tenantB.calls).toHaveLength(0);
+  });
+
+
+  it("reserves parent budget for a budgeted child run", async () => {
+    const { runId } = await seedRun({
+      parentRunId: "parent-run",
+      limits: { maxTotalTokens: 25 },
+    });
+    const submitter = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.childCalls).toHaveLength(0);
+    expect(submitter.reservedChildCalls).toEqual([
+      {
+        parentExecutionId: "parent-run",
+        executionId: runId,
+        runId,
+        budget: { max_tokens: 25 },
+        workloadVersion: "1",
+      },
+    ]);
   });
 
 });

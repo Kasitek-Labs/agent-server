@@ -1195,11 +1195,7 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: {
-                content: {
-                    "application/json": Record<string, never>;
-                };
-            };
+            requestBody?: never;
             responses: {
                 /** @description Quota updated */
                 200: {
@@ -1317,7 +1313,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Reclaimed expired claims */
+                /** @description Reclaimed */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -1375,7 +1371,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Legal hold or active runs */
+                /** @description Blocked */
                 409: {
                     headers: {
                         [name: string]: unknown;

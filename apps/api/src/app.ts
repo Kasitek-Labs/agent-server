@@ -1516,8 +1516,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await deps.db.tx(async (client) => {
       await client.query(
         `insert into messages(id, conversation_id, role, content, metadata)
-         values ($1, $2, 'user', $3, $4::jsonb)`,
-        [randomUUID(), id, body.content!.trim(), JSON.stringify({ runId })],
+         values ($1, $2, 'user', $3, $4::jsonb)
+         on conflict (id) do nothing`,
+        [`message:${runId}:user`, id, body.content!.trim(), JSON.stringify({ runId })],
       );
       await client.query(
         `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, idempotency_key)

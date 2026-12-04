@@ -35,6 +35,13 @@ export interface EngineBudget {
   max_cost_micros?: number;
 }
 
+export interface EngineContract {
+  compatible_with?: string[];
+  steps?: Array<{ key: string; kind: string }>;
+  dynamic_keys?: boolean;
+  allowed_kinds?: string[];
+}
+
 export interface EngineEventRecord {
   sequence: number;
   type: string;
@@ -102,11 +109,12 @@ export class EngineHttpClient {
     runId: string,
     budget?: EngineBudget,
     workloadVersion = "1",
+    traceparent?: string,
   ): Promise<EngineExecution> {
     return this.post("/v1/executions", {
       execution_id: executionId,
       workload: { name: "agent-run", version: workloadVersion },
-      input: { runId },
+      input: { runId, ...(traceparent ? { traceparent } : {}) },
       idempotency_key: runId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
       ...(budget ? { budget } : {}),
@@ -119,14 +127,35 @@ export class EngineHttpClient {
     runId: string,
     budget?: EngineBudget,
     workloadVersion = "1",
+    traceparent?: string,
   ): Promise<EngineExecution> {
     return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children`, {
       execution_id: executionId,
       workload: { name: "agent-run", version: workloadVersion },
-      input: { runId },
+      input: { runId, ...(traceparent ? { traceparent } : {}) },
       idempotency_key: executionId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
       ...(budget ? { budget } : {}),
+    });
+  }
+
+  async submitChildReserved(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget: EngineBudget,
+    workloadVersion = "1",
+    traceparent?: string,
+  ): Promise<EngineExecution> {
+    return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children/reserved`, {
+      command: {
+        execution_id: executionId,
+        workload: { name: "agent-run", version: workloadVersion },
+        input: { runId, ...(traceparent ? { traceparent } : {}) },
+        idempotency_key: executionId,
+        retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
+      },
+      budget,
     });
   }
 
@@ -200,6 +229,27 @@ export class EngineHttpClient {
     });
   }
 
+  async register(
+    workerId: string,
+    capabilities: string[] = ["run-session", "long-poll", "batch-journal"],
+  ): Promise<{ protocol_version: number }> {
+    return this.workerPost("/v1/worker/register", workerId, {
+      worker_id: workerId,
+      capabilities,
+    });
+  }
+
+  async runSessionCommitSteps(
+    lease: EngineLease,
+    steps: Array<{ key: string; kind: string; input: JsonValue; output: JsonValue }>,
+  ): Promise<EngineStepRecord[]> {
+    return this.workerPost(
+      `/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/steps/batch`,
+      lease.worker_id,
+      { lease, steps },
+    );
+  }
+
   async runSessionHeartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
     return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/heartbeat`, lease.worker_id, { lease, lease_ms: leaseMs });
   }
@@ -266,6 +316,17 @@ export class EngineHttpClient {
 
   async tick(): Promise<unknown> {
     return this.post("/v1/admin/tick", {});
+  }
+
+  async registerContract(
+    workload: string,
+    version: string,
+    contract: EngineContract,
+  ): Promise<unknown> {
+    return this.post(
+      `/v1/workloads/${encodeURIComponent(workload)}/versions/${encodeURIComponent(version)}/contract`,
+      { steps: [], ...contract },
+    );
   }
 
   async setBudget(id: string, budget: EngineBudget): Promise<EngineExecution> {

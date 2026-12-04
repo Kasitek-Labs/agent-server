@@ -42,6 +42,15 @@ describe("versioned migrations", () => {
     await migrate(db);
     const second = await db.query(`select id from schema_migrations`);
     expect(second).toHaveLength(6);
+    const tables = await db.query<{ table_name: string }>(
+      `select table_name from information_schema.tables
+       where table_schema = 'public' and table_name in ('runs', 'outbox_jobs', 'engine_run_events')`,
+    );
+    expect(tables.map((row) => row.table_name).sort()).toEqual([
+      "engine_run_events",
+      "outbox_jobs",
+      "runs",
+    ]);
   });
 
   it("rejects a checksum mismatch", async () => {

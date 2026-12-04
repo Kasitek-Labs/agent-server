@@ -572,14 +572,26 @@ export class LocalRunExecutor implements RunExecutor {
       if (outcome.status === "Completed") {
         await client.query(
           `insert into messages(id, conversation_id, role, content, metadata)
-           values ($1, $2, 'assistant', $3, $4::jsonb)`,
-          [crypto.randomUUID(), run.conversation_id, outcome.output, JSON.stringify({ runId: run.id, counters: outcome.counters })],
+           values ($1, $2, 'assistant', $3, $4::jsonb)
+           on conflict (id) do nothing`,
+          [
+            `message:${run.id}:assistant`,
+            run.conversation_id,
+            outcome.output,
+            JSON.stringify({ runId: run.id, counters: outcome.counters }),
+          ],
         );
       } else if (outcome.status === "Waiting") {
         await client.query(
           `insert into run_approvals(id, tenant_id, run_id, status, request)
-           values ($1, $2, $3, 'pending', $4::jsonb)`,
-          [crypto.randomUUID(), run.tenant_id, run.id, JSON.stringify(outcome.pendingApproval)],
+           values ($1, $2, $3, 'pending', $4::jsonb)
+           on conflict (id) do nothing`,
+          [
+            `approval:${run.id}:${outcome.pendingApproval?.opId ?? "pending"}`,
+            run.tenant_id,
+            run.id,
+            JSON.stringify(outcome.pendingApproval),
+          ],
         );
       }
       return true;

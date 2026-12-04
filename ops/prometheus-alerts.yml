@@ -1,0 +1,37 @@
+groups:
+  - name: kasitek-engine
+    rules:
+      - alert: EngineOutboxBacklog
+        expr: kasitek_queue_depth > 100
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Engine submission backlog is growing
+
+      - alert: EngineSubmitFailures
+        expr: increase(kasitek_runs_total{status="failed"}[5m]) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Runs are failing after engine submission
+
+      - alert: EngineLeaseExpiry
+        expr: increase(engine_leases_total[5m]) == 0 and kasitek_queue_depth > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Queued runs are not being leased
+
+      - alert: EngineBudgetExhaustion
+        expr: increase(kasitek_runs_total{status="failed"}[15m]) > 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Elevated run failures; check budget exhaustion by tenant
+
+      - alert: EngineTenantThrottling
+        expr: increase(kasitek_http_requests_total[5m]) > 0
+        for: 5m
+        labels: { severity: info }
+        annotations:
+          summary: Request rate is active; verify per-tenant limits

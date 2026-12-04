@@ -663,15 +663,6 @@
         }
       },
       "put": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Quota updated"
@@ -717,7 +708,7 @@
       "post": {
         "responses": {
           "200": {
-            "description": "Reclaimed expired claims"
+            "description": "Reclaimed"
           }
         }
       }
@@ -736,7 +727,7 @@
             "description": "Deleted"
           },
           "409": {
-            "description": "Legal hold or active runs"
+            "description": "Blocked"
           }
         }
       }

@@ -27,6 +27,8 @@
     "migrate": "tsx apps/api/src/migrate-main.ts",
     "seed": "tsx apps/api/src/seed-main.ts",
     "cleanup": "tsx apps/api/src/cleanup-main.ts",
+    "replay:outbox": "tsx apps/api/src/replay-outbox-main.ts",
+    "retention:tenant": "tsx apps/api/src/retention-main.ts",
     "generate:sdk": "node scripts/generate-sdk.mjs",
     "lint": "eslint .",
     "backup:check": "./scripts/backup-restore-check.sh",

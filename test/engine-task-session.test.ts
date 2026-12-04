@@ -163,4 +163,67 @@ describe("engine task session port", () => {
     const rows = await db.query(`select id from runs where id = $1`, ["child-run-1"]);
     expect(rows).toHaveLength(1);
   });
+
+  it("keeps waiting while a child approval is pending", async () => {
+    const { parentId, childAgentId } = await seedParent();
+    const port = new EngineTaskSessionPort(db, {} as EngineHttpClient);
+    const handle = await port.spawn({
+      requestId: "child-run-1",
+      agentId: childAgentId,
+      mode: "task",
+      task: message(parentId, childAgentId),
+      parentSessionId: parentId,
+      identity: { tenantId: "tenant-a", principalId: "principal-a", grants: [] },
+    });
+    await db.query(
+      `update runs set status = 'waiting', output = $2::jsonb where id = $1`,
+      [
+        "child-run-1",
+        JSON.stringify({
+          status: "Waiting",
+          runId: "child-run-1",
+          pendingApproval: { opId: "approval-1" },
+          counters: {
+            turns: 1,
+            toolCalls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            cachedInputTokens: 0,
+            costUsd: 0,
+          },
+          state: {},
+        }),
+      ],
+    );
+    await expect(handle.wait({ for: "completion", timeoutMs: 50 })).rejects.toThrow(
+      /Timed out/,
+    );
+
+    await db.query(
+      `update runs set status = 'completed', output = $2::jsonb where id = $1`,
+      [
+        "child-run-1",
+        JSON.stringify({
+          status: "Completed",
+          runId: "child-run-1",
+          output: "approved child done",
+          finishReason: "stop",
+          counters: {
+            turns: 1,
+            toolCalls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            cachedInputTokens: 0,
+            costUsd: 0,
+          },
+          state: {},
+        }),
+      ],
+    );
+    const outcome = await handle.wait({ for: "completion", timeoutMs: 1_000 });
+    expect("status" in outcome && outcome.status).toBe("Completed");
+  });
+
 });

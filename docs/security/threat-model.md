@@ -31,6 +31,11 @@
 | Runaway usage | budgets, rate limits, body limits |
 | Duplicate external effects | tool-effect ledger, provider idempotency, approvals |
 | Provider outage | timeout, bounded retries, circuit breaker, optional fallback |
+| Orphaned run after API crash | transactional run + outbox row; dispatcher with idempotent submit |
+| Cross-tenant run lease | per-tenant engine deployments; tenant-scoped credentials |
+| Duplicate child/session work | deterministic child session IDs; engine child fencing |
+| Missing engine audit after worker loss | engine event projector into `engine_run_events` |
+| Stale run projection | engine status reconciler |
 
 ## Assumptions
 
