@@ -316,6 +316,11 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
   await client.query(`alter table runs add column if not exists parent_run_id text`);
   await client.query(`alter table runs add column if not exists root_run_id text`);
   await client.query(`alter table runs add column if not exists depth integer not null default 0`);
+  await client.query(`alter table runs add column if not exists session_id text`);
+  await client.query(`alter table runs add column if not exists session_turn integer`);
+  await client.query(
+    `create index if not exists runs_session on runs(session_id, session_turn)`,
+  );
   await client.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
   await client.query(`
     do $$
