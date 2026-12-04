@@ -336,16 +336,34 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.patch("/v1/agents/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
-    const body = request.body as { name?: string };
+    const body = request.body as { name?: string; expectedUpdatedAt?: string };
     if (!body?.name?.trim()) {
       reply.code(400);
       return { error: { code: "INVALID_AGENT", message: "name is required" } };
     }
-    const updated = await deps.db.one(
-      `update agents set name = $3, updated_at = now()
-       where id = $1 and tenant_id = $2 returning id, name, updated_at`,
-      [id, auth.tenantId, body.name.trim()],
-    );
+    let updated: Record<string, unknown> | undefined;
+    try {
+      updated = await deps.db.tx(async (client) => {
+        await client.query(`select pg_advisory_xact_lock(hashtext($1))`, [id]);
+        const current = await client.query(
+          `select id, updated_at from agents where id = $1 and tenant_id = $2 for update`,
+          [id, auth.tenantId],
+        );
+        if (current.rows.length === 0) return undefined;
+        if (body.expectedUpdatedAt && new Date(current.rows[0].updated_at).toISOString() !== new Date(body.expectedUpdatedAt).toISOString()) {
+          throw new Error("agent was updated concurrently");
+        }
+        const result = await client.query(
+          `update agents set name = $3, updated_at = now() where id = $1 and tenant_id = $2
+           returning id, name, updated_at`,
+          [id, auth.tenantId, body.name!.trim()],
+        );
+        return result.rows[0];
+      });
+    } catch (error) {
+      reply.code(409);
+      return { error: { code: "AGENT_CONFLICT", message: error instanceof Error ? error.message : String(error) } };
+    }
     if (!updated) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "agent not found" } };
@@ -1019,6 +1037,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!run) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    if (["completed", "failed", "cancelled", "handoff"].includes(run.status)) {
+      reply.code(409);
+      return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
     const decision = { approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) };
     await deps.db.query(

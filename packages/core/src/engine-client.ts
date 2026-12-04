@@ -23,6 +23,7 @@ export interface EngineExecution {
   status: string;
   input: JsonValue;
   result?: JsonValue | null;
+  wait?: { id: string; op_id?: string } | null;
 }
 
 export interface EngineClientOptions {
