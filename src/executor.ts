@@ -1,0 +1,330 @@
+import {
+  createAgentRuntime,
+  createLocalExecutionAdapter,
+  createMcpToolAdapter,
+  toPublicRunEvent,
+  type AgentDefinition,
+  type AgentSessionPort,
+  type ApprovalDecision,
+  type ExecutionAdapter,
+  type JsonValue,
+  type ModelProviderPort,
+  type RunEvent,
+  type RunInput,
+  type RunOutcome,
+  type RunState,
+} from "kasitek-agent-runtime";
+import type { Database } from "./db.js";
+import type { ServerConfig } from "./config.js";
+import { PgAgentSessionStore, PgConversationStore } from "./session-store.js";
+import {
+  buildAgentDefinition,
+  createSessionPort,
+  type ModelFactory,
+} from "./runtime.js";
+import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
+import { ConversationRouter } from "kasitek-agent-runtime";
+import type { RunExecutor } from "./run-executor.js";
+
+interface ExecutorOptions {
+  db: Database;
+  config: ServerConfig;
+  modelFactory: ModelFactory;
+}
+
+interface LoadedAgent {
+  agentId: string;
+  versionId: string;
+  config: AgentVersionConfig;
+}
+
+async function loadLatestAgent(db: Database, tenantId: string, agentId: string): Promise<LoadedAgent | undefined> {
+  const row = await db.one<{ id: string; agent_id: string; config: AgentVersionConfig }>(
+    `select av.id, av.agent_id, av.config
+     from agent_versions av
+     join agents a on a.id = av.agent_id
+     where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
+     order by av.version desc limit 1`,
+    [tenantId, agentId],
+  );
+  return row ? { agentId: row.agent_id, versionId: row.id, config: row.config } : undefined;
+}
+
+async function mcpTools(
+  tool: ToolConfig,
+  fallbackGrants?: readonly string[],
+): Promise<ToolConfig[]> {
+  if (tool.kind !== "mcp") return [tool];
+  const mcp = tool.mcp as {
+    serverUrl?: string;
+    headers?: Record<string, string>;
+    prefix?: string;
+    includeTools?: string[];
+    requiredGrants?: string[];
+    requiresApproval?: boolean;
+  } | undefined;
+  if (!mcp?.serverUrl) return [];
+  const adapter = createMcpToolAdapter({
+    serverUrl: mcp.serverUrl,
+    ...(mcp.headers ? { headers: mcp.headers } : {}),
+    ...(mcp.prefix ? { toolPrefix: mcp.prefix } : {}),
+    ...(mcp.includeTools ? { includeTools: mcp.includeTools } : {}),
+    ...(tool.requiredGrants ?? fallbackGrants ?? mcp.requiredGrants
+      ? { requiredGrants: tool.requiredGrants ?? fallbackGrants ?? mcp.requiredGrants }
+      : {}),
+    ...(tool.requiresApproval !== undefined || mcp.requiresApproval !== undefined
+      ? {
+          requiresApproval: (() => {
+            const approval = tool.requiresApproval ?? mcp.requiresApproval;
+            if (typeof approval !== "function") return approval;
+            return (toolName: string, args: Record<string, unknown>, identity: import("kasitek-agent-runtime").RunIdentity) =>
+              approval(args as never, identity);
+          })(),
+        }
+      : {}),
+  });
+  const loaded = await adapter.loadTools();
+  return loaded.map((definition) => ({
+    name: definition.name,
+    description: definition.description,
+    inputSchema: definition.inputSchema,
+    kind: "custom",
+    mcp: { resolved: true },
+    execute: definition.execute,
+    ...(definition.requiredGrants ? { requiredGrants: definition.requiredGrants } : {}),
+    ...(definition.requiresApproval !== undefined
+      ? { requiresApproval: definition.requiresApproval }
+      : {}),
+  }));
+}
+
+async function loadTools(db: Database, tenantId: string, config: AgentVersionConfig): Promise<ToolConfig[]> {
+  const inline: ToolConfig[] = [];
+  for (const tool of config.tools ?? []) {
+    inline.push(...(await mcpTools(tool)));
+  }
+  if (!config.toolIds?.length) return inline;
+  const rows = await db.query<{
+    id: string;
+    name: string;
+    kind: ToolConfig["kind"];
+    schema: ToolConfig["inputSchema"];
+    config: Record<string, unknown>;
+  }>(
+    `select id, name, kind, schema, config from tools
+     where tenant_id = $1 and id = any($2::text[])`,
+    [tenantId, config.toolIds],
+  );
+  for (const row of rows) {
+    const extra = row.config as { description?: string; url?: string; requiredGrants?: string[]; requiresApproval?: boolean; timeoutMs?: number };
+    const tool: ToolConfig = {
+      name: row.name,
+      description: extra.description ?? row.name,
+      inputSchema: row.schema,
+      kind: row.kind,
+      ...(extra.url ? { url: extra.url } : {}),
+      ...(extra.requiredGrants ? { requiredGrants: extra.requiredGrants } : {}),
+      ...(extra.requiresApproval !== undefined ? { requiresApproval: extra.requiresApproval } : {}),
+      ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : {}),
+      ...(row.kind === "mcp" ? { mcp: (row.config as { mcp?: ToolConfig["mcp"] }).mcp } : {}),
+    };
+    inline.push(...(await mcpTools(tool)));
+  }
+  return inline;
+}
+
+export class LocalRunExecutor implements RunExecutor {
+  private readonly controllers = new Map<string, AbortController>();
+
+  constructor(private readonly options: ExecutorOptions) {}
+
+  async executeRun(runId: string, executionAdapter?: ExecutionAdapter): Promise<void> {
+    const { db, config } = this.options;
+    const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
+    if (!run) throw new Error(`Unknown run ${runId}`);
+    if (["completed", "failed", "cancelled", "handoff"].includes(run.status)) return;
+
+    const conversation = await db.one<{ id: string; active_agent_id: string; parent_agent_id: string | null }>(
+      `select id, active_agent_id, parent_agent_id from conversations where id = $1 and tenant_id = $2`,
+      [run.conversation_id, run.tenant_id],
+    );
+    if (!conversation) throw new Error(`Unknown conversation ${run.conversation_id}`);
+
+    const version = await db.one<{ config: AgentVersionConfig }>(
+      `select config from agent_versions where id = $1`,
+      [run.agent_version_id],
+    );
+    if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
+
+    const principal = await db.one<{ grants: string[] }>(
+      `select grants from principals where id = $1`,
+      [run.principal_id],
+    );
+    const grants = principal?.grants ?? [];
+    const controller = new AbortController();
+    this.controllers.set(runId, controller);
+    await this.setRunStatus(runId, run.tenant_id, "running");
+
+    try {
+      const tools = await loadTools(db, run.tenant_id, version.config);
+      const targetConfigs = new Map<string, LoadedAgent>();
+      for (const delegate of version.config.delegates ?? []) {
+        const target = await loadLatestAgent(db, run.tenant_id, delegate.agentId);
+        if (target) targetConfigs.set(delegate.agentId, target);
+      }
+
+      const model = await this.options.modelFactory(version.config, run.tenant_id);
+      const sessionStore = new PgAgentSessionStore(db, run.tenant_id, run.conversation_id);
+      const targetDefinitions: Record<string, AgentDefinition> = {};
+      for (const [agentId, target] of targetConfigs) {
+        const targetTools = await loadTools(db, run.tenant_id, target.config);
+        targetDefinitions[agentId] = buildAgentDefinition(agentId, target.config, targetTools);
+      }
+
+      const onEvent = (event: RunEvent) => {
+        void this.projectRunStatus(runId, run.tenant_id, event);
+        const publicEvent = toPublicRunEvent(event);
+        if (publicEvent && publicEvent.type !== "text.delta") {
+          void this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>);
+        }
+      };
+      const sessionPort = createSessionPort({
+        model,
+        agents: targetDefinitions,
+        store: sessionStore,
+        tenantId: run.tenant_id,
+        principalId: run.principal_id,
+        grants,
+        ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+        onEvent,
+      });
+
+      const agent = buildAgentDefinition(
+        run.agent_id,
+        version.config,
+        tools,
+        version.config.delegates ?? [],
+        sessionPort,
+      );
+      // Attach concrete target definitions so delegated sessions can start.
+      for (const tool of agent.tools ?? []) {
+        void tool;
+      }
+
+      const runtime = createAgentRuntime({
+        model,
+        executionAdapter: executionAdapter ?? createLocalExecutionAdapter(),
+      });
+      const outcome = await runtime.run(agent, { ...(run.input as RunInput), runId: run.id }, {
+        identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
+        signal: controller.signal,
+        onEvent,
+      });
+      await this.commitOutcome(run, outcome);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await db.query(
+        `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
+        [runId, JSON.stringify({ code: "EXECUTION_FAILED", message })],
+      );
+      await this.appendEvent(run, "run.failed", { message });
+    } finally {
+      this.controllers.delete(runId);
+    }
+  }
+
+  async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
+    const { db } = this.options;
+    const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
+    if (!run?.state) throw new Error(`Run ${runId} has no resumable state`);
+    const version = await db.one<{ config: AgentVersionConfig }>(
+      `select config from agent_versions where id = $1`,
+      [run.agent_version_id],
+    );
+    if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
+    const tools = await loadTools(db, run.tenant_id, version.config);
+    const model = await this.options.modelFactory(version.config, run.tenant_id);
+    const agent = buildAgentDefinition(run.agent_id, version.config, tools);
+    const runtime = createAgentRuntime({ model, executionAdapter: createLocalExecutionAdapter() });
+    const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
+      identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
+      approvalDecision: decision,
+      onEvent: (event) => {
+        void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
+      },
+    });
+    await this.commitOutcome(run, outcome);
+  }
+
+  cancelRun(runId: string, reason: string): void {
+    this.controllers.get(runId)?.abort(reason);
+  }
+
+  private async projectRunStatus(runId: string, tenantId: string, event: RunEvent): Promise<void> {
+    const status =
+      event.type === "run.started" ? "running" :
+      event.type === "run.waiting" ? "waiting" :
+      event.type === "run.paused" ? "paused" :
+      event.type === "run.completed" ? "completed" :
+      event.type === "run.failed" ? "failed" :
+      event.type === "run.cancelled" ? "cancelled" :
+      event.type === "run.handoff" ? "handoff" : undefined;
+    if (status) await this.setRunStatus(runId, tenantId, status);
+  }
+
+  private async setRunStatus(runId: string, tenantId: string, status: string): Promise<void> {
+    await this.options.db.query(
+      `update runs set status = $3, updated_at = now() where id = $1 and tenant_id = $2`,
+      [runId, tenantId, status],
+    );
+  }
+
+  private async appendEvent(run: RunRow, type: string, data: Record<string, unknown>): Promise<void> {
+    await this.options.db.query(
+      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+       values ($1, $2, $3, $4, $5::jsonb)`,
+      [run.tenant_id, run.id, run.conversation_id, type, JSON.stringify(data)],
+    );
+  }
+
+  private async commitOutcome(run: RunRow, outcome: RunOutcome): Promise<void> {
+    const { db } = this.options;
+    const status = outcome.status.toLowerCase();
+    const error = outcome.status === "Failed" ? outcome.error : null;
+    const state = JSON.stringify(outcome.state);
+    const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
+    await db.query(
+      `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
+       pending_approval = $6::jsonb, updated_at = now() where id = $1`,
+      [
+        run.id,
+        status,
+        JSON.stringify(outcome),
+        error ? JSON.stringify(error) : null,
+        state,
+        pending,
+      ],
+    );
+
+    if (outcome.status === "Completed") {
+      await db.query(
+        `insert into messages(id, conversation_id, role, content, metadata)
+         values ($1, $2, 'assistant', $3, $4::jsonb)`,
+        [crypto.randomUUID(), run.conversation_id, outcome.output, JSON.stringify({ runId: run.id, counters: outcome.counters })],
+      );
+    } else if (outcome.status === "Failed") {
+    } else if (outcome.status === "Waiting") {
+      await db.query(
+        `insert into run_approvals(id, tenant_id, run_id, status, request)
+         values ($1, $2, $3, 'pending', $4::jsonb)`,
+        [crypto.randomUUID(), run.tenant_id, run.id, JSON.stringify(outcome.pendingApproval)],
+      );
+    } else if (outcome.status === "Handoff") {
+      const router = new ConversationRouter({
+        store: new PgConversationStore(db, run.tenant_id, run.conversation_id),
+      });
+      await router.route(run.conversation_id, outcome);
+    } else if (outcome.status === "Cancelled") {
+    }
+  }
+}

@@ -1,14 +1,97 @@
 # kasitek-agent-server
 
-An open-source, API-first, headless, self-hostable agent management server built on [`kasitek-agent-runtime`](../kasitek-agent-runtime) and [`kasitek-execution-engine`](../kasitek-execution-engine).
+Self-hostable, API-first agent management server built on [`kasitek-agent-runtime`](../kasitek-agent-runtime).
 
-> Design status: **proposed v0.1** — documentation baseline prior to initial implementation.
+> Status: V1 implementation in progress. This repo now contains a working TypeScript API/worker, PostgreSQL schema, runtime integration, multi-agent sessions, tools, approvals, SSE, and tests.
+
+## Quick start
+
+Requirements: Node 24+, pnpm, PostgreSQL.
+
+```bash
+pnpm install
+cp .env.example .env
+# point DATABASE_URL at a dedicated database
+pnpm build
+pnpm test
+pnpm dev:api
+```
+
+For a separate Postgres worker:
+
+```bash
+EXECUTION_MODE=queue pnpm dev:worker
+```
+
+For the durable execution engine:
+
+```bash
+EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:api
+EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-worker
+```
+
+## API
+
+```text
+GET  /health
+GET  /ready
+
+POST /v1/agents
+GET  /v1/agents
+POST /v1/agents/:id/versions
+POST /v1/agents/:id/deploy
+
+POST /v1/tools
+GET  /v1/tools
+
+POST /v1/conversations
+POST /v1/conversations/:id/messages
+GET  /v1/conversations/:id
+GET  /v1/conversations/:id/tree
+GET  /v1/conversations/:id/events/stream
+
+GET  /v1/runs/:id
+GET  /v1/runs/:id/events
+GET  /v1/runs/:id/events/stream
+POST /v1/runs/:id/cancel
+POST /v1/runs/:id/approve
+```
+
+All `/v1` routes require `Authorization: Bearer <api-key>`.
+
+## What works
+
+- Agent drafts, immutable versions, deployments, version pinning.
+- Postgres tools table and agent tool bindings.
+- Conversations, messages, active-agent routing, session tree.
+- Inline execution and Postgres outbox worker execution.
+- Runtime task/session delegation, handoff, approvals, cancellation.
+- Durable conversation/session state in Postgres across app/worker restart.
+- SSE event replay with `Last-Event-ID`.
+- Tenant-scoped API keys and tests.
+
+## Testing
+
+```bash
+DATABASE_URL=postgresql://... pnpm test
+pnpm typecheck
+pnpm build
+```
+
+Tests create and reset a dedicated test database schema. Use a separate database from development/production.
+
+## Current limits
+
+- Engine mode is implemented for run submission, worker leasing, step journaling, completion, and approval wait resolution.
+- MCP tools are discovered and invoked through the runtime adapter.
+- Management UI and generated client SDK are post-V1.
+- Multi-replica SSE fan-out and HA are not implemented.
 
 ## Documentation
 
-- [Documentation index](docs/README.md)
-- [Offline architecture atlas](docs/atlas.html)
-- [System context](docs/architecture/context.md)
-- [Application integration contract](docs/integration/application-integration.md)
-- [Example integration: KasiTek Platform](docs/integration/kasitek.md)
-- [Contributing](CONTRIBUTING.md)
+- [Architecture](docs/architecture/context.md)
+- [Implementation plan](https://linear.app/kasitek/document/kasitek-agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
+- [Verification](docs/verification/test-strategy.md)
+- [Implementation test matrix](docs/verification/implementation-matrix.md)
+- [Operations runbook](docs/operations/runbook.md)
+- [OpenAPI](docs/openapi.json)

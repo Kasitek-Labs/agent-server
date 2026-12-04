@@ -1,0 +1,660 @@
+import { createHash, randomUUID } from "node:crypto";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { z } from "zod";
+import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
+import type { Database } from "./db.js";
+import type { ServerConfig } from "./config.js";
+import { authenticate, hashApiKey } from "./auth.js";
+import type { ModelFactory } from "./runtime.js";
+import { LocalRunExecutor } from "./executor.js";
+import { submitEngineRun, resolveEngineApproval } from "./engine-executor.js";
+
+export interface AppDependencies {
+  db: Database;
+  config: ServerConfig;
+  modelFactory: ModelFactory;
+  logger?: boolean;
+}
+
+interface AgentBody {
+  name: string;
+  config: AgentVersionConfig;
+}
+
+interface ToolBody {
+  name: string;
+  kind: ToolConfig["kind"];
+  inputSchema: ToolConfig["inputSchema"];
+  config?: Record<string, unknown>;
+}
+
+const agentConfigSchema = z.object({
+  instructions: z.string().min(1),
+  model: z.object({ model: z.string().min(1) }).passthrough(),
+}).passthrough();
+
+function hashConfig(config: unknown): string {
+  return createHash("sha256").update(JSON.stringify(config)).digest("hex");
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const auth = await authenticate((request.server as unknown as { db: Database }).db, request.headers.authorization);
+  if (!auth) {
+    reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" } });
+    return;
+  }
+  request.auth = auth;
+}
+
+export function buildApp(deps: AppDependencies): FastifyInstance {
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
+  app.setErrorHandler((error, request, reply) => {
+    request.log.error({ err: error }, "request failed");
+    reply.code(500).send({
+      error: { code: "INTERNAL_ERROR", message: "Internal server error", requestId: request.id },
+    });
+  });
+  (app as unknown as { db: Database }).db = deps.db;
+  const executor = new LocalRunExecutor({
+    db: deps.db,
+    config: deps.config,
+    modelFactory: deps.modelFactory,
+  });
+
+  app.get("/health", async () => ({ status: "ok" }));
+  app.get("/metrics", async (request, reply) => {
+    const auth = await authenticate(deps.db, request.headers.authorization);
+    if (!auth) {
+      reply.code(401);
+      return { error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" } };
+    }
+    const runs = await deps.db.query<{ status: string; count: string }>(
+      `select status, count(*)::text as count from runs where tenant_id = $1 group by status`,
+      [auth.tenantId],
+    );
+    const [queue, conversations, sessions] = await Promise.all([
+      deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from sessions where tenant_id = $1`, [auth.tenantId]),
+    ]);
+    const lines = [
+      "# HELP kasitek_runs_total Runs by status",
+      "# TYPE kasitek_runs_total gauge",
+      ...runs.map((row) => `kasitek_runs_total{status="${row.status}"} ${row.count}`),
+      `kasitek_queue_depth ${queue?.count ?? "0"}`,
+      `kasitek_conversations ${conversations?.count ?? "0"}`,
+      `kasitek_sessions ${sessions?.count ?? "0"}`,
+    ];
+    reply.type("text/plain; version=0.0.4");
+    return lines.join("\n") + "\n";
+  });
+  app.get("/ready", async () => {
+    await deps.db.one("select 1 as ok");
+    return { status: "ready" };
+  });
+
+  app.addHook("preHandler", async (request, reply) => {
+    if (!request.url.startsWith("/v1/")) return;
+    await requireAuth(request, reply);
+  });
+
+  app.post("/v1/agents", async (request) => {
+    const auth = request.auth!;
+    const body = request.body as AgentBody;
+    if (!body?.name) {
+      return { error: { code: "INVALID_AGENT", message: "name is required" } };
+    }
+    const parsed = agentConfigSchema.safeParse(body.config);
+    if (!parsed.success) {
+      return { error: { code: "INVALID_AGENT", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
+    }
+    const agentId = randomUUID();
+    const versionId = randomUUID();
+    await deps.db.tx(async (client) => {
+      await client.query(
+        `insert into agents(id, tenant_id, name) values ($1, $2, $3)`,
+        [agentId, auth.tenantId, body.name],
+      );
+      await client.query(
+        `insert into agent_versions(id, agent_id, version, config, config_hash)
+         values ($1, $2, 1, $3::jsonb, $4)`,
+        [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+      );
+    });
+    return { id: agentId, versionId, version: 1, tenantId: auth.tenantId };
+  });
+
+  app.get("/v1/agents", async (request) => {
+    const auth = request.auth!;
+    const rows = await deps.db.query(
+      `select a.id, a.name, a.created_at,
+        (select max(version) from agent_versions av where av.agent_id = a.id) as latest_version
+       from agents a where a.tenant_id = $1 order by a.created_at desc`,
+      [auth.tenantId],
+    );
+    return { agents: rows };
+  });
+
+  app.get("/v1/agents/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const agent = await deps.db.one(
+      `select id, name, created_at, updated_at from agents where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!agent) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent not found" } };
+    }
+    const versions = await deps.db.query(
+      `select id, version, config_hash, published, created_at from agent_versions
+       where agent_id = $1 order by version desc`,
+      [id],
+    );
+    const deployments = await deps.db.query(
+      `select id, name, version_id, created_at from deployments
+       where tenant_id = $1 and agent_id = $2 order by created_at desc`,
+      [auth.tenantId, id],
+    );
+    return { agent, versions, deployments };
+  });
+
+  app.patch("/v1/agents/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { name?: string };
+    if (!body?.name?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_AGENT", message: "name is required" } };
+    }
+    const updated = await deps.db.one(
+      `update agents set name = $3, updated_at = now()
+       where id = $1 and tenant_id = $2 returning id, name, updated_at`,
+      [id, auth.tenantId, body.name.trim()],
+    );
+    if (!updated) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent not found" } };
+    }
+    return { agent: updated };
+  });
+
+  app.post("/v1/agents/:id/versions", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { config: AgentVersionConfig };
+    const parsed = agentConfigSchema.safeParse(body?.config);
+    if (!parsed.success) {
+      reply.code(400);
+      return { error: { code: "INVALID_VERSION", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
+    }
+    const agent = await deps.db.one<{ id: string }>(
+      `select id from agents where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!agent) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent not found" } };
+    }
+    const latest = await deps.db.one<{ version: number }>(
+      `select coalesce(max(version), 0) as version from agent_versions where agent_id = $1`,
+      [id],
+    );
+    const version = (latest?.version ?? 0) + 1;
+    const versionId = randomUUID();
+    await deps.db.query(
+      `insert into agent_versions(id, agent_id, version, config, config_hash)
+       values ($1, $2, $3, $4::jsonb, $5)`,
+      [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+    );
+    return { id: versionId, agentId: id, version };
+  });
+
+  app.post("/v1/agents/:id/deploy", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { versionId?: string; name?: string };
+    const version = body.versionId
+      ? await deps.db.one<{ id: string; agent_id: string }>(
+          `select av.id, av.agent_id from agent_versions av join agents a on a.id = av.agent_id
+           where av.id = $1 and a.tenant_id = $2`,
+          [body.versionId, auth.tenantId],
+        )
+      : await deps.db.one<{ id: string; agent_id: string }>(
+          `select av.id, av.agent_id from agent_versions av join agents a on a.id = av.agent_id
+           where av.agent_id = $1 and a.tenant_id = $2 order by av.version desc limit 1`,
+          [id, auth.tenantId],
+        );
+    if (!version) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent version not found" } };
+    }
+    const deploymentId = randomUUID();
+    await deps.db.query(
+      `insert into deployments(id, tenant_id, agent_id, version_id, name)
+       values ($1, $2, $3, $4, $5)`,
+      [deploymentId, auth.tenantId, version.agent_id, version.id, body.name ?? "default"],
+    );
+    return { id: deploymentId, agentId: version.agent_id, versionId: version.id };
+  });
+
+  app.post("/v1/tools", async (request) => {
+    const auth = request.auth!;
+    const body = request.body as ToolBody;
+    if (!body?.name || !body.inputSchema) {
+      return { error: { code: "INVALID_TOOL", message: "name and inputSchema are required" } };
+    }
+    const id = randomUUID();
+    await deps.db.query(
+      `insert into tools(id, tenant_id, name, kind, schema, config)
+       values ($1, $2, $3, $4, $5::jsonb, $6::jsonb)`,
+      [id, auth.tenantId, body.name, body.kind, JSON.stringify(body.inputSchema), JSON.stringify(body.config ?? {})],
+    );
+    return { id, name: body.name, kind: body.kind };
+  });
+
+  app.get("/v1/tools", async (request) => {
+    const auth = request.auth!;
+    return {
+      tools: await deps.db.query(
+        `select id, name, kind, schema, config from tools where tenant_id = $1 order by name`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.post("/v1/api-keys", async (request) => {
+    const auth = request.auth!;
+    const body = (request.body ?? {}) as { label?: string };
+    const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
+    const hash = hashApiKey(raw);
+    await deps.db.query(
+      `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
+      [hash, auth.tenantId, auth.principalId, body.label ?? "api-key"],
+    );
+    return { key: raw, hash, label: body.label ?? "api-key" };
+  });
+
+  app.get("/v1/api-keys", async (request) => {
+    const auth = request.auth!;
+    return {
+      keys: await deps.db.query(
+        `select key_hash, label, created_at, revoked_at from api_keys
+         where tenant_id = $1 order by created_at desc`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.post("/v1/api-keys/:hash/rotate", async (request, reply) => {
+    const auth = request.auth!;
+    const { hash } = request.params as { hash: string };
+    const existing = await deps.db.one<{ principal_id: string; label: string | null }>(
+      `select principal_id, label from api_keys where key_hash = $1 and tenant_id = $2 and revoked_at is null`,
+      [hash, auth.tenantId],
+    );
+    if (!existing) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "api key not found" } };
+    }
+    const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
+    const newHash = hashApiKey(raw);
+    await deps.db.tx(async (client) => {
+      await client.query(`update api_keys set revoked_at = now() where key_hash = $1`, [hash]);
+      await client.query(
+        `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
+        [newHash, auth.tenantId, existing.principal_id, existing.label ?? "rotated"],
+      );
+    });
+    return { key: raw, hash: newHash, rotatedFrom: hash };
+  });
+
+  app.delete("/v1/api-keys/:hash", async (request, reply) => {
+    const auth = request.auth!;
+    const { hash } = request.params as { hash: string };
+    const updated = await deps.db.one(
+      `update api_keys set revoked_at = now() where key_hash = $1 and tenant_id = $2 returning key_hash`,
+      [hash, auth.tenantId],
+    );
+    if (!updated) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "api key not found" } };
+    }
+    return { revoked: true, hash };
+  });
+
+  app.post("/v1/secret-refs", async (request) => {
+    const auth = request.auth!;
+    const body = request.body as { name?: string; provider?: string; reference?: string };
+    if (!body?.name || !body.provider || !body.reference) {
+      return { error: { code: "INVALID_SECRET_REF", message: "name, provider, and reference are required" } };
+    }
+    const id = randomUUID();
+    await deps.db.query(
+      `insert into secret_refs(id, tenant_id, name, provider, reference) values ($1, $2, $3, $4, $5)`,
+      [id, auth.tenantId, body.name, body.provider, body.reference],
+    );
+    return { id, name: body.name, provider: body.provider };
+  });
+
+  app.get("/v1/secret-refs", async (request) => {
+    const auth = request.auth!;
+    return {
+      secretRefs: await deps.db.query(
+        `select id, name, provider, reference, created_at from secret_refs where tenant_id = $1 order by name`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.post("/v1/conversations", async (request, reply) => {
+    const auth = request.auth!;
+    const body = request.body as { deploymentId?: string };
+    if (!body?.deploymentId) {
+      reply.code(400);
+      return { error: { code: "INVALID_CONVERSATION", message: "deploymentId is required" } };
+    }
+    const deployment = await deps.db.one<{ id: string; agent_id: string }>(
+      `select id, agent_id from deployments where id = $1 and tenant_id = $2`,
+      [body.deploymentId, auth.tenantId],
+    );
+    if (!deployment) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "deployment not found" } };
+    }
+    const conversationId = randomUUID();
+    await deps.db.tx(async (client) => {
+      await client.query(
+        `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
+         values ($1, $2, $3, $4)`,
+        [conversationId, auth.tenantId, deployment.id, deployment.agent_id],
+      );
+      await client.query(
+        `insert into conversation_routes(conversation_id, active_agent_id)
+         values ($1, $2)`,
+        [conversationId, deployment.agent_id],
+      );
+    });
+    return { id: conversationId, activeAgentId: deployment.agent_id, deploymentId: deployment.id };
+  });
+
+  app.post("/v1/conversations/:id/messages", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { content?: string; idempotencyKey?: string };
+    if (!body?.content?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
+    }
+    const conversation = await deps.db.one<{
+      id: string;
+      active_agent_id: string;
+      deployment_id: string;
+    }>(
+      `select id, active_agent_id, deployment_id from conversations where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+
+    if (body.idempotencyKey) {
+      const existing = await deps.db.one<{ run_id: string }>(
+        `select run_id from idempotency_keys where tenant_id = $1 and scope = $2 and key = $3`,
+        [auth.tenantId, `conversation:${id}`, body.idempotencyKey],
+      );
+      if (existing) return { runId: existing.run_id, idempotent: true };
+    }
+
+    const deployment = await deps.db.one<{ id: string; version_id: string }>(
+      `select id, version_id from deployments
+       where tenant_id = $1 and agent_id = $2 order by created_at desc limit 1`,
+      [auth.tenantId, conversation.active_agent_id],
+    );
+    if (!deployment) {
+      reply.code(409);
+      return { error: { code: "NO_DEPLOYMENT", message: `No deployment for active agent ${conversation.active_agent_id}` } };
+    }
+
+    const runId = randomUUID();
+    await deps.db.tx(async (client) => {
+      await client.query(
+        `insert into messages(id, conversation_id, role, content, metadata)
+         values ($1, $2, 'user', $3, $4::jsonb)`,
+        [randomUUID(), id, body.content!.trim(), JSON.stringify({ runId })],
+      );
+      await client.query(
+        `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, idempotency_key)
+         values ($1, $2, $3, $4, $5, $6, 'accepted', $7::jsonb, $8)`,
+        [
+          runId,
+          auth.tenantId,
+          auth.principalId,
+          id,
+          conversation.active_agent_id,
+          deployment.version_id,
+          JSON.stringify({ prompt: body.content!.trim() }),
+          body.idempotencyKey ?? null,
+        ],
+      );
+      await client.query(
+        `insert into outbox_jobs(tenant_id, run_id) values ($1, $2)`,
+        [auth.tenantId, runId],
+      );
+      if (body.idempotencyKey) {
+        await client.query(
+          `insert into idempotency_keys(tenant_id, scope, key, run_id) values ($1, $2, $3, $4)`,
+          [auth.tenantId, `conversation:${id}`, body.idempotencyKey, runId],
+        );
+      }
+    });
+
+    if (deps.config.executionMode === "inline") {
+      await executor.executeRun(runId);
+    } else if (deps.config.executionMode === "engine") {
+      try {
+        await submitEngineRun(deps.config, runId);
+      } catch (error) {
+        await deps.db.query(
+          `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
+          [runId, JSON.stringify({ code: "ENGINE_SUBMIT_FAILED", message: error instanceof Error ? error.message : String(error) })],
+        );
+        reply.code(502);
+        return { error: { code: "ENGINE_SUBMIT_FAILED", message: "Failed to submit run to execution engine" } };
+      }
+    }
+    const run = await deps.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
+    return { runId, status: run?.status ?? "accepted" };
+  });
+
+  app.get("/v1/conversations/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const conversation = await deps.db.one(
+      `select c.id, c.active_agent_id, c.parent_agent_id, c.deployment_id, c.created_at, c.updated_at,
+         r.active_agent_id as route_active_agent_id
+       from conversations c left join conversation_routes r on r.conversation_id = c.id
+       where c.id = $1 and c.tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    const query = request.query as { limit?: string; before?: string };
+    const limit = Math.min(Math.max(Number(query.limit ?? 100), 1), 500);
+    const messages = await deps.db.query(
+      `select id, role, content, metadata, sequence, created_at from messages
+       where conversation_id = $1 and ($2::bigint is null or sequence < $2)
+       order by sequence desc limit $3`,
+      [id, query.before ? Number(query.before) : null, limit],
+    );
+    return { conversation, messages: messages.reverse() };
+  });
+
+  app.get("/v1/conversations/:id/tree", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const conversation = await deps.db.one(`select id from conversations where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    const sessions = await deps.db.query<{ descriptor: Record<string, unknown> }>(
+      `select descriptor from sessions where tenant_id = $1 and conversation_id = $2 order by updated_at asc`,
+      [auth.tenantId, id],
+    );
+    return { sessions: sessions.map((row) => row.descriptor) };
+  });
+
+  app.get("/v1/runs/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const run = await deps.db.one<RunRow>(
+      `select * from runs where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    const events = await deps.db.query(
+      `select id, type, data, created_at from run_events where run_id = $1 order by id asc`,
+      [id],
+    );
+    return { run, events };
+  });
+
+  app.post("/v1/runs/:id/cancel", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
+    const run = await deps.db.one<RunRow>(`select * from runs where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    executor.cancelRun(id, body.reason ?? "Cancelled by client");
+    await deps.db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [id]);
+    return { runId: id, status: "cancelled" };
+  });
+
+  app.post("/v1/runs/:id/approve", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { approved?: boolean; reason?: string };
+    if (typeof body?.approved !== "boolean") {
+      reply.code(400);
+      return { error: { code: "INVALID_DECISION", message: "approved must be boolean" } };
+    }
+    const run = await deps.db.one<RunRow>(`select * from runs where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    const decision = { approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) };
+    await deps.db.query(
+      `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
+       where run_id = $1 and status = 'pending'`,
+      [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
+    );
+    if (deps.config.executionMode === "engine") {
+      const pending = run.pending_approval as { opId?: string } | null;
+      if (!pending?.opId) {
+        reply.code(409);
+        return { error: { code: "NO_PENDING_APPROVAL", message: "run has no pending approval" } };
+      }
+      await resolveEngineApproval(deps.config, id, pending.opId, body.approved, body.reason);
+      return { runId: id, status: "resuming" };
+    }
+    await executor.resumeRun(id, decision);
+    const updated = await deps.db.one<RunRow>(`select * from runs where id = $1`, [id]);
+    return { runId: id, status: updated?.status };
+  });
+
+  app.get("/v1/runs/:id/events", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const run = await deps.db.one(`select id from runs where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    return {
+      events: await deps.db.query(
+        `select id, type, data, created_at from run_events where run_id = $1 order by id asc`,
+        [id],
+      ),
+    };
+  });
+
+  app.get("/v1/runs/:id/events/stream", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const run = await deps.db.one(`select id from runs where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    return streamEvents(request, reply, deps.db, auth.tenantId, "run_id", id);
+  });
+
+  app.get("/v1/conversations/:id/events/stream", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const conversation = await deps.db.one(`select id from conversations where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    return streamEvents(request, reply, deps.db, auth.tenantId, "conversation_id", id);
+  });
+
+  return app;
+}
+
+function streamEvents(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  db: Database,
+  tenantId: string,
+  column: "run_id" | "conversation_id",
+  value: string,
+): void {
+  const query = request.query as { after?: string };
+  let lastId = Number(request.headers["last-event-id"] ?? query.after ?? 0);
+  reply.raw.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  reply.raw.write(`retry: 1000\n\n`);
+  let closed = false;
+  const send = async () => {
+    if (closed) return;
+    const events = await db.query<{ id: string; type: string; data: unknown; created_at: Date }>(
+      `select id, type, data, created_at from run_events
+       where tenant_id = $1 and ${column} = $2 and id > $3 order by id asc limit 100`,
+      [tenantId, value, lastId],
+    );
+    for (const event of events) {
+      lastId = Number(event.id);
+      reply.raw.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    }
+  };
+  void send();
+  const timer = setInterval(() => { void send(); }, 250);
+  const heartbeat = setInterval(() => { if (!closed) reply.raw.write(": ping\n\n"); }, 15000);
+  request.raw.on("close", () => {
+    closed = true;
+    clearInterval(timer);
+    clearInterval(heartbeat);
+    reply.raw.end();
+  });
+}

@@ -1,0 +1,43 @@
+import { configFromEnv } from "./config.js";
+import { createDatabase, migrate } from "./db.js";
+import { seedIdentity } from "./auth.js";
+import { buildApp } from "./app.js";
+import { createDefaultModelFactory } from "./runtime.js";
+import { LocalRunExecutor } from "./executor.js";
+import { LocalWorker } from "./worker.js";
+
+const config = configFromEnv();
+const db = createDatabase(config.databaseUrl);
+await migrate(db);
+await seedIdentity(db, {
+  tenantId: config.tenantId,
+  tenantName: config.tenantName,
+  principalId: config.principalId,
+  principalName: config.principalName,
+  apiKey: config.apiKey,
+});
+
+const app = buildApp({
+  db,
+  config,
+  modelFactory: createDefaultModelFactory(config),
+  logger: true,
+});
+
+const controller = new AbortController();
+const worker = new LocalWorker(db, new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) }), config.workerId);
+if (config.executionMode === "queue" && process.env.WORKER_INLINE !== "false") {
+  void worker.start(controller.signal);
+}
+
+const close = async () => {
+  controller.abort();
+  await app.close();
+  await db.pool.end();
+  process.exit(0);
+};
+process.on("SIGINT", close);
+process.on("SIGTERM", close);
+
+await app.listen({ port: config.port, host: "0.0.0.0" });
+console.log(`agent-server api listening on :${config.port}`);

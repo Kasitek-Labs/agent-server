@@ -1,0 +1,38 @@
+{
+  "name": "kasitek-agent-server",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Self-hostable agent management server built on kasitek-agent-runtime.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "dev:api": "tsx src/api-main.ts",
+    "dev:worker": "tsx src/worker-main.ts",
+    "start:api": "node dist/api-main.js",
+    "start:worker": "node dist/worker-main.js",
+    "dev:engine-worker": "tsx src/engine-worker-main.ts",
+    "start:engine-worker": "node dist/engine-worker-main.js",
+    "migrate": "tsx src/migrate-main.ts",
+    "seed": "tsx src/seed-main.ts"
+  },
+  "dependencies": {
+    "fastify": "^5.2.0",
+    "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
+    "pg": "^8.13.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^4.0.0"
+  },
+  "packageManager": "pnpm@10.30.1+sha512.3590e550d5384caa39bd5c7c739f72270234b2f6059e13018f975c313b1eb9fefcc09714048765d4d9efe961382c312e624572c0420762bdc5d5940cdf9be73a"
+}

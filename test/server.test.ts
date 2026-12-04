@@ -1,0 +1,478 @@
+import { createServer } from "node:http";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import {
+  createScriptedModelAdapter,
+  type ModelProviderPort,
+} from "kasitek-agent-runtime";
+import { buildApp } from "../src/app.js";
+import { createDatabase, migrate, resetDatabase, type Database } from "../src/db.js";
+import { seedIdentity } from "../src/auth.js";
+import { LocalWorker } from "../src/worker.js";
+import { LocalRunExecutor } from "../src/executor.js";
+import type { ServerConfig } from "../src/config.js";
+import type { AgentVersionConfig, ToolConfig } from "../src/types.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required for server tests");
+
+let db: Database;
+let app: FastifyInstance;
+
+const config = (overrides: Partial<ServerConfig> = {}): ServerConfig => ({
+  port: 0,
+  databaseUrl,
+  apiKey: "test-key",
+  tenantId: "tenant-a",
+  principalId: "principal-a",
+  executionMode: "inline",
+  model: { apiKey: "", model: "scripted" },
+  workerId: "test-worker",
+  ...overrides,
+});
+
+function modelFactory(model: ModelProviderPort) {
+  return () => model;
+}
+
+async function start(
+  turns: Parameters<typeof createScriptedModelAdapter>[0],
+  overrides: Partial<ServerConfig> = {},
+) {
+  db = createDatabase(databaseUrl);
+  await migrate(db);
+  await resetDatabase(db);
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key" });
+  await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b" });
+  const model = createScriptedModelAdapter(turns);
+  app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model) });
+  await app.ready();
+  return { model };
+}
+
+async function request(
+  method: string,
+  url: string,
+  payload?: unknown,
+  key = "test-key",
+) {
+  const response = await app.inject({
+    method: method as never,
+    url,
+    ...(payload !== undefined ? { payload } : {}),
+    headers: { authorization: `Bearer ${key}` },
+  });
+  return { status: response.statusCode, body: response.json() as Record<string, any> };
+}
+
+async function createAgent(
+  name: string,
+  agentConfig: AgentVersionConfig,
+  key = "test-key",
+) {
+  const created = await request("POST", "/v1/agents", { name, config: agentConfig }, key);
+  expect(created.status).toBe(200);
+  const deployed = await request("POST", `/v1/agents/${created.body.id}/deploy`, {}, key);
+  expect(deployed.status).toBe(200);
+  return { agentId: created.body.id as string, deploymentId: deployed.body.id as string };
+}
+
+async function createConversation(deploymentId: string, key = "test-key") {
+  const created = await request("POST", "/v1/conversations", { deploymentId }, key);
+  expect(created.status).toBe(200);
+  return created.body.id as string;
+}
+
+const echoTool: ToolConfig = {
+  name: "echo",
+  description: "Echo arguments",
+  kind: "echo",
+  inputSchema: { type: "object", properties: { value: { type: "string" } } },
+};
+
+afterEach(async () => {
+  if (app) {
+    await app.close();
+    app = undefined as never;
+  }
+  if (db) {
+    await db.pool.end();
+    db = undefined as never;
+  }
+});
+
+describe("agent server", () => {
+  it("creates an agent, deploys it, and completes a conversation run", async () => {
+    await start([{ content: "hello from the agent" }]);
+    const { deploymentId } = await createAgent("assistant", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "hi",
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe("completed");
+
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages).toHaveLength(2);
+    expect(conversation.body.messages[0].content).toBe("hi");
+    expect(conversation.body.messages[1].content).toBe("hello from the agent");
+
+    const run = await request("GET", `/v1/runs/${response.body.runId}`);
+    expect(run.body.run.status).toBe("completed");
+    expect(run.body.events.length).toBeGreaterThan(0);
+  });
+
+  it("executes a registered tool through the runtime", async () => {
+    await start([
+      { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: "ok" } }] },
+      { content: "tool finished" },
+    ]);
+    const { deploymentId } = await createAgent("tool-agent", {
+      instructions: "Use tools.",
+      model: { model: "scripted" },
+      tools: [echoTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "run the tool",
+    });
+    expect(response.body.status).toBe("completed");
+    const run = await request("GET", `/v1/runs/${response.body.runId}`);
+    expect(run.body.events.some((event: { type: string }) => event.type === "tool.completed")).toBe(true);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("tool finished");
+  });
+
+  it("routes the next turn to the handoff target", async () => {
+    const { model } = await start([]);
+    const billing = await createAgent("billing", {
+      instructions: "Handle billing.",
+      model: { model: "scripted" },
+    });
+    const triage = await createAgent("triage", {
+      instructions: "Route billing.",
+      model: { model: "scripted" },
+      handoffs: [
+        {
+          agentId: billing.agentId,
+          description: "Handles invoices and refunds.",
+          context: { mode: "all" },
+        },
+      ],
+    });
+    const toolName = `transfer_to_${billing.agentId.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 48)}`;
+    model.pushTurn({ toolCalls: [{ callId: "h1", name: toolName, arguments: {} }] });
+    model.pushTurn({ content: "billing handled it" });
+
+    const conversationId = await createConversation(triage.deploymentId);
+    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "I need a refund",
+    });
+    expect(first.body.status).toBe("handoff");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.conversation.active_agent_id).toBe(billing.agentId);
+
+    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "continue",
+    });
+    expect(second.body.status).toBe("completed");
+    const transcript = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(transcript.body.messages.at(-1).content).toBe("billing handled it");
+  });
+
+
+  it("resolves registered tools by toolIds", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "c1", name: "registered_echo", arguments: { value: "ok" } }] },
+      { content: "registered tool finished" },
+    ]);
+    const tool = await request("POST", "/v1/tools", {
+      name: "registered_echo",
+      kind: "echo",
+      inputSchema: { type: "object", properties: { value: { type: "string" } } },
+      config: { description: "Registered echo" },
+    });
+    expect(tool.status).toBe(200);
+    const { deploymentId } = await createAgent("registered-tool-agent", {
+      instructions: "Use the registered tool.",
+      model: { model: "scripted" },
+      toolIds: [tool.body.id],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "run registered tool",
+    });
+    expect(response.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("registered tool finished");
+    expect(model.calls.length).toBe(2);
+  });
+
+  it("is idempotent for repeated message keys", async () => {
+    await start([{ content: "only once" }]);
+    const { deploymentId } = await createAgent("idempotent-agent", {
+      instructions: "Answer once.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "same request",
+      idempotencyKey: "same-key",
+    });
+    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "same request",
+      idempotencyKey: "same-key",
+    });
+    expect(second.body.idempotent).toBe(true);
+    expect(second.body.runId).toBe(first.body.runId);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages).toHaveLength(2);
+  });
+
+  it("streams persisted run events over SSE", async () => {
+    await start([{ content: "streamed" }]);
+    const { deploymentId } = await createAgent("sse-agent", {
+      instructions: "Stream.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "stream this",
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const persisted = await request("GET", `/v1/runs/${response.body.runId}/events`);
+    const firstId = persisted.body.events[0].id as string;
+    const controller = new AbortController();
+    const stream = await fetch(
+      `http://127.0.0.1:${address.port}/v1/runs/${response.body.runId}/events/stream`,
+      { headers: { authorization: "Bearer test-key", "last-event-id": firstId }, signal: controller.signal },
+    );
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("event: run.completed")) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    controller.abort();
+    expect(text).not.toContain(`id: ${firstId}\n`);
+    expect(text).toContain("event: run.completed");
+  });
+
+  it("restores conversations after an app restart", async () => {
+    await start([{ content: "persisted" }]);
+    const { deploymentId } = await createAgent("restart-agent", {
+      instructions: "Persist.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "persist me" });
+    await app.close();
+    app = buildApp({
+      db,
+      config: config(),
+      modelFactory: modelFactory(createScriptedModelAdapter([])),
+    });
+    await app.ready();
+    const restored = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(restored.body.messages).toHaveLength(2);
+    expect(restored.body.messages.at(-1).content).toBe("persisted");
+  });
+
+  it("discovers and invokes MCP tools", async () => {
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string; params?: { name?: string; arguments?: unknown } };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: [{
+                name: "echo",
+                description: "MCP echo",
+                inputSchema: { type: "object", properties: { value: { type: "string" } } },
+              }],
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { echoed: rpc.params?.arguments } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      await start([
+        { toolCalls: [{ callId: "m1", name: "mcp_echo", arguments: { value: "hello" } }] },
+        { content: "mcp finished" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use mcp",
+      });
+      expect(response.body.status).toBe("completed");
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("mcp finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("suspends for approval and resumes with a decision", async () => {
+    await start([
+      { toolCalls: [{ callId: "d1", name: "danger", arguments: {} }] },
+      { content: "approved and done" },
+    ]);
+    const danger: ToolConfig = {
+      name: "danger",
+      description: "Dangerous action",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiresApproval: true,
+    };
+    const { deploymentId } = await createAgent("approval-agent", {
+      instructions: "Use the dangerous tool.",
+      model: { model: "scripted" },
+      tools: [danger],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "do the dangerous thing",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const approved = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: true,
+    });
+    expect(approved.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("approved and done");
+  });
+
+  it("runs through the Postgres outbox worker", async () => {
+    const { model } = await start([{ content: "queued result" }], { executionMode: "queue" });
+    const { deploymentId } = await createAgent("worker-agent", {
+      instructions: "Work.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "queue this",
+    });
+    expect(accepted.body.status).toBe("accepted");
+    const executor = new LocalRunExecutor({ db, config: config({ executionMode: "queue" }), modelFactory: modelFactory(model) });
+    const worker = new LocalWorker(db, executor, "test-worker");
+    expect(await worker.runOnce()).toBe(true);
+    const run = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(run.body.run.status).toBe("completed");
+  });
+
+  it("exposes run metrics for the tenant", async () => {
+    await start([{ content: "metric run" }]);
+    const { deploymentId } = await createAgent("metrics-agent", {
+      instructions: "Metrics.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "count me" });
+    const response = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("kasitek_runs_total{status=\"completed\"} 1");
+    expect(response.body).toContain("kasitek_conversations 1");
+  });
+
+  it("creates, uses, and revokes API keys", async () => {
+    await start([{ content: "key auth" }]);
+    const created = await request("POST", "/v1/api-keys", { label: "test-key-2" });
+    expect(created.status).toBe(200);
+    const key = created.body.key as string;
+    const hash = created.body.hash as string;
+    const agents = await request("GET", "/v1/agents", undefined, key);
+    expect(agents.status).toBe(200);
+    const revoked = await request("DELETE", `/v1/api-keys/${hash}`);
+    expect(revoked.status).toBe(200);
+    const denied = await request("GET", "/v1/agents", undefined, key);
+    expect(denied.status).toBe(401);
+  });
+
+  it("rejects invalid agent configs", async () => {
+    await start([]);
+    const response = await request("POST", "/v1/agents", {
+      name: "invalid",
+      config: { instructions: "", model: {} },
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.error.code).toBe("INVALID_AGENT");
+  });
+
+  it("enforces tenant isolation", async () => {
+    await start([{ content: "private" }]);
+    const { deploymentId } = await createAgent("private-agent", {
+      instructions: "Private.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const denied = await request("GET", `/v1/conversations/${conversationId}`, undefined, "test-key-b");
+    expect(denied.status).toBe(404);
+  });
+
+  it("delegates to a specialist session from a parent agent", async () => {
+    await start([
+      { toolCalls: [{ callId: "d1", name: "delegate_worker", arguments: { message: "do work" } }] },
+      { content: "child result" },
+      { content: "parent result" },
+    ]);
+    const worker = await createAgent("worker", {
+      instructions: "Do work.",
+      model: { model: "scripted" },
+    });
+    const parent = await createAgent("parent", {
+      instructions: "Delegate.",
+      model: { model: "scripted" },
+      delegates: [{ agentId: worker.agentId, name: "delegate_worker" }],
+    });
+    const conversationId = await createConversation(parent.deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "start",
+    });
+    expect(response.body.status).toBe("completed");
+    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    expect(tree.body.sessions.length).toBeGreaterThan(0);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("parent result");
+  });
+});
