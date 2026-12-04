@@ -165,6 +165,7 @@ describe("engine dispatcher", () => {
     const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
 
     expect(await dispatcher.runOnce()).toBe(true);
+    expect(await dispatcher.runOnce()).toBe(false);
     expect(submitter.calls).toEqual([
       { executionId: runId, runId, workloadVersion: "1" },
     ]);
