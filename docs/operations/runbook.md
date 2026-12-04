@@ -19,6 +19,20 @@ EXECUTION_MODE=engine ENGINE_URL=... ENGINE_TOKEN=... pnpm start:engine-event-pr
 EXECUTION_MODE=engine ENGINE_URL=... ENGINE_TOKEN=... pnpm start:engine-worker
 ```
 
+Engine-mode topology:
+
+- `start:api` accepts runs and commits the run + outbox row.
+- `start:engine-dispatcher` submits queued runs to the engine.
+- `start:engine-worker` leases and executes runs. Use at least two slots for delegated
+  child tasks so a parent can wait while a child runs:
+  `ENGINE_WORKER_CONCURRENCY=4`.
+- `start:engine-reconciler` repairs server status from engine terminal state.
+- `start:engine-event-projector` copies engine events into `engine_run_events`.
+
+For per-tenant engine deployments, set `ENGINE_TENANTS_JSON` with a tenant → engine
+connection map. Each tenant engine has its own queue, rate limit, key, and retention
+boundary. Tenants without an override use the default engine.
+
 ## Health
 
 - `GET /health`

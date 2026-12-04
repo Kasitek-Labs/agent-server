@@ -9,7 +9,7 @@
 | Runs | inline, queue worker, approval, events, metrics tests |
 | Multi-agent | task delegation, handoff routing, session tree tests |
 | SSE | persisted event stream and `Last-Event-ID` replay test |
-| Execution engine | live manual run against Rust engine; engine journal step inspected |
+| Execution engine | `test/engine-contract.test.ts`, `test/engine-child-e2e.test.ts`, `test/engine-dispatcher.test.ts`, `test/engine-reconciler.test.ts`, `test/engine-event-projector.test.ts`; real-engine child run, crash replay, fencing, outbox, budgeting, tenancy routing, and event projection |
 | Live model | OpenRouter smoke run through the API |
 
 Run with:
