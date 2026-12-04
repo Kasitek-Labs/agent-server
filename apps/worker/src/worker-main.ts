@@ -14,4 +14,5 @@ process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());
 console.log(`agent-server worker ${config.workerId} started`);
 await worker.start(controller.signal);
+await worker.stop();
 await db.pool.end();

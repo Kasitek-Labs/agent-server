@@ -34,6 +34,7 @@ if (config.executionMode === "queue" && process.env.WORKER_INLINE !== "false") {
 
 const close = async () => {
   controller.abort();
+  await worker.stop();
   await app.close();
   await db.pool.end();
   process.exit(0);

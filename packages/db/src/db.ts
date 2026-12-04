@@ -250,6 +250,20 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
     );
     create index if not exists outbox_jobs_ready
       on outbox_jobs(status, available_at, id);
+    create table if not exists tool_effects (
+      tenant_id text not null references tenants(id) on delete cascade,
+      scope text not null,
+      key text not null,
+      status text not null default 'in_progress',
+      input jsonb not null default '{}',
+      output jsonb,
+      error jsonb,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      primary key (tenant_id, scope, key)
+    );
+    create index if not exists tool_effects_status
+      on tool_effects(tenant_id, status, updated_at);
     create table if not exists idempotency_keys (
       tenant_id text not null references tenants(id) on delete cascade,
       scope text not null,
@@ -275,13 +289,14 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
     create index if not exists api_keys_tenant on api_keys(tenant_id);
     create index if not exists secret_refs_tenant on secret_refs(tenant_id);
     create index if not exists outbox_jobs_tenant on outbox_jobs(tenant_id, status);
+    create index if not exists tool_effects_tenant on tool_effects(tenant_id, scope);
   `);
 }
 
 export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
-      idempotency_keys, outbox_jobs, session_messages, sessions,
+      tool_effects, idempotency_keys, outbox_jobs, session_messages, sessions,
       run_approvals, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants

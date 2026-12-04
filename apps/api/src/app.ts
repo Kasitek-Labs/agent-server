@@ -14,6 +14,7 @@ import { submitEngineRun, resolveEngineApproval } from "../../../packages/core/s
 import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
 import { redactSecrets } from "../../../packages/core/src/security.js";
 import type { ServerTracer } from "../../../packages/core/src/telemetry.js";
+import { PgToolEffectStore } from "../../../packages/core/src/tool-effects.js";
 
 export interface AppDependencies {
   db: Database;
@@ -121,7 +122,14 @@ async function sessionHandle(
   if (!version) return undefined;
   const model = await deps.modelFactory(version.config, auth.tenantId);
   const store = new PgAgentSessionStore(deps.db, auth.tenantId, row.conversation_id ?? undefined);
-  const agent = buildAgentDefinition(row.descriptor.agentId, version.config, version.config.tools ?? []);
+  const agent = buildAgentDefinition(
+    row.descriptor.agentId,
+    version.config,
+    version.config.tools ?? [],
+    [],
+    undefined,
+    new PgToolEffectStore(deps.db, auth.tenantId),
+  );
   const port = createSessionPort({
     model,
     agents: { [row.descriptor.agentId]: agent },
@@ -664,7 +672,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "NOT_FOUND", message: "agent version not found" } };
     }
     const model = await deps.modelFactory(version.config, auth.tenantId);
-    const agent = buildAgentDefinition(body.agentId, version.config, version.config.tools ?? []);
+    const agent = buildAgentDefinition(
+      body.agentId,
+      version.config,
+      version.config.tools ?? [],
+      [],
+      undefined,
+      new PgToolEffectStore(deps.db, auth.tenantId),
+    );
     const store = new PgAgentSessionStore(deps.db, auth.tenantId, id);
     const port = createSessionPort({
       model,
@@ -920,6 +935,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         `insert into outbox_jobs(tenant_id, run_id) values ($1, $2)`,
         [auth.tenantId, runId],
       );
+      if (deps.config.executionMode === "queue") {
+        await client.query(
+          `update runs set status = 'queued', updated_at = now() where id = $1`,
+          [runId],
+        );
+      }
       if (body.idempotencyKey) {
         await client.query(
           `insert into idempotency_keys(tenant_id, scope, key, run_id) values ($1, $2, $3, $4)`,
@@ -945,7 +966,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await audit(deps.db, auth, "run.submit", "run", runId, { conversationId: id });
     request.log.info({ runId, conversationId: id, agentId: conversation.active_agent_id }, "run.accepted");
     const run = await deps.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
-    return { runId, status: run?.status ?? "accepted" };
+    return {
+      runId,
+      status: deps.config.executionMode === "queue" ? "accepted" : run?.status ?? "accepted",
+      runStatus: run?.status ?? "accepted",
+    };
   });
 
   app.get("/v1/conversations/:id", async (request, reply) => {
@@ -1019,8 +1044,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
-    executor.cancelRun(id, body.reason ?? "Cancelled by client");
-    await deps.db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [id]);
+    await executor.cancelRun(id, body.reason ?? "Cancelled by client");
+    await deps.db.tx(async (client) => {
+      await client.query(
+        `update runs set status = 'cancelled', updated_at = now()
+         where id = $1 and status not in ('completed', 'failed', 'cancelled', 'handoff')`,
+        [id],
+      );
+      await client.query(
+        `update run_approvals set status = 'cancelled', updated_at = now()
+         where run_id = $1 and status = 'pending'`,
+        [id],
+      );
+    });
     await audit(deps.db, auth, "run.cancel", "run", id, { reason: body.reason ?? "Cancelled by client" });
     return { runId: id, status: "cancelled" };
   });
@@ -1043,11 +1079,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
     const decision = { approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) };
-    await deps.db.query(
-      `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
-       where run_id = $1 and status = 'pending'`,
-      [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
-    );
+    const approval = await deps.db.tx(async (client) => {
+      const updated = await client.query<{ id: string }>(
+        `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
+         where run_id = $1 and status = 'pending'
+         returning id`,
+        [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
+      );
+      return updated.rows[0];
+    });
+    if (!approval) {
+      reply.code(409);
+      return { error: { code: "APPROVAL_NOT_PENDING", message: "run has no pending approval" } };
+    }
     if (deps.config.executionMode === "engine") {
       const pending = run.pending_approval as { opId?: string } | null;
       if (!pending?.opId) {

@@ -55,8 +55,8 @@ export class EngineRunExecutor implements RunExecutor {
     );
   }
 
-  cancelRun(runId: string, reason: string): void {
-    void this.client.cancel(runId, reason).catch(() => undefined);
+  async cancelRun(runId: string, reason: string): Promise<void> {
+    await this.client.cancel(runId, reason);
   }
 }
 

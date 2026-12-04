@@ -922,6 +922,110 @@ describe("agent server", () => {
     expect(late.body.error.code).toBe("RUN_TERMINAL");
   });
 
+  it("approves a waiting run exactly once", async () => {
+    await start([
+      { toolCalls: [{ callId: "once", name: "danger_once", arguments: {} }] },
+      { content: "approved once" },
+    ]);
+    const tool: ToolConfig = {
+      name: "danger_once",
+      description: "Requires approval",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiresApproval: true,
+    };
+    const { deploymentId } = await createAgent("exactly-once-agent", {
+      instructions: "Act once.",
+      model: { model: "scripted" },
+      tools: [tool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "do it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const [first, second] = await Promise.all([
+      request("POST", `/v1/runs/${waiting.body.runId}/approve`, { approved: true }),
+      request("POST", `/v1/runs/${waiting.body.runId}/approve`, { approved: true }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    const after = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(after.body.run.status).toBe("completed");
+    const approvals = await db.query<{ status: string; decision: { approved: boolean } }>(
+      `select status, decision from run_approvals where run_id = $1`,
+      [waiting.body.runId],
+    );
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]?.status).toBe("approved");
+    const transcript = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(transcript.body.messages.at(-1).content).toBe("approved once");
+  });
+
+  it("cancels descendant sessions when a parent run is cancelled", async () => {
+    await start([], { executionMode: "queue" });
+    const parent = await createAgent("cascade-parent", {
+      instructions: "Parent.",
+      model: { model: "scripted" },
+      delegates: [{ agentId: "pending-child", name: "child" }],
+    });
+    const conversationId = await createConversation(parent.deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "parent work",
+    });
+    expect(accepted.body.status).toBe("accepted");
+    const rootSessionId = "root-session-1";
+    const childSessionId = "child-session-1";
+    await db.query(
+      `insert into sessions(session_id, tenant_id, conversation_id, descriptor)
+       values ($1, 'tenant-a', $2, $3::jsonb), ($4, 'tenant-a', $2, $5::jsonb)`,
+      [
+        rootSessionId,
+        conversationId,
+        JSON.stringify({ sessionId: rootSessionId, agentId: parent.agentId, status: "running", depth: 0 }),
+        childSessionId,
+        JSON.stringify({
+          sessionId: childSessionId,
+          agentId: "pending-child",
+          status: "running",
+          depth: 1,
+          rootSessionId,
+          parentSessionId: rootSessionId,
+        }),
+      ],
+    );
+    const cancelled = await request("POST", `/v1/runs/${accepted.body.runId}/cancel`, {
+      reason: "stop parent",
+    });
+    expect(cancelled.body.status).toBe("cancelled");
+    const sessions = await db.query<{ session_id: string; descriptor: { status: string } }>(
+      `select session_id, descriptor from sessions where conversation_id = $1 order by session_id`,
+      [conversationId],
+    );
+    expect(sessions).toHaveLength(2);
+    expect(sessions.every((session) => session.descriptor.status === "cancelled")).toBe(true);
+    const events = await db.query<{ type: string }>(
+      `select type from run_events where run_id = $1 and type = 'session.cancelled'`,
+      [accepted.body.runId],
+    );
+    expect(events).toHaveLength(2);
+  });
+
+  it("exposes the queued public state before a worker claims the run", async () => {
+    await start([], { executionMode: "queue" });
+    const { deploymentId } = await createAgent("queued-agent", {
+      instructions: "Queue.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "queue me",
+    });
+    expect(accepted.body.status).toBe("accepted");
+    expect(accepted.body.runStatus).toBe("queued");
+    const run = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(run.body.run.status).toBe("queued");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {
