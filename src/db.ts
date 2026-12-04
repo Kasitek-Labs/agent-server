@@ -89,6 +89,15 @@ export async function migrate(db: Database): Promise<void> {
       name text not null,
       created_at timestamptz not null default now()
     );
+    create table if not exists secret_refs (
+      id text primary key,
+      tenant_id text not null references tenants(id) on delete cascade,
+      name text not null,
+      provider text not null,
+      reference text not null,
+      created_at timestamptz not null default now(),
+      unique(tenant_id, name)
+    );
     create table if not exists tools (
       id text primary key,
       tenant_id text not null references tenants(id) on delete cascade,

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { z } from "zod";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
 import type { Database } from "./db.js";
 import type { ServerConfig } from "./config.js";
-import { authenticate } from "./auth.js";
+import { authenticate, hashApiKey } from "./auth.js";
 import type { ModelFactory } from "./runtime.js";
 import { LocalRunExecutor } from "./executor.js";
 import { submitEngineRun, resolveEngineApproval } from "./engine-executor.js";
@@ -27,6 +28,11 @@ interface ToolBody {
   config?: Record<string, unknown>;
 }
 
+const agentConfigSchema = z.object({
+  instructions: z.string().min(1),
+  model: z.object({ model: z.string().min(1) }).passthrough(),
+}).passthrough();
+
 function hashConfig(config: unknown): string {
   return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
@@ -46,6 +52,12 @@ async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promis
 
 export function buildApp(deps: AppDependencies): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
+  app.setErrorHandler((error, request, reply) => {
+    request.log.error({ err: error }, "request failed");
+    reply.code(500).send({
+      error: { code: "INTERNAL_ERROR", message: "Internal server error", requestId: request.id },
+    });
+  });
   (app as unknown as { db: Database }).db = deps.db;
   const executor = new LocalRunExecutor({
     db: deps.db,
@@ -93,8 +105,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.post("/v1/agents", async (request) => {
     const auth = request.auth!;
     const body = request.body as AgentBody;
-    if (!body?.name || !body.config?.instructions) {
-      return { error: { code: "INVALID_AGENT", message: "name and config.instructions are required" } };
+    if (!body?.name) {
+      return { error: { code: "INVALID_AGENT", message: "name is required" } };
+    }
+    const parsed = agentConfigSchema.safeParse(body.config);
+    if (!parsed.success) {
+      return { error: { code: "INVALID_AGENT", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
     }
     const agentId = randomUUID();
     const versionId = randomUUID();
@@ -106,7 +122,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       await client.query(
         `insert into agent_versions(id, agent_id, version, config, config_hash)
          values ($1, $2, 1, $3::jsonb, $4)`,
-        [versionId, agentId, JSON.stringify(body.config), hashConfig(body.config)],
+        [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
       );
     });
     return { id: agentId, versionId, version: 1, tenantId: auth.tenantId };
@@ -171,9 +187,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
     const body = request.body as { config: AgentVersionConfig };
-    if (!body?.config?.instructions) {
+    const parsed = agentConfigSchema.safeParse(body?.config);
+    if (!parsed.success) {
       reply.code(400);
-      return { error: { code: "INVALID_VERSION", message: "config.instructions is required" } };
+      return { error: { code: "INVALID_VERSION", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
     }
     const agent = await deps.db.one<{ id: string }>(
       `select id from agents where id = $1 and tenant_id = $2`,
@@ -192,7 +209,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await deps.db.query(
       `insert into agent_versions(id, agent_id, version, config, config_hash)
        values ($1, $2, $3, $4::jsonb, $5)`,
-      [versionId, id, version, JSON.stringify(body.config), hashConfig(body.config)],
+      [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
     );
     return { id: versionId, agentId: id, version };
   });
@@ -245,6 +262,67 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return {
       tools: await deps.db.query(
         `select id, name, kind, schema, config from tools where tenant_id = $1 order by name`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.post("/v1/api-keys", async (request) => {
+    const auth = request.auth!;
+    const body = (request.body ?? {}) as { label?: string };
+    const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
+    const hash = hashApiKey(raw);
+    await deps.db.query(
+      `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
+      [hash, auth.tenantId, auth.principalId, body.label ?? "api-key"],
+    );
+    return { key: raw, hash, label: body.label ?? "api-key" };
+  });
+
+  app.get("/v1/api-keys", async (request) => {
+    const auth = request.auth!;
+    return {
+      keys: await deps.db.query(
+        `select key_hash, label, created_at, revoked_at from api_keys
+         where tenant_id = $1 order by created_at desc`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.delete("/v1/api-keys/:hash", async (request, reply) => {
+    const auth = request.auth!;
+    const { hash } = request.params as { hash: string };
+    const updated = await deps.db.one(
+      `update api_keys set revoked_at = now() where key_hash = $1 and tenant_id = $2 returning key_hash`,
+      [hash, auth.tenantId],
+    );
+    if (!updated) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "api key not found" } };
+    }
+    return { revoked: true, hash };
+  });
+
+  app.post("/v1/secret-refs", async (request) => {
+    const auth = request.auth!;
+    const body = request.body as { name?: string; provider?: string; reference?: string };
+    if (!body?.name || !body.provider || !body.reference) {
+      return { error: { code: "INVALID_SECRET_REF", message: "name, provider, and reference are required" } };
+    }
+    const id = randomUUID();
+    await deps.db.query(
+      `insert into secret_refs(id, tenant_id, name, provider, reference) values ($1, $2, $3, $4, $5)`,
+      [id, auth.tenantId, body.name, body.provider, body.reference],
+    );
+    return { id, name: body.name, provider: body.provider };
+  });
+
+  app.get("/v1/secret-refs", async (request) => {
+    const auth = request.auth!;
+    return {
+      secretRefs: await deps.db.query(
+        `select id, name, provider, reference, created_at from secret_refs where tenant_id = $1 order by name`,
         [auth.tenantId],
       ),
     };
@@ -385,12 +463,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "conversation not found" } };
     }
+    const query = request.query as { limit?: string; before?: string };
+    const limit = Math.min(Math.max(Number(query.limit ?? 100), 1), 500);
     const messages = await deps.db.query(
       `select id, role, content, metadata, sequence, created_at from messages
-       where conversation_id = $1 order by sequence asc`,
-      [id],
+       where conversation_id = $1 and ($2::bigint is null or sequence < $2)
+       order by sequence desc limit $3`,
+      [id, query.before ? Number(query.before) : null, limit],
     );
-    return { conversation, messages };
+    return { conversation, messages: messages.reverse() };
   });
 
   app.get("/v1/conversations/:id/tree", async (request, reply) => {

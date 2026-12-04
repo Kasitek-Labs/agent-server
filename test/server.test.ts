@@ -413,6 +413,30 @@ describe("agent server", () => {
     expect(response.body).toContain("kasitek_conversations 1");
   });
 
+  it("creates, uses, and revokes API keys", async () => {
+    await start([{ content: "key auth" }]);
+    const created = await request("POST", "/v1/api-keys", { label: "test-key-2" });
+    expect(created.status).toBe(200);
+    const key = created.body.key as string;
+    const hash = created.body.hash as string;
+    const agents = await request("GET", "/v1/agents", undefined, key);
+    expect(agents.status).toBe(200);
+    const revoked = await request("DELETE", `/v1/api-keys/${hash}`);
+    expect(revoked.status).toBe(200);
+    const denied = await request("GET", "/v1/agents", undefined, key);
+    expect(denied.status).toBe(401);
+  });
+
+  it("rejects invalid agent configs", async () => {
+    await start([]);
+    const response = await request("POST", "/v1/agents", {
+      name: "invalid",
+      config: { instructions: "", model: {} },
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.error.code).toBe("INVALID_AGENT");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {
