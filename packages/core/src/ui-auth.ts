@@ -138,6 +138,13 @@ export class UiSessionService {
       await this.destroy(token);
       return undefined;
     }
+    let apiKey: string;
+    try {
+      apiKey = decryptUiSecret(this.options.secret, row.encrypted_api_key);
+    } catch {
+      await this.destroy(token);
+      return undefined;
+    }
     await this.db.query(`update ui_sessions set last_used_at = now() where id = $1`, [row.id]);
     return {
       id: row.id,
@@ -146,7 +153,7 @@ export class UiSessionService {
       role: row.role === "admin" ? "admin" : "user",
       csrfToken: row.csrf_token,
       expiresAt: row.expires_at,
-      apiKey: decryptUiSecret(this.options.secret, row.encrypted_api_key),
+      apiKey,
     };
   }
 
