@@ -297,6 +297,33 @@ describe("agent server", () => {
     expect(restored.body.messages.at(-1).content).toBe("persisted");
   });
 
+  it("restores the session tree after an app restart", async () => {
+    await start([{ content: "tree persists" }]);
+    const host = await createAgent("restart-tree-host", {
+      instructions: "Host.",
+      model: { model: "scripted" },
+    });
+    const specialist = await createAgent("restart-tree-specialist", {
+      instructions: "Specialize.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(host.deploymentId);
+    const session = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+      agentId: specialist.agentId,
+      message: "persist this session",
+    });
+    expect(session.status).toBe(200);
+    await app.close();
+    app = buildApp({
+      db,
+      config: config(),
+      modelFactory: modelFactory(createScriptedModelAdapter([])),
+    });
+    await app.ready();
+    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    expect(tree.body.sessions.some((entry: { sessionId: string }) => entry.sessionId === session.body.sessionId)).toBe(true);
+  });
+
   it("discovers and invokes MCP tools", async () => {
     const mcp = createServer((req, res) => {
       let body = "";
@@ -1245,6 +1272,115 @@ describe("agent server", () => {
       headers: { authorization: "Bearer not-a-real-key" },
     });
     expect(invalid.statusCode).toBe(401);
+  });
+
+  it("does not invoke a tool without the required grant", async () => {
+    let calls = 0;
+    const toolServer = createServer((_req, res) => {
+      calls += 1;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => toolServer.listen(0, "127.0.0.1", resolve));
+    const address = toolServer.address() as { port: number };
+    try {
+      await start([
+        { toolCalls: [{ callId: "g1", name: "restricted_tool", arguments: {} }] },
+        { content: "tool was not available" },
+      ]);
+      const tool: ToolConfig = {
+        name: "restricted_tool",
+        description: "Restricted",
+        kind: "http",
+        url: `http://127.0.0.1.nip.io:${address.port}/tool`,
+        inputSchema: { type: "object", properties: {} },
+        requiredGrants: ["tools:restricted"],
+      };
+      const created = await request("POST", "/v1/agents", {
+        name: "restricted-agent",
+        config: { instructions: "Use tool.", model: { model: "scripted" }, tools: [tool] },
+      }, "no-grant-key");
+      const deployed = await request("POST", `/v1/agents/${created.body.id}/deploy`, {}, "no-grant-key");
+      const conversationId = await createConversation(deployed.body.id, "no-grant-key");
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "try the tool",
+      }, "no-grant-key");
+      expect(response.body.status).toBe("completed");
+      expect(calls).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => toolServer.close(() => resolve()));
+    }
+  });
+
+  it("does not invoke a tool with invalid arguments", async () => {
+    let calls = 0;
+    const toolServer = createServer((_req, res) => {
+      calls += 1;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => toolServer.listen(0, "127.0.0.1", resolve));
+    const address = toolServer.address() as { port: number };
+    try {
+      await start([
+        { toolCalls: [{ callId: "s1", name: "typed_tool", arguments: { value: 42 } }] },
+        { content: "arguments were rejected" },
+      ]);
+      const tool: ToolConfig = {
+        name: "typed_tool",
+        description: "Needs a string",
+        kind: "http",
+        url: `http://127.0.0.1.nip.io:${address.port}/tool`,
+        inputSchema: {
+          type: "object",
+          required: ["value"],
+          properties: { value: { type: "string" } },
+        },
+      };
+      const { deploymentId } = await createAgent("typed-agent", {
+        instructions: "Use tool.",
+        model: { model: "scripted" },
+        tools: [tool],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "call with bad args",
+      });
+      expect(response.body.status).toBe("completed");
+      expect(calls).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => toolServer.close(() => resolve()));
+    }
+  });
+
+  it("rejects deploying another tenant's agent version", async () => {
+    await start([]);
+    const created = await request("POST", "/v1/agents", {
+      name: "tenant-a-version",
+      config: { instructions: "A.", model: { model: "scripted" } },
+    });
+    const denied = await request("POST", `/v1/agents/${created.body.id}/deploy`, {
+      versionId: created.body.versionId,
+    }, "test-key-b");
+    expect(denied.status).toBe(404);
+    expect(denied.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("leaves conversation state intact when a run fails", async () => {
+    await start([]);
+    const { deploymentId } = await createAgent("failing-agent", {
+      instructions: "Fail.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "this will fail",
+    });
+    expect(response.body.status).toBe("failed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.status).toBe(200);
+    expect(conversation.body.messages).toHaveLength(1);
+    expect(conversation.body.messages[0].content).toBe("this will fail");
   });
 
   it("enforces tenant isolation", async () => {
