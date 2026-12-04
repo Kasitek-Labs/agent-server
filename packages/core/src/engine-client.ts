@@ -35,6 +35,12 @@ export interface EngineBudget {
   max_cost_micros?: number;
 }
 
+export interface EngineEventRecord {
+  sequence: number;
+  type: string;
+  data: JsonValue;
+}
+
 export interface EngineClientOptions {
   baseUrl: string;
   token?: string;
@@ -108,6 +114,37 @@ export class EngineHttpClient {
 
   async get(id: string): Promise<EngineExecution> {
     return this.getJson(`/v1/executions/${encodeURIComponent(id)}`);
+  }
+
+  async eventsAfter(id: string, after = 0): Promise<EngineEventRecord[]> {
+    const headers = this.headers();
+    headers.set("accept", "text/event-stream");
+    const response = await fetch(
+      `${this.baseUrl}/v1/executions/${encodeURIComponent(id)}/events?after=${after}`,
+      { headers },
+    );
+    if (!response.ok) {
+      throw new EngineApiError(response.status, await response.text());
+    }
+    const text = await response.text();
+    const events: EngineEventRecord[] = [];
+    let sequence = after;
+    for (const line of text.split("\n")) {
+      if (line.startsWith("id:")) {
+        const value = Number(line.slice(3).trim());
+        if (Number.isFinite(value)) sequence = value;
+      } else if (line.startsWith("data:")) {
+        const data = line.slice(5).trim();
+        if (!data) continue;
+        const parsed = JSON.parse(data) as { type?: string };
+        events.push({
+          sequence,
+          type: parsed.type ?? "engine_event",
+          data: parsed as JsonValue,
+        });
+      }
+    }
+    return events;
   }
 
   private async workerPost<T>(path: string, workerId: string, body: unknown): Promise<T> {
