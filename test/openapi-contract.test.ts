@@ -48,6 +48,7 @@ describe("OpenAPI contract", () => {
       ["/v1/agents", "post"],
       ["/v1/agents/{id}/deploy", "post"],
       ["/v1/tools", "get"],
+      ["/v1/conversations", "get"],
       ["/v1/conversations", "post"],
       ["/v1/conversations/{id}/messages", "post"],
       ["/v1/conversations/{id}/events/stream", "get"],

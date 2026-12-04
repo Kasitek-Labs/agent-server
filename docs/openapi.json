@@ -205,10 +205,26 @@
       }
     },
     "/v1/conversations": {
-      "post": {
+      "get": {
         "responses": {
           "200": {
-            "description": "conversation"
+            "description": "Tenant conversations with agent and latest run metadata"
+          }
+        }
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Conversation created"
           }
         }
       }

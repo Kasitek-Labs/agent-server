@@ -3,92 +3,218 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
   <title>KasiTek Agent Server</title>
   <link rel="stylesheet" href="/ui/styles.css" />
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
-<main>
-  <h1>KasiTek Agent Server</h1>
-  <p class="muted">Operator UI. The API key is exchanged for an HttpOnly session and is never stored in the browser.</p>
+  <div id="auth" class="auth">
+    <form id="loginForm" class="auth-card">
+      <div class="auth-brand">kasitek</div>
+      <h1>Sign in</h1>
+      <p class="auth-sub">Open the workspace with your Agent Server API key.</p>
+      <label class="field">
+        <span>API key</span>
+        <input id="apiKey" type="password" autocomplete="off" placeholder="sk_..." />
+      </label>
+      <button id="saveKey" class="btn primary auth-submit" type="submit">Sign in</button>
+      <p id="authError" class="form-error"></p>
+      <p class="auth-hint">The key is exchanged for an HttpOnly session and is never stored in the browser.</p>
+    </form>
+  </div>
 
-  <section>
-    <h2>1. Authentication</h2>
-    <label for="apiKey">API key</label>
-    <input id="apiKey" type="password" placeholder="Bearer API key" autocomplete="off" />
-    <div class="actions">
-      <button id="saveKey">Sign in</button>
-      <button id="logout" class="secondary">Sign out</button>
-    </div>
-    <div id="status"></div>
-  </section>
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">kasitek</div>
+        <button id="newAgent" class="btn primary new-agent" type="button">
+          <span class="plus" aria-hidden="true">+</span> New agent
+        </button>
+      </div>
+      <div class="sidebar-scroll">
+        <section class="nav-section">
+          <div class="nav-label">Agents</div>
+          <div id="agentsList" class="agent-list"></div>
+        </section>
+        <section class="nav-section">
+          <div class="nav-label">Recent chats</div>
+          <div id="conversationsList" class="chat-list"></div>
+        </section>
+      </div>
+      <div class="sidebar-bottom">
+        <div id="status" class="sidebar-status" role="status"></div>
+        <button id="openSystem" class="settings" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 9.98 19.36a1.7 1.7 0 0 0-1.87.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 5.62 15a1.7 1.7 0 0 0-1.56-1.03H4v-4h.08A1.7 1.7 0 0 0 5.64 8.94a1.7 1.7 0 0 0-.34-1.87L5.24 7l2.83-2.83.06.06A1.7 1.7 0 0 0 10 4.57 1.7 1.7 0 0 0 11.03 3H11v4h.08A1.7 1.7 0 0 0 12.64 8.06a1.7 1.7 0 0 0 1.87-.34L14.57 7l2.83 2.83-.06.06A1.7 1.7 0 0 0 17 11.76 1.7 1.7 0 0 0 18.56 13H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"></path></svg>
+          Settings
+        </button>
+      </div>
+    </aside>
 
-  <section>
-    <h2>2. Agent and deployment</h2>
-    <div class="row">
-      <div>
-        <label for="agentName">Agent name</label>
-        <input id="agentName" value="assistant" />
-      </div>
-      <div>
-        <label for="model">Model</label>
-        <input id="model" value="openrouter/free" />
-      </div>
-    </div>
-    <label for="instructions">Instructions</label>
-    <textarea id="instructions">You are a helpful assistant. Answer briefly.</textarea>
-    <div class="actions">
-      <button id="createAgent">Create agent + deploy</button>
-      <button id="newConversation" class="secondary">New conversation</button>
-    </div>
-  </section>
+    <main class="main">
+      <header class="main-header">
+        <button id="agentMenu" class="agent-heading" type="button">
+          <span id="agentTitle">No agent</span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
+        </button>
+        <div class="header-actions">
+          <button id="runChip" class="run-chip" type="button" hidden>queued</button>
+          <button id="configureAgent" class="header-action" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
+            Configure
+          </button>
+          <button id="newConversation" class="header-icon" type="button" aria-label="New conversation" title="New conversation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z"></path><path d="m13.5 6.5 4 4"></path></svg>
+          </button>
+        </div>
+      </header>
 
-  <section>
-    <h2>3. Conversation</h2>
-    <div class="row">
-      <div>
-        <label for="conversationIdInput">Conversation ID</label>
-        <input id="conversationIdInput" placeholder="Load an existing conversation" />
+      <div id="chatScroll" class="chat-scroll">
+        <button id="loadOlder" class="text-button load-older" type="button" hidden>Load older messages</button>
+        <div id="emptyState" class="empty-state">
+          <h2>Start a conversation</h2>
+          <p>Create an agent or choose one from the sidebar, then send a message.</p>
+        </div>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+        <div id="working" class="working" hidden><span class="working-dot"></span> Working</div>
       </div>
-      <div>
-        <label for="runIdInput">Run ID</label>
-        <input id="runIdInput" placeholder="Load an existing run" />
-      </div>
-    </div>
-    <div class="actions">
-      <button id="loadIds" class="secondary">Load conversation/run</button>
-    </div>
-    <label for="message">Message</label>
-    <textarea id="message" placeholder="Ask something..."></textarea>
-    <div class="actions">
-      <button id="send">Send</button>
-      <button id="refresh" class="secondary">Refresh transcript/tree</button>
-      <button id="loadOlder" class="secondary">Load older messages</button>
-      <button id="approve" class="secondary">Approve waiting run</button>
-      <button id="deny" class="warn">Deny waiting run</button>
-      <button id="cancelRun" class="warn">Cancel run</button>
-    </div>
-    <div id="transcript"></div>
-    <div id="tree"></div>
-    <h2>Run events</h2>
-    <div id="runEvents" class="tree"></div>
-  </section>
 
-  <section>
-    <h2>4. Dead jobs</h2>
-    <div class="row">
-      <div>
-        <label for="jobId">Job ID</label>
-        <input id="jobId" placeholder="Outbox job ID" />
+      <div id="approval" class="approval" hidden>
+        <div>
+          <div class="approval-label">Approval needed</div>
+          <div id="approvalDetail" class="approval-detail"></div>
+        </div>
+        <div class="approval-actions">
+          <button id="deny" class="btn secondary" type="button">Deny</button>
+          <button id="approve" class="btn primary" type="button">Approve</button>
+        </div>
       </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <textarea id="message" rows="1" placeholder="Message Assistant..." aria-label="Message"></textarea>
+          <button id="send" class="send-button" type="button" aria-label="Send">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+          </button>
+        </div>
+        <div class="composer-meta">
+          <span>Enter to send</span>
+          <button id="cancelRun" class="text-button danger" type="button" hidden>Cancel run</button>
+        </div>
+      </div>
+    </main>
+
+    <aside id="activity" class="activity" hidden>
+      <div class="activity-head">
+        <h2>Activity</h2>
+        <div class="activity-actions">
+          <button id="refresh" class="icon-button" type="button" aria-label="Refresh" title="Refresh">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"></path><path d="M20 4v7h-7"></path></svg>
+          </button>
+          <button id="activityClose" class="icon-button" type="button" aria-label="Close activity">×</button>
+        </div>
+      </div>
+      <div class="activity-body">
+        <section class="activity-section">
+          <div class="nav-label">Run</div>
+          <div id="runSummary" class="run-summary"></div>
+        </section>
+        <section class="activity-section">
+          <div class="nav-label">Events</div>
+          <div id="runEvents" class="event-list"></div>
+        </section>
+        <section class="activity-section">
+          <div class="nav-label">Sessions</div>
+          <div id="tree" class="session-list"></div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <dialog id="agentDialog" class="dialog">
+    <form id="agentForm">
+      <div class="dialog-head">
+        <h2 id="agentDialogTitle">New agent</h2>
+        <button id="agentDialogClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field">
+          <span>Name</span>
+          <input id="agentName" autocomplete="off" placeholder="Assistant" required />
+        </label>
+        <label class="field">
+          <span>Instructions</span>
+          <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear." required></textarea>
+          <span class="field-hint">What this agent should do and how it should respond.</span>
+        </label>
+        <label class="field">
+          <span>Model</span>
+          <input id="model" autocomplete="off" list="modelOptions" placeholder="Default model" />
+          <datalist id="modelOptions">
+            <option value="openrouter/free"></option>
+            <option value="gpt-4.1-mini"></option>
+            <option value="gpt-4.1"></option>
+          </datalist>
+          <span class="field-hint">Leave blank to use the model configured on your server.</span>
+        </label>
+        <details class="option-row">
+          <summary><span>Tools</span><span id="toolsSummary" class="option-value">None</span></summary>
+          <div id="toolsList" class="option-body"></div>
+        </details>
+        <details class="option-row">
+          <summary><span>Delegation</span><span id="delegationSummary" class="option-value">None</span></summary>
+          <div id="delegationList" class="option-body"></div>
+        </details>
+        <details class="option-row">
+          <summary><span>Advanced</span><span class="option-value"></span></summary>
+          <div class="option-body advanced-grid">
+            <label class="field"><span>Max turns</span><input id="maxTurns" type="number" min="1" placeholder="Unlimited" /></label>
+            <label class="field"><span>Max total tokens</span><input id="maxTotalTokens" type="number" min="1" placeholder="Unlimited" /></label>
+          </div>
+        </details>
+      </div>
+      <div class="dialog-foot">
+        <p id="agentDialogNote" class="dialog-note">Saved changes apply to new chats.</p>
+        <div class="dialog-actions">
+          <button id="agentDialogCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="createAgent" class="btn primary" type="submit">Create agent</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="systemDialog" class="dialog system-dialog">
+    <div class="dialog-head">
+      <h2>Settings</h2>
+      <button id="systemClose" class="icon-button" type="button" aria-label="Close">×</button>
     </div>
-    <div class="actions">
-      <button id="listDead" class="secondary">List dead jobs</button>
-      <button id="reclaim" class="secondary">Reclaim expired</button>
-      <button id="replayJob" class="warn">Replay job</button>
+    <div class="dialog-body">
+      <section class="system-section">
+        <div class="nav-label">Session</div>
+        <p id="sessionInfo" class="meta"></p>
+        <button id="logout" class="btn secondary" type="button">Sign out</button>
+      </section>
+      <section class="system-section">
+        <div class="nav-label">Open by ID</div>
+        <div class="inline-fields">
+          <label class="field"><span>Conversation</span><input id="conversationIdInput" placeholder="Conversation ID" /></label>
+          <label class="field"><span>Run</span><input id="runIdInput" placeholder="Run ID" /></label>
+        </div>
+        <button id="loadIds" class="btn secondary" type="button">Open</button>
+      </section>
+      <section class="system-section">
+        <div class="nav-label">Dead jobs</div>
+        <label class="field"><span>Job ID</span><input id="jobId" placeholder="Outbox job ID" /></label>
+        <div class="button-row">
+          <button id="listDead" class="btn secondary" type="button">List dead jobs</button>
+          <button id="reclaim" class="btn secondary" type="button">Reclaim expired</button>
+          <button id="replayJob" class="btn secondary" type="button">Replay job</button>
+        </div>
+        <pre id="adminStatus" class="admin-status"></pre>
+      </section>
     </div>
-    <div id="adminStatus"></div>
-  </section>
-</main>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

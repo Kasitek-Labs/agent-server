@@ -1,14 +1,66 @@
 const state = {
   csrfToken: "",
   authenticated: false,
-  agentId: null,
+  session: null,
+  agents: [],
+  conversations: [],
+  tools: [],
+  agent: null,
+  agentDetail: null,
   deploymentId: null,
-  conversationId: null,
+  conversation: null,
+  messages: [],
+  run: null,
   runId: null,
   oldestSequence: null,
+  pollTimer: null,
+  activityOpen: false,
+  dialogMode: "create",
+  dialogConfig: {},
+  saving: false,
+  toastTimer: null,
 };
+
 const $ = (id) => document.getElementById(id);
-const status = (text) => { $("status").textContent = text; };
+const ACTIVE_RUN = ["accepted", "queued", "running", "retrying"];
+const WAITING_RUN = ["waiting", "paused"];
+const TERMINAL_RUN = ["completed", "failed", "cancelled", "handoff"];
+
+function setStatus(text) {
+  const value = text || "";
+  $("status").textContent =
+    state.authenticated && state.session && !value.toLowerCase().includes("signed in")
+      ? `signed in · ${value}`
+      : value;
+}
+
+function toast(text) {
+  const element = $("toast");
+  element.textContent = text;
+  element.classList.add("visible");
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => element.classList.remove("visible"), 2600);
+}
+
+function shortId(value) {
+  return value ? String(value).slice(0, 8) : "";
+}
+
+function relativeTime(value) {
+  if (!value) return "";
+  const timestamp = new Date(value).getTime();
+  if (Number.isNaN(timestamp)) return "";
+  const diff = Date.now() - timestamp;
+  if (diff < 60_000) return "just now";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
+  return new Date(timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function initial(value, fallback = "") {
+  const text = String(value || "").trim();
+  return text || fallback;
+}
 
 async function api(method, path, body) {
   const headers = {};
@@ -24,44 +76,66 @@ async function api(method, path, body) {
   });
   const payload = await response.json().catch(() => null);
   if (response.status === 401) {
-    state.authenticated = false;
-    state.csrfToken = "";
-    status("Session expired. Sign in again.");
+    signOutLocally();
   }
-  if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+  }
   return payload;
 }
 
-function signedIn(session) {
+function signOutLocally() {
+  state.authenticated = false;
+  state.csrfToken = "";
+  state.session = null;
+  stopPolling();
+  $("auth").hidden = false;
+  $("app").hidden = true;
+}
+
+async function signedIn(session) {
   state.authenticated = true;
+  state.session = session;
   state.csrfToken = session.csrfToken;
-  status(`signed in as ${session.principalId} (${session.role}) in ${session.tenantId}`);
+  $("auth").hidden = true;
+  $("app").hidden = false;
+  $("status").textContent = `signed in as ${session.principalId} (${session.role}) in ${session.tenantId}`;
+  $("sessionInfo").textContent = `${session.principalId} · ${session.role} · ${session.tenantId}`;
+  await bootWorkspace();
 }
 
 async function restoreSession() {
   const response = await fetch("/ui/session", { credentials: "same-origin" });
   if (!response.ok) {
-    state.authenticated = false;
-    state.csrfToken = "";
-    status("Sign in with an API key. The key is exchanged for an HttpOnly session.");
+    $("auth").hidden = false;
+    $("app").hidden = true;
     return;
   }
-  signedIn(await response.json());
+  await signedIn(await response.json());
 }
 
-async function login() {
+async function login(event) {
+  event?.preventDefault();
   const apiKey = $("apiKey").value.trim();
-  if (!apiKey) return status("Enter an API key.");
-  const response = await fetch("/ui/session", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify({ apiKey }),
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
-  $("apiKey").value = "";
-  signedIn(payload);
+  if (!apiKey) {
+    $("authError").textContent = "Enter an API key.";
+    return;
+  }
+  $("authError").textContent = "";
+  try {
+    const response = await fetch("/ui/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ apiKey }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    $("apiKey").value = "";
+    await signedIn(payload);
+  } catch (error) {
+    $("authError").textContent = error.message;
+  }
 }
 
 async function logout() {
@@ -72,149 +146,780 @@ async function logout() {
       credentials: "same-origin",
     });
   } finally {
-    state.authenticated = false;
-    state.csrfToken = "";
-    state.agentId = null;
-    state.deploymentId = null;
-    state.conversationId = null;
-    state.runId = null;
-    status("Signed out.");
+    closeSystem();
+    signOutLocally();
+    $("status").textContent = "Signed out.";
   }
 }
 
-function renderTranscript(messages) {
-  $("transcript").innerHTML = "";
-  for (const message of messages || []) {
-    const div = document.createElement("div");
-    div.className = `msg ${message.role || ""}`;
-    div.textContent = `${message.role || "message"}: ${message.content || ""}`;
-    $("transcript").appendChild(div);
+async function bootWorkspace() {
+  await Promise.all([loadAgents(), loadTools(), loadConversations()]);
+  const params = new URLSearchParams(location.search);
+  const requestedConversation = params.get("conversation");
+  if (requestedConversation) {
+    try {
+      await selectConversation(requestedConversation);
+      return;
+    } catch {
+      // fall through to the normal selection
+    }
+  }
+  if (state.agents.length > 0) {
+    const active = state.conversation?.active_agent_id
+      ? state.agents.find((agent) => agent.id === state.conversation.active_agent_id)
+      : state.agents[0];
+    await selectAgent(active.id, { loadRecent: true });
+  } else {
+    openAgentDialog("create");
   }
 }
 
-async function refresh() {
-  if (!state.conversationId) return;
-  const conversation = await api("GET", `/v1/conversations/${state.conversationId}?limit=100`);
-  renderTranscript(conversation.messages);
-  state.oldestSequence = conversation.messages?.[0]?.sequence ?? null;
-  const tree = await api("GET", `/v1/conversations/${state.conversationId}/tree`);
-  $("tree").textContent = tree.sessions.length
-    ? tree.sessions.map((s) => `${s.status}  ${s.mode}  ${s.agentId}  ${s.sessionId}`).join("\n")
-    : "No specialist sessions yet.";
-  if (state.runId) {
-    const run = await api("GET", `/v1/runs/${state.runId}`);
-    status(`run ${state.runId}: ${run.run.status}`);
-    const events = await api("GET", `/v1/runs/${state.runId}/events`);
-    $("runEvents").textContent = events.events
-      .slice(-20)
-      .map((event) => `${event.id} ${event.type}`)
-      .join("\n");
+async function loadAgents() {
+  const payload = await api("GET", "/v1/agents");
+  state.agents = payload.agents || [];
+  renderAgents();
+}
+
+async function loadTools() {
+  const payload = await api("GET", "/v1/tools");
+  state.tools = payload.tools || [];
+}
+
+async function loadConversations() {
+  const payload = await api("GET", "/v1/conversations?limit=50");
+  state.conversations = payload.conversations || [];
+  renderConversations();
+}
+
+function renderAgents() {
+  const list = $("agentsList");
+  list.innerHTML = "";
+  if (state.agents.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.textContent = "No agents yet.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const agent of state.agents) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "agent-item" + (state.agent?.id === agent.id ? " active" : "");
+    button.dataset.agentId = agent.id;
+    button.title = `${agent.name}${agent.model ? ` · ${agent.model}` : ""}`;
+    const title = document.createElement("span");
+    title.className = "item-title";
+    title.textContent = agent.name;
+    button.appendChild(title);
+    button.addEventListener("click", () => {
+      selectAgent(agent.id, { loadRecent: true }).catch((error) => toast(error.message));
+    });
+    list.appendChild(button);
+  }
+}
+
+function renderConversations() {
+  const list = $("conversationsList");
+  list.innerHTML = "";
+  if (state.conversations.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-list";
+    empty.textContent = "No chats yet.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const conversation of state.conversations) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-item" + (state.conversation?.id === conversation.id ? " active" : "");
+    button.dataset.conversationId = conversation.id;
+    button.title = `${conversation.first_message || conversation.last_message || "New conversation"} · ${relativeTime(conversation.last_message_at || conversation.updated_at)}`;
+    const title = document.createElement("span");
+    title.className = "item-title";
+    title.textContent = initial(
+      conversation.first_message || conversation.last_message,
+      "New conversation",
+    ).slice(0, 64);
+    button.appendChild(title);
+    button.addEventListener("click", () => {
+      selectConversation(conversation.id).catch((error) => toast(error.message));
+    });
+    list.appendChild(button);
+  }
+}
+
+async function loadAgentDetail(agentId) {
+  const detail = await api("GET", `/v1/agents/${agentId}`);
+  state.agent = detail.agent;
+  state.agentDetail = detail;
+  state.deploymentId = detail.deployments?.[0]?.id ?? null;
+  $("agentTitle").textContent = state.agent.name;
+  $("message").placeholder = `Message ${state.agent.name}...`;
+  $("configureAgent").disabled = false;
+  renderAgents();
+  return detail;
+}
+
+async function selectAgent(agentId, { loadRecent = false } = {}) {
+  await loadAgentDetail(agentId);
+  if (!loadRecent) return;
+  const conversation = state.conversations.find((item) => item.active_agent_id === agentId);
+  if (conversation) {
+    await selectConversation(conversation.id);
+  } else {
+    clearConversation();
+  }
+}
+
+function clearConversation() {
+  state.conversation = null;
+  state.messages = [];
+  state.run = null;
+  state.runId = null;
+  state.oldestSequence = null;
+  stopPolling();
+  renderMessages();
+  renderRun();
+  renderConversations();
+  updateUrl(null);
+}
+
+async function selectConversation(conversationId, { updateLocation = true } = {}) {
+  const payload = await api("GET", `/v1/conversations/${conversationId}?limit=100`);
+  const activeAgentId = payload.conversation.active_agent_id;
+  if (!state.agent || state.agent.id !== activeAgentId) {
+    await loadAgentDetail(activeAgentId);
+  }
+  state.conversation = payload.conversation;
+  state.messages = payload.messages || [];
+  state.oldestSequence = state.messages[0]?.sequence ?? null;
+  state.run = payload.latestRun ?? null;
+  state.runId = state.run?.id ?? null;
+  renderMessages();
+  renderRun();
+  renderConversations();
+  if (updateLocation) updateUrl(conversationId);
+  if (state.run && !TERMINAL_RUN.includes(state.run.status)) {
+    startPolling();
+  } else {
+    stopPolling();
+  }
+  scrollToBottom();
+}
+
+function renderMessages({ scroll = false } = {}) {
+  const transcript = $("transcript");
+  transcript.innerHTML = "";
+  const messages = state.messages.filter((message) => {
+    if (message.role === "assistant" && !String(message.content || "").trim()) return false;
+    return true;
+  });
+  $("emptyState").hidden = messages.length > 0;
+  $("loadOlder").hidden = state.messages.length < 100;
+  for (const message of messages) {
+    const article = document.createElement("article");
+    article.className = `message ${message.role === "user" ? "user" : message.role === "tool" ? "tool" : "assistant"}`;
+    if (message.role !== "user") {
+      const role = document.createElement("div");
+      role.className = "message-role";
+      role.textContent = message.role === "tool" ? "Tool" : state.agent?.name || "Assistant";
+      article.appendChild(role);
+    }
+    const body = document.createElement("div");
+    body.className = message.role === "tool" ? "message-tool" : "message-body";
+    body.textContent = String(message.content ?? "");
+    article.appendChild(body);
+    transcript.appendChild(article);
+  }
+  if (scroll) scrollToBottom();
+}
+
+function renderRun() {
+  const run = state.run;
+  const chip = $("runChip");
+  chip.hidden = !run;
+  if (run) {
+    chip.textContent = run.status;
+    chip.title = run.id;
+  }
+  const active = run && ACTIVE_RUN.includes(run.status);
+  const waiting = run && WAITING_RUN.includes(run.status);
+  $("working").hidden = !active;
+  $("cancelRun").hidden = !(active || waiting);
+  $("send").disabled = Boolean(active);
+  $("approval").hidden = !waiting;
+  if (!$("approval").hidden) {
+    const pending = run?.pending_approval;
+    if (pending) {
+      const args = pending.arguments ? JSON.stringify(pending.arguments) : "";
+      $("approvalDetail").textContent = `${pending.toolName || "Tool"} ${args}`.trim();
+    } else {
+      $("approvalDetail").textContent = "This run is waiting for a decision.";
+    }
+  }
+  if (run) {
+    setStatus(`run ${shortId(run.id)}: ${run.status}`);
+  }
+}
+
+function scrollToBottom() {
+  const container = $("chatScroll");
+  container.scrollTop = container.scrollHeight;
+}
+
+function updateUrl(conversationId) {
+  const url = new URL(location.href);
+  if (conversationId) url.searchParams.set("conversation", conversationId);
+  else url.searchParams.delete("conversation");
+  history.replaceState({}, "", url);
+}
+
+async function refreshConversation({ scroll = false } = {}) {
+  if (!state.conversation) return;
+  const payload = await api("GET", `/v1/conversations/${state.conversation.id}?limit=100`);
+  state.conversation = payload.conversation;
+  state.messages = payload.messages || [];
+  state.oldestSequence = state.messages[0]?.sequence ?? null;
+  if (!state.run && payload.latestRun) {
+    state.run = payload.latestRun;
+    state.runId = state.run.id;
+  }
+  renderMessages({ scroll });
+  renderConversations();
+}
+
+function startPolling() {
+  stopPolling();
+  if (!state.runId) return;
+  pollRunOnce().catch((error) => toast(error.message));
+  state.pollTimer = setInterval(() => {
+    pollRunOnce().catch((error) => toast(error.message));
+  }, 750);
+}
+
+function stopPolling() {
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = null;
+}
+
+async function pollRunOnce() {
+  if (!state.runId) return;
+  const payload = await api("GET", `/v1/runs/${state.runId}`);
+  state.run = payload.run;
+  renderRun();
+  await refreshConversation();
+  if (state.activityOpen) await loadActivity({ quiet: true });
+  if (TERMINAL_RUN.includes(payload.run.status)) {
+    stopPolling();
+    await loadConversations();
+  }
+}
+
+async function newConversation() {
+  if (!state.agent) {
+    toast("Choose an agent first.");
+    return null;
+  }
+  if (!state.deploymentId) {
+    const deployed = await api("POST", `/v1/agents/${state.agent.id}/deploy`, {});
+    state.deploymentId = deployed.id;
+    await loadAgentDetail(state.agent.id);
+  }
+  const created = await api("POST", "/v1/conversations", { deploymentId: state.deploymentId });
+  state.conversations.unshift({
+    id: created.id,
+    active_agent_id: created.activeAgentId,
+    agent_name: state.agent.name,
+    deployment_id: state.deploymentId,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    first_message: null,
+    last_message: null,
+    message_count: 0,
+  });
+  await selectConversation(created.id);
+  setStatus(`conversation ${shortId(created.id)} ready`);
+  $("message").focus();
+  return created.id;
+}
+
+async function sendMessage() {
+  const content = $("message").value.trim();
+  if (!content) return;
+  if (!state.agent) {
+    openAgentDialog("create");
+    return;
+  }
+  if (!state.conversation) {
+    await newConversation();
+    if (!state.conversation) return;
+  }
+  $("message").value = "";
+  autosize();
+  try {
+    const result = await api("POST", `/v1/conversations/${state.conversation.id}/messages`, { content });
+    state.runId = result.runId;
+    state.run = { id: result.runId, status: result.runStatus || "accepted", pending_approval: null };
+    renderRun();
+    setStatus(`run ${shortId(result.runId)}: ${state.run.status}`);
+    await refreshConversation({ scroll: true });
+    if (TERMINAL_RUN.includes(state.run.status)) {
+      await loadActivity({ quiet: true });
+      await loadConversations();
+    } else {
+      startPolling();
+    }
+  } catch (error) {
+    toast(error.message);
+    setStatus(`error: ${error.message}`);
+  }
+}
+
+async function decide(approved) {
+  if (!state.runId) return;
+  try {
+    const payload = await api("POST", `/v1/runs/${state.runId}/approve`, {
+      approved,
+      ...(approved ? {} : { reason: "Denied in the workspace" }),
+    });
+    setStatus(`run ${shortId(state.runId)}: ${payload.status}`);
+    await pollRunOnce();
+    startPolling();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function cancelRun() {
+  if (!state.runId) return;
+  try {
+    await api("POST", `/v1/runs/${state.runId}/cancel`, { reason: "Cancelled in the workspace" });
+    await pollRunOnce();
+    setStatus(`run ${shortId(state.runId)}: cancelled`);
+  } catch (error) {
+    toast(error.message);
   }
 }
 
 async function loadOlder() {
-  if (!state.conversationId || !state.oldestSequence) return status("No older messages to load.");
-  const older = await api("GET", `/v1/conversations/${state.conversationId}?limit=100&before=${state.oldestSequence}`);
-  if (!older.messages?.length) return status("No older messages.");
-  state.oldestSequence = older.messages[0].sequence;
-  const fragment = document.createDocumentFragment();
-  for (const message of older.messages) {
-    const div = document.createElement("div");
-    div.className = `msg ${message.role || ""}`;
-    div.textContent = `${message.role || "message"}: ${message.content || ""}`;
-    fragment.appendChild(div);
+  if (!state.conversation || !state.oldestSequence) return;
+  const payload = await api(
+    "GET",
+    `/v1/conversations/${state.conversation.id}?limit=100&before=${state.oldestSequence}`,
+  );
+  const older = payload.messages || [];
+  if (older.length === 0) {
+    $("loadOlder").hidden = true;
+    return;
   }
-  $("transcript").prepend(fragment);
-  status(`loaded ${older.messages.length} older messages`);
+  state.oldestSequence = older[0]?.sequence ?? state.oldestSequence;
+  const container = $("chatScroll");
+  const previousHeight = container.scrollHeight;
+  state.messages = [...older, ...state.messages];
+  renderMessages();
+  container.scrollTop = container.scrollHeight - previousHeight;
 }
 
-async function pollRun() {
-  if (!state.runId) return;
-  for (let i = 0; i < 120; i++) {
-    const run = await api("GET", `/v1/runs/${state.runId}`);
-    status(`run ${state.runId}: ${run.run.status}`);
-    await refresh();
-    if (["completed", "failed", "cancelled", "waiting", "handoff"].includes(run.run.status)) return;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
+function openAgentDialog(mode) {
+  state.dialogMode = mode;
+  const editing = mode === "edit" && state.agent && state.agentDetail;
+  const config = editing ? structuredClone(state.agentDetail.versions?.[0]?.config || {}) : {};
+  state.dialogConfig = config;
+  $("agentDialogTitle").textContent = editing ? `Configure ${state.agent.name}` : "New agent";
+  $("agentName").value = editing ? state.agent.name : "";
+  $("instructions").value = config.instructions || "";
+  $("model").value = config.model?.model || "";
+  $("maxTurns").value = config.limits?.maxTurns ?? "";
+  $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
+  $("createAgent").textContent = editing ? "Save changes" : "Create agent";
+  $("agentDialogNote").textContent = editing
+    ? "Saved changes apply to new chats."
+    : "The agent is deployed and ready to chat.";
+  renderToolChoices();
+  renderDelegationChoices();
+  if (!$("agentDialog").open) $("agentDialog").showModal();
+  setTimeout(() => $("agentName").focus(), 10);
 }
 
-$("saveKey").onclick = () => login().catch((error) => status(`error: ${error.message}`));
-$("logout").onclick = () => logout().catch((error) => status(`error: ${error.message}`));
+function closeAgentDialog() {
+  if ($("agentDialog").open) $("agentDialog").close();
+}
 
-$("createAgent").onclick = async () => {
-  try {
-    status("creating agent...");
-    const created = await api("POST", "/v1/agents", {
-      name: $("agentName").value.trim(),
-      config: { instructions: $("instructions").value, model: { model: $("model").value.trim() } },
-    });
-    state.agentId = created.id;
-    const deployed = await api("POST", `/v1/agents/${created.id}/deploy`, {});
-    state.deploymentId = deployed.id;
-    status(`agent ${created.id} deployed as ${deployed.id}`);
-  } catch (error) { status(`error: ${error.message}`); }
-};
+function renderToolChoices() {
+  const selected = new Set(state.dialogConfig.toolIds || []);
+  const container = $("toolsList");
+  container.innerHTML = "";
+  if (state.tools.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No tools are registered on this server yet.";
+    container.appendChild(empty);
+    $("toolsSummary").textContent = "None";
+    return;
+  }
+  for (const tool of state.tools) {
+    const label = document.createElement("label");
+    label.className = "check-row";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = tool.id;
+    input.checked = selected.has(tool.id);
+    input.addEventListener("change", updateToolSummary);
+    const text = document.createElement("span");
+    const name = document.createElement("span");
+    name.textContent = tool.name;
+    const detail = document.createElement("span");
+    detail.className = "check-sub";
+    detail.textContent = `${tool.kind || "tool"}${tool.config?.description ? ` · ${tool.config.description}` : ""}`;
+    text.append(name, detail);
+    label.append(input, text);
+    container.appendChild(label);
+  }
+  updateToolSummary();
+}
 
-$("newConversation").onclick = async () => {
-  if (!state.deploymentId) return status("Create and deploy an agent first.");
-  try {
-    const created = await api("POST", "/v1/conversations", { deploymentId: state.deploymentId });
-    state.conversationId = created.id;
-    state.runId = null;
-    $("transcript").innerHTML = "";
-    $("tree").textContent = "";
-    status(`conversation ${created.id} active agent ${created.activeAgentId}`);
-  } catch (error) { status(`error: ${error.message}`); }
-};
+function updateToolSummary() {
+  const count = [...$("toolsList").querySelectorAll("input:checked")].length;
+  $("toolsSummary").textContent = count > 0 ? `${count} selected` : "None";
+}
 
-$("send").onclick = async () => {
-  if (!state.conversationId) return status("Create a conversation first.");
-  try {
-    const result = await api("POST", `/v1/conversations/${state.conversationId}/messages`, { content: $("message").value });
-    state.runId = result.runId;
-    $("message").value = "";
-    await pollRun();
-  } catch (error) { status(`error: ${error.message}`); }
-};
+function renderDelegationChoices() {
+  const selected = new Set((state.dialogConfig.delegates || []).map((item) => item.agentId));
+  const container = $("delegationList");
+  container.innerHTML = "";
+  const candidates = state.agents.filter((agent) => agent.id !== state.agent?.id);
+  if (candidates.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "Create another agent to delegate work to it.";
+    container.appendChild(empty);
+    $("delegationSummary").textContent = "None";
+    return;
+  }
+  for (const agent of candidates) {
+    const label = document.createElement("label");
+    label.className = "check-row";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = agent.id;
+    input.checked = selected.has(agent.id);
+    input.addEventListener("change", updateDelegationSummary);
+    const text = document.createElement("span");
+    text.textContent = agent.name;
+    label.append(input, text);
+    container.appendChild(label);
+  }
+  updateDelegationSummary();
+}
 
-$("loadIds").onclick = async () => {
+function updateDelegationSummary() {
+  const count = [...$("delegationList").querySelectorAll("input:checked")].length;
+  $("delegationSummary").textContent = count > 0 ? `${count} selected` : "None";
+}
+
+async function saveAgent(event) {
+  event?.preventDefault();
+  if (state.saving) return;
+  const name = $("agentName").value.trim();
+  const instructions = $("instructions").value.trim();
+  const model = $("model").value.trim();
+  if (!name || !instructions) {
+    toast("Name and instructions are required.");
+    return;
+  }
+  state.saving = true;
+  const editing = state.dialogMode === "edit" && state.agent;
   try {
-    state.conversationId = $("conversationIdInput").value.trim() || null;
-    state.runId = $("runIdInput").value.trim() || null;
-    await refresh();
-    if (state.runId) {
-      const run = await api("GET", `/v1/runs/${state.runId}`);
-      status(`run ${state.runId}: ${run.run.status}`);
+    const base = editing ? structuredClone(state.agentDetail.versions?.[0]?.config || {}) : {};
+    const config = {
+      ...base,
+      instructions,
+      model: {
+        ...(base.model || {}),
+        ...(model ? { model } : {}),
+      },
+    };
+    if (!config.model?.model) config.model = { model: "openrouter/free" };
+    const toolIds = [...$("toolsList").querySelectorAll("input:checked")].map((input) => input.value);
+    if (toolIds.length > 0) config.toolIds = toolIds;
+    else delete config.toolIds;
+    const delegates = [...$("delegationList").querySelectorAll("input:checked")].map((input) => ({
+      agentId: input.value,
+    }));
+    if (delegates.length > 0) config.delegates = delegates;
+    else delete config.delegates;
+    const maxTurns = Number($("maxTurns").value);
+    const maxTotalTokens = Number($("maxTotalTokens").value);
+    if (maxTurns > 0 || maxTotalTokens > 0) {
+      config.limits = {
+        ...(base.limits || {}),
+        ...(maxTurns > 0 ? { maxTurns } : {}),
+        ...(maxTotalTokens > 0 ? { maxTotalTokens } : {}),
+      };
     }
-  } catch (error) { status(`error: ${error.message}`); }
-};
-$("refresh").onclick = () => refresh().catch((error) => status(`error: ${error.message}`));
-$("loadOlder").onclick = () => loadOlder().catch((error) => status(`error: ${error.message}`));
-$("listDead").onclick = async () => {
+
+    if (!editing) {
+      const created = await api("POST", "/v1/agents", { name, config });
+      const deployed = await api("POST", `/v1/agents/${created.id}/deploy`, {});
+      const conversation = await api("POST", "/v1/conversations", { deploymentId: deployed.id });
+      closeAgentDialog();
+      await Promise.all([loadAgents(), loadConversations()]);
+      await selectConversation(conversation.id);
+      setStatus(`agent ${name} deployed · conversation ready`);
+      $("message").focus();
+      return;
+    }
+
+    if (name !== state.agent.name) {
+      await api("PATCH", `/v1/agents/${state.agent.id}`, {
+        name,
+        expectedUpdatedAt: state.agent.updated_at,
+      });
+    }
+    const latestVersion = state.agentDetail.versions?.[0]?.version ?? 0;
+    const version = await api("POST", `/v1/agents/${state.agent.id}/versions`, {
+      config,
+      expectedVersion: latestVersion,
+    });
+    await api("POST", `/v1/agents/${state.agent.id}/deploy`, { versionId: version.id });
+    closeAgentDialog();
+    await loadAgents();
+    await loadAgentDetail(state.agent.id);
+    setStatus(`configuration saved · version ${version.version} deployed`);
+    toast("Configuration saved. New chats use the new version.");
+  } catch (error) {
+    toast(error.message);
+    setStatus(`error: ${error.message}`);
+  } finally {
+    state.saving = false;
+  }
+}
+
+async function openActivity() {
+  state.activityOpen = true;
+  $("activity").hidden = false;
+  document.querySelector(".app").classList.add("activity-open");
+  await loadActivity();
+}
+
+function closeActivity() {
+  state.activityOpen = false;
+  $("activity").hidden = true;
+  document.querySelector(".app").classList.remove("activity-open");
+}
+
+async function loadActivity({ quiet = false } = {}) {
+  if (!state.runId) {
+    $("runSummary").textContent = "No run selected.";
+    $("runEvents").textContent = "";
+  } else {
+    const runPayload = await api("GET", `/v1/runs/${state.runId}`);
+    state.run = runPayload.run;
+    renderRun();
+    const summary = $("runSummary");
+    summary.innerHTML = "";
+    const rows = [
+      ["Status", state.run.status],
+      ["Run", shortId(state.run.id)],
+      ["Error", state.run.error?.message || state.run.error?.code || "None"],
+      ["Approval", state.run.pending_approval?.toolName || "None"],
+    ];
+    for (const [label, value] of rows) {
+      const row = document.createElement("div");
+      row.className = "run-row";
+      const key = document.createElement("span");
+      key.textContent = label;
+      const val = document.createElement("span");
+      val.textContent = String(value || "—");
+      row.append(key, val);
+      summary.appendChild(row);
+    }
+    const events = runPayload.events || [];
+    const eventList = $("runEvents");
+    eventList.innerHTML = "";
+    if (events.length === 0) eventList.textContent = "No events yet.";
+    for (const event of events.slice(-80)) {
+      const item = document.createElement("div");
+      item.className = "event-item";
+      const type = document.createElement("div");
+      type.className = "event-type";
+      type.textContent = event.type;
+      const data = document.createElement("div");
+      data.className = "event-data";
+      data.textContent = summarizeEvent(event.data);
+      item.append(type, data);
+      eventList.appendChild(item);
+    }
+  }
+  if (state.conversation) {
+    const tree = await api("GET", `/v1/conversations/${state.conversation.id}/tree`);
+    const sessions = tree.sessions || [];
+    const list = $("tree");
+    list.innerHTML = "";
+    if (sessions.length === 0) list.textContent = "No specialist sessions yet.";
+    for (const session of sessions) {
+      const descriptor = session.descriptor || session;
+      const item = document.createElement("div");
+      item.className = "session-item";
+      item.textContent = [
+        descriptor.status || session.status || "unknown",
+        descriptor.mode || session.mode || "session",
+        descriptor.agentId || session.agentId || "",
+        descriptor.sessionId || session.sessionId || "",
+      ]
+        .filter(Boolean)
+        .join("  ");
+      list.appendChild(item);
+    }
+  } else {
+    $("tree").textContent = "No conversation selected.";
+  }
+  if (!quiet) scrollActivityToTop();
+}
+
+function summarizeEvent(data) {
+  if (data === undefined || data === null) return "";
   try {
-    const jobs = await api("GET", "/v1/outbox?status=dead");
-    $("adminStatus").textContent = jobs.jobs.length
-      ? jobs.jobs.map((job) => `${job.id} run=${job.run_id} attempts=${job.attempts} error=${job.last_error || ""}`).join("\n")
+    const text = typeof data === "string" ? data : JSON.stringify(data);
+    return text.length > 180 ? `${text.slice(0, 180)}…` : text;
+  } catch {
+    return "";
+  }
+}
+
+function scrollActivityToTop() {
+  $("activity").querySelector(".activity-body").scrollTop = 0;
+}
+
+async function refresh() {
+  try {
+    if (state.conversation) await selectConversation(state.conversation.id, { updateLocation: false });
+    if (state.runId) await loadActivity({ quiet: true });
+    await loadConversations();
+    if (!state.runId) setStatus("refreshed");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function loadIds() {
+  const conversationId = $("conversationIdInput").value.trim();
+  const runId = $("runIdInput").value.trim();
+  try {
+    if (conversationId) {
+      await selectConversation(conversationId);
+    }
+    if (runId) {
+      const payload = await api("GET", `/v1/runs/${runId}`);
+      state.run = payload.run;
+      state.runId = runId;
+      renderRun();
+      if (state.conversation) await refreshConversation();
+      if (!TERMINAL_RUN.includes(payload.run.status)) startPolling();
+      setStatus(`run ${shortId(runId)}: ${payload.run.status}`);
+    }
+    if (conversationId) await loadActivity({ quiet: true });
+    closeSystem();
+  } catch (error) {
+    toast(error.message);
+    setStatus(`error: ${error.message}`);
+  }
+}
+
+async function listDeadJobs() {
+  try {
+    const payload = await api("GET", "/v1/outbox?status=dead");
+    const jobs = payload.jobs || [];
+    $("adminStatus").textContent = jobs.length
+      ? jobs
+          .map(
+            (job) =>
+              `${job.id}  run=${job.run_id}  attempts=${job.attempts}  ${job.last_error || ""}`,
+          )
+          .join("\n")
       : "No dead jobs.";
-  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
-};
-$("reclaim").onclick = async () => {
+  } catch (error) {
+    $("adminStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function reclaimJobs() {
   try {
-    const result = await api("POST", "/v1/outbox/reclaim", {});
-    $("adminStatus").textContent = `reclaimed ${result.reclaimed} expired jobs`;
-  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
-};
-$("replayJob").onclick = async () => {
+    const payload = await api("POST", "/v1/outbox/reclaim", {});
+    $("adminStatus").textContent = `reclaimed ${payload.reclaimed} expired jobs`;
+  } catch (error) {
+    $("adminStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function replayJob() {
   const id = $("jobId").value.trim();
-  if (!id) return $("adminStatus").textContent = "Enter a job ID.";
+  if (!id) {
+    $("adminStatus").textContent = "Enter a job ID.";
+    return;
+  }
   try {
     await api("POST", `/v1/outbox/${encodeURIComponent(id)}/replay`, {});
     $("adminStatus").textContent = `replayed job ${id}`;
-  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
-};
-$("approve").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: true }); await pollRun(); } };
-$("deny").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: false }); await pollRun(); } };
-$("cancelRun").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/cancel`, { reason: "UI cancel" }); await pollRun(); } };
+  } catch (error) {
+    $("adminStatus").textContent = `error: ${error.message}`;
+  }
+}
 
-restoreSession().catch((error) => status(`error: ${error.message}`));
+function openSystem() {
+  $("sessionInfo").textContent = state.session
+    ? `${state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
+    : "";
+  if (!$( "systemDialog").open) $( "systemDialog").showModal();
+}
+
+function closeSystem() {
+  if ($("systemDialog").open) $("systemDialog").close();
+}
+
+function autosize() {
+  const input = $("message");
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 190)}px`;
+}
+
+function bindEvents() {
+  $("loginForm").addEventListener("submit", login);
+  $("logout").addEventListener("click", logout);
+  $("newAgent").addEventListener("click", () => openAgentDialog("create"));
+  $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));
+  $("newConversation").addEventListener("click", () => newConversation().catch((error) => toast(error.message)));
+  $("agentMenu").addEventListener("click", () => {
+    if (window.innerWidth <= 980) document.body.classList.toggle("sidebar-open");
+  });
+  $("send").addEventListener("click", sendMessage);
+  $("message").addEventListener("input", autosize);
+  $("message").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      sendMessage();
+    }
+  });
+  $("loadOlder").addEventListener("click", () => loadOlder().catch((error) => toast(error.message)));
+  $("approve").addEventListener("click", () => decide(true));
+  $("deny").addEventListener("click", () => decide(false));
+  $("cancelRun").addEventListener("click", cancelRun);
+  $("refresh").addEventListener("click", refresh);
+  $("runChip").addEventListener("click", openActivity);
+  $("activityClose").addEventListener("click", closeActivity);
+  $("openSystem").addEventListener("click", openSystem);
+  $("systemClose").addEventListener("click", closeSystem);
+  $("loadIds").addEventListener("click", loadIds);
+  $("listDead").addEventListener("click", listDeadJobs);
+  $("reclaim").addEventListener("click", reclaimJobs);
+  $("replayJob").addEventListener("click", replayJob);
+  $("agentForm").addEventListener("submit", saveAgent);
+  $("agentDialogClose").addEventListener("click", closeAgentDialog);
+  $("agentDialogCancel").addEventListener("click", closeAgentDialog);
+  $("agentDialog").addEventListener("close", () => {});
+}
+
+bindEvents();
+restoreSession().catch((error) => {
+  $("authError").textContent = error.message;
+});
