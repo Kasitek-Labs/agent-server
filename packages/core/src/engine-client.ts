@@ -186,8 +186,16 @@ export class EngineHttpClient {
     return this.workerPost("/v1/worker/lease", workerId, { worker_id: workerId, lease_ms: leaseMs });
   }
 
-  async runSessionLease(workerId: string, leaseMs: number): Promise<EngineLease | null> {
-    return this.workerPost("/v1/worker/run-sessions/lease", workerId, { worker_id: workerId, lease_ms: leaseMs });
+  async runSessionLease(
+    workerId: string,
+    leaseMs: number,
+    waitMs = 25_000,
+  ): Promise<EngineLease | null> {
+    return this.workerPost("/v1/worker/run-sessions/lease", workerId, {
+      worker_id: workerId,
+      lease_ms: leaseMs,
+      wait_ms: waitMs,
+    });
   }
 
   async runSessionHeartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
