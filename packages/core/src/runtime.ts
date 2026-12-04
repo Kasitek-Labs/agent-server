@@ -15,6 +15,7 @@ import {
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
+import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
 
 export type ModelFactory = (
@@ -30,7 +31,7 @@ export function createDefaultModelFactory(config: ServerConfig): ModelFactory {
     });
 }
 
-function toolDefinition(tool: ToolConfig): ToolDefinition {
+function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDefinition {
   const base: ToolDefinition = {
     name: tool.name,
     description: tool.description,
@@ -39,6 +40,28 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
     ...(tool.requiresApproval !== undefined ? { requiresApproval: tool.requiresApproval } : {}),
     ...(tool.timeoutMs !== undefined ? { timeoutMs: tool.timeoutMs } : {}),
     async execute(args, ctx): Promise<JsonValue> {
+      if (!effectStore) return invokeTool(tool, args, ctx);
+      const key = ctx.idempotencyKey ?? `${ctx.runId}:${ctx.callId}`;
+      const claim = await effectStore.begin(tool.name, key, args as JsonValue);
+      if (claim.state === "completed") return claim.output;
+      try {
+        const output = await invokeTool(tool, args, ctx);
+        await effectStore.complete(tool.name, key, output);
+        return output;
+      } catch (error) {
+        await effectStore.fail(tool.name, key, error instanceof Error ? error.message : String(error));
+        throw error;
+      }
+    },
+  };
+  return base;
+}
+
+async function invokeTool(
+  tool: ToolConfig,
+  args: Parameters<ToolDefinition["execute"]>[0],
+  ctx: Parameters<ToolDefinition["execute"]>[1],
+): Promise<JsonValue> {
       if (tool.execute) return wrapUntrustedToolOutput(tool.name, await tool.execute(args, ctx));
       if (tool.kind === "echo") return args as JsonValue;
       if (tool.kind === "mcp") {
@@ -89,10 +112,7 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
         }
         if (attempt < maxAttempts) await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
-      throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
-    },
-  };
-  return base;
+  throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
 }
 
 export function buildAgentDefinition(
@@ -101,8 +121,9 @@ export function buildAgentDefinition(
   tools: readonly ToolConfig[] = [],
   delegates: readonly DelegateConfig[] = [],
   sessionPort?: AgentSessionPort,
+  effectStore?: ToolEffectStore,
 ): AgentDefinition {
-  const definitions: ToolDefinition[] = tools.map(toolDefinition);
+  const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
   if (sessionPort) {
     for (const delegate of delegates) {
       definitions.push(

@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 
+export const ENGINE_PROTOCOL_VERSION = 1;
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 export interface EngineLease {
@@ -54,7 +56,10 @@ export class EngineHttpClient {
   }
 
   private headers(contentType = false): Headers {
-    const headers = new Headers({ "x-tenant-id": this.tenantId });
+    const headers = new Headers({
+      "x-tenant-id": this.tenantId,
+      "x-engine-api-version": String(ENGINE_PROTOCOL_VERSION),
+    });
     if (this.token) headers.set("authorization", `Bearer ${this.token}`);
     if (contentType) headers.set("content-type", "application/json");
     return headers;

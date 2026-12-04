@@ -13,7 +13,10 @@ import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { submitEngineRun, resolveEngineApproval } from "../../../packages/core/src/engine-executor.js";
 import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
 import { redactSecrets } from "../../../packages/core/src/security.js";
-import type { ServerTracer } from "../../../packages/core/src/telemetry.js";
+import type { ServerSpan, ServerTracer } from "../../../packages/core/src/telemetry.js";
+import { PgToolEffectStore } from "../../../packages/core/src/tool-effects.js";
+import { bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
+import { cancelDescendantSessions } from "../../../packages/core/src/cancellation.js";
 
 export interface AppDependencies {
   db: Database;
@@ -89,10 +92,6 @@ async function audit(
   );
 }
 
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
 async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const auth = await authenticate((request.server as unknown as { db: Database }).db, request.headers.authorization);
   if (!auth) {
@@ -121,7 +120,14 @@ async function sessionHandle(
   if (!version) return undefined;
   const model = await deps.modelFactory(version.config, auth.tenantId);
   const store = new PgAgentSessionStore(deps.db, auth.tenantId, row.conversation_id ?? undefined);
-  const agent = buildAgentDefinition(row.descriptor.agentId, version.config, version.config.tools ?? []);
+  const agent = buildAgentDefinition(
+    row.descriptor.agentId,
+    version.config,
+    version.config.tools ?? [],
+    [],
+    undefined,
+    new PgToolEffectStore(deps.db, auth.tenantId),
+  );
   const port = createSessionPort({
     model,
     agents: { [row.descriptor.agentId]: agent },
@@ -147,31 +153,6 @@ function sessionMessage(sessionId: string, agentId: string, content: string, typ
   };
 }
 
-async function bindTools(
-  db: Database,
-  tenantId: string,
-  agentVersionId: string,
-  config: AgentVersionConfig,
-): Promise<void> {
-  for (const toolId of config.toolIds ?? []) {
-    const tool = await db.one<{ id: string }>(`select id from tools where id = $1 and tenant_id = $2`, [toolId, tenantId]);
-    if (!tool) throw new Error(`Unknown tool ${toolId}`);
-    const version = await db.one<{ id: string }>(
-      `select tv.id from tool_versions tv join tools t on t.id = tv.tool_id
-       where tv.tool_id = $1 and t.tenant_id = $2 and tv.published = true
-       order by tv.version desc limit 1`,
-      [toolId, tenantId],
-    );
-    if (!version) throw new Error(`No published version for tool ${toolId}`);
-    await db.query(
-      `insert into agent_version_tools(version_id, tool_id, tool_version_id)
-       values ($1, $2, $3)
-       on conflict (version_id, tool_id) do update set tool_version_id = excluded.tool_version_id`,
-      [agentVersionId, toolId, version.id],
-    );
-  }
-}
-
 export function buildApp(deps: AppDependencies): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   app.setErrorHandler((error, request, reply) => {
@@ -190,10 +171,24 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
   const limiter = new FixedWindowRateLimiter();
   const metrics = { requests: 0, errors: 0, durationMs: 0, sseConnections: 0 };
-  app.addHook("onRequest", async () => { metrics.requests += 1; });
-  app.addHook("onResponse", async (_request, reply) => {
+  const requestSpans = new WeakMap<object, ServerSpan>();
+  app.addHook("onRequest", async (request) => {
+    metrics.requests += 1;
+    const span = deps.tracer?.startSpan("http.request", {
+      method: request.method,
+      url: request.url,
+    });
+    if (span) requestSpans.set(request, span);
+  });
+  app.addHook("onResponse", async (request, reply) => {
     metrics.durationMs += reply.elapsedTime;
     if (reply.statusCode >= 400) metrics.errors += 1;
+    const span = requestSpans.get(request);
+    if (span) {
+      span.setAttribute("http.status_code", reply.statusCode);
+      span.end();
+      requestSpans.delete(request);
+    }
   });
 
   app.get("/ui", async (_request, reply) => {
@@ -278,19 +273,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     const agentId = randomUUID();
     const versionId = randomUUID();
-    await deps.db.tx(async (client) => {
-      await client.query(
-        `insert into agents(id, tenant_id, name) values ($1, $2, $3)`,
-        [agentId, auth.tenantId, body.name],
-      );
-      await client.query(
-        `insert into agent_versions(id, agent_id, version, config, config_hash)
-         values ($1, $2, 1, $3::jsonb, $4)`,
-        [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
-      );
-    });
     try {
-      await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+      await deps.db.tx(async (client) => {
+        await client.query(
+          `insert into agents(id, tenant_id, name) values ($1, $2, $3)`,
+          [agentId, auth.tenantId, body.name],
+        );
+        await client.query(
+          `insert into agent_versions(id, agent_id, version, config, config_hash)
+           values ($1, $2, 1, $3::jsonb, $4)`,
+          [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+        );
+        await bindToolsWithClient(client, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+      });
     } catch (error) {
       return { error: { code: "INVALID_TOOL_REFERENCE", message: error instanceof Error ? error.message : String(error) } };
     }
@@ -502,13 +497,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/v1/tools", async (request) => {
     const auth = request.auth!;
+    const tools = await deps.db.query<{ config: unknown }>(
+      `select t.id, t.name, t.kind, t.schema, t.config,
+         (select max(version) from tool_versions tv where tv.tool_id = t.id) as latest_version
+       from tools t where t.tenant_id = $1 order by t.name`,
+      [auth.tenantId],
+    );
     return {
-      tools: await deps.db.query(
-        `select t.id, t.name, t.kind, t.schema, t.config,
-           (select max(version) from tool_versions tv where tv.tool_id = t.id) as latest_version
-         from tools t where t.tenant_id = $1 order by t.name`,
-        [auth.tenantId],
-      ),
+      tools: tools.map((tool) => ({
+        ...tool,
+        config: JSON.parse(redactSecrets(JSON.stringify(tool.config))),
+      })),
     };
   });
 
@@ -520,13 +519,20 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "tool not found" } };
     }
+    const versions = await deps.db.query<{ config: unknown }>(
+      `select id, version, schema, config, config_hash, published, created_at
+       from tool_versions where tool_id = $1 order by version desc`,
+      [id],
+    );
     return {
-      tool,
-      versions: await deps.db.query(
-        `select id, version, schema, config, config_hash, published, created_at
-         from tool_versions where tool_id = $1 order by version desc`,
-        [id],
-      ),
+      tool: {
+        ...(tool as object),
+        config: JSON.parse(redactSecrets(JSON.stringify((tool as { config: unknown }).config))),
+      },
+      versions: versions.map((version) => ({
+        ...version,
+        config: JSON.parse(redactSecrets(JSON.stringify(version.config))),
+      })),
     };
   });
 
@@ -618,6 +624,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!body?.name || !body.provider || !body.reference) {
       return { error: { code: "INVALID_SECRET_REF", message: "name, provider, and reference are required" } };
     }
+    if (body.provider !== "env") {
+      return { error: { code: "UNSUPPORTED_SECRET_PROVIDER", message: "V1 supports only env secret references" } };
+    }
     const id = randomUUID();
     await deps.db.query(
       `insert into secret_refs(id, tenant_id, name, provider, reference) values ($1, $2, $3, $4, $5)`,
@@ -664,7 +673,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "NOT_FOUND", message: "agent version not found" } };
     }
     const model = await deps.modelFactory(version.config, auth.tenantId);
-    const agent = buildAgentDefinition(body.agentId, version.config, version.config.tools ?? []);
+    const agent = buildAgentDefinition(
+      body.agentId,
+      version.config,
+      version.config.tools ?? [],
+      [],
+      undefined,
+      new PgToolEffectStore(deps.db, auth.tenantId),
+    );
     const store = new PgAgentSessionStore(deps.db, auth.tenantId, id);
     const port = createSessionPort({
       model,
@@ -879,7 +895,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
     if (body.idempotencyKey) {
       const existing = await deps.db.one<{ run_id: string }>(
-        `select run_id from idempotency_keys where tenant_id = $1 and scope = $2 and key = $3`,
+        `select run_id from run_idempotency where tenant_id = $1 and scope = $2 and key = $3`,
         [auth.tenantId, `conversation:${id}`, body.idempotencyKey],
       );
       if (existing) return { runId: existing.run_id, idempotent: true };
@@ -920,9 +936,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         `insert into outbox_jobs(tenant_id, run_id) values ($1, $2)`,
         [auth.tenantId, runId],
       );
+      if (deps.config.executionMode === "queue") {
+        await client.query(
+          `update runs set status = 'queued', updated_at = now() where id = $1`,
+          [runId],
+        );
+      }
       if (body.idempotencyKey) {
         await client.query(
-          `insert into idempotency_keys(tenant_id, scope, key, run_id) values ($1, $2, $3, $4)`,
+          `insert into run_idempotency(tenant_id, scope, key, run_id) values ($1, $2, $3, $4)`,
           [auth.tenantId, `conversation:${id}`, body.idempotencyKey, runId],
         );
       }
@@ -945,7 +967,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await audit(deps.db, auth, "run.submit", "run", runId, { conversationId: id });
     request.log.info({ runId, conversationId: id, agentId: conversation.active_agent_id }, "run.accepted");
     const run = await deps.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
-    return { runId, status: run?.status ?? "accepted" };
+    return {
+      runId,
+      status: deps.config.executionMode === "queue" ? "accepted" : run?.status ?? "accepted",
+      runStatus: run?.status ?? "accepted",
+    };
   });
 
   app.get("/v1/conversations/:id", async (request, reply) => {
@@ -1019,9 +1045,34 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
-    executor.cancelRun(id, body.reason ?? "Cancelled by client");
-    await deps.db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [id]);
-    await audit(deps.db, auth, "run.cancel", "run", id, { reason: body.reason ?? "Cancelled by client" });
+    const reason = body.reason ?? "Cancelled by client";
+    const cancelled = await deps.db.tx(async (client) => {
+      const updated = await client.query(
+        `update runs set status = 'cancelled', updated_at = now()
+         where id = $1 and status not in ('completed', 'failed', 'cancelled', 'handoff')
+         returning id`,
+        [id],
+      );
+      if (updated.rows.length === 0) return false;
+      await client.query(
+        `update run_approvals set status = 'cancelled', updated_at = now()
+         where run_id = $1 and status = 'pending'`,
+        [id],
+      );
+      await client.query(
+        `update outbox_jobs set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now()
+         where run_id = $1 and status = 'pending'`,
+        [id],
+      );
+      return true;
+    });
+    if (!cancelled) {
+      reply.code(409);
+      return { error: { code: "RUN_TERMINAL", message: "run finished before cancellation", status: run.status } };
+    }
+    await executor.cancelRun(id, reason);
+    await cancelDescendantSessions(deps.db, run, reason);
+    await audit(deps.db, auth, "run.cancel", "run", id, { reason });
     return { runId: id, status: "cancelled" };
   });
 
@@ -1043,11 +1094,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
     const decision = { approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) };
-    await deps.db.query(
-      `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
-       where run_id = $1 and status = 'pending'`,
-      [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
-    );
+    const approval = await deps.db.tx(async (client) => {
+      const updated = await client.query<{ id: string }>(
+        `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
+         where run_id = $1 and status = 'pending'
+         returning id`,
+        [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
+      );
+      return updated.rows[0];
+    });
+    if (!approval) {
+      reply.code(409);
+      return { error: { code: "APPROVAL_NOT_PENDING", message: "run has no pending approval" } };
+    }
     if (deps.config.executionMode === "engine") {
       const pending = run.pending_approval as { opId?: string } | null;
       if (!pending?.opId) {

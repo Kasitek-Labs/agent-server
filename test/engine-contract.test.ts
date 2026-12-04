@@ -68,7 +68,6 @@ describe("engine worker contract", () => {
     const client = new EngineHttpClient({ baseUrl: `http://${address}`, token, tenantId: tenant });
     await client.submit("exec-contract", "run-contract");
 
-    let modelCalls = 0;
     let toolCalls = 0;
     const model = createScriptedModelAdapter([
       { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: 7 } }] },
@@ -130,6 +129,7 @@ describe("engine worker contract", () => {
 
     const execution = await client.get("exec-contract");
     expect(execution.status).toBe("completed");
+    expect(execution.input).toEqual({ runId: "run-contract" });
     expect(Object.keys((execution as unknown as { steps: Record<string, unknown> }).steps).length).toBeGreaterThanOrEqual(2);
   }, 30_000);
 

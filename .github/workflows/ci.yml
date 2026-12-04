@@ -40,9 +40,12 @@ jobs:
       - name: Install server
         working-directory: kasitek-agent-server
         run: pnpm install --frozen-lockfile
-      - name: Typecheck and build
+      - name: Lint, typecheck, and build
         working-directory: kasitek-agent-server
-        run: pnpm typecheck && pnpm build
+        run: pnpm lint && pnpm typecheck && pnpm build
+      - name: OpenAPI spec freshness
+        working-directory: kasitek-agent-server
+        run: pnpm generate:openapi && git diff --exit-code docs/openapi.json
       - name: Migrate
         working-directory: kasitek-agent-server
         env:

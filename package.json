@@ -21,20 +21,27 @@
     "migrate": "tsx apps/api/src/migrate-main.ts",
     "seed": "tsx apps/api/src/seed-main.ts",
     "cleanup": "tsx apps/api/src/cleanup-main.ts",
-    "generate:sdk": "node scripts/generate-sdk.mjs"
+    "generate:sdk": "node scripts/generate-sdk.mjs",
+    "lint": "eslint .",
+    "backup:check": "./scripts/backup-restore-check.sh",
+    "generate:openapi": "node scripts/generate-openapi.mjs"
   },
   "dependencies": {
     "fastify": "^5.2.0",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
+    "kysely": "^0.29.9",
     "pg": "^8.13.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
+    "eslint": "^10.16.0",
     "playwright": "^1.65.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^4.0.0"
   },
   "packageManager": "pnpm@10.30.1+sha512.3590e550d5384caa39bd5c7c739f72270234b2f6059e13018f975c313b1eb9fefcc09714048765d4d9efe961382c312e624572c0420762bdc5d5940cdf9be73a"
