@@ -2,6 +2,7 @@ import {
   createLocalAgentSessionPort,
   createLocalExecutionAdapter,
   createOpenAICompatibleFetchAdapter,
+  createDelegateTool,
   createSessionTaskTool,
   type AgentDefinition,
   type AgentSessionPort,
@@ -127,15 +128,27 @@ export function buildAgentDefinition(
   const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
   if (sessionPort) {
     for (const delegate of delegates) {
-      definitions.push(
-        createSessionTaskTool({
-          port: sessionPort,
-          agentId: delegate.agentId,
-          ...(delegate.name ? { name: delegate.name } : {}),
-          ...(delegate.description ? { description: delegate.description } : {}),
-          ...(delegate.context ? { context: delegate.context } : {}),
-        }),
-      );
+      if (delegate.mode === "session") {
+        definitions.push(
+          createDelegateTool({
+            port: sessionPort,
+            agentId: delegate.agentId,
+            name: delegate.name ?? `delegate_${delegate.agentId.replace(/[^a-zA-Z0-9_]/g, "_")}`,
+            ...(delegate.description ? { description: delegate.description } : {}),
+            ...(delegate.context ? { context: delegate.context } : {}),
+          }),
+        );
+      } else {
+        definitions.push(
+          createSessionTaskTool({
+            port: sessionPort,
+            agentId: delegate.agentId,
+            ...(delegate.name ? { name: delegate.name } : {}),
+            ...(delegate.description ? { description: delegate.description } : {}),
+            ...(delegate.context ? { context: delegate.context } : {}),
+          }),
+        );
+      }
     }
   }
   return {

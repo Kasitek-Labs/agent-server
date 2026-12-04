@@ -10,7 +10,11 @@ import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../.
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
-import { resolveEngineApproval } from "../../../packages/core/src/engine-executor.js";
+import {
+  createEngineClientForTenant,
+  resolveEngineApproval,
+} from "../../../packages/core/src/engine-executor.js";
+import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
 import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
 import { redactSecrets } from "../../../packages/core/src/security.js";
 import type { ServerSpan, ServerTracer } from "../../../packages/core/src/telemetry.js";
@@ -166,8 +170,20 @@ async function sessionHandle(
     [auth.tenantId, row.descriptor.agentId],
   );
   if (!version) return undefined;
-  const model = await deps.modelFactory(version.config, auth.tenantId);
   const store = new PgAgentSessionStore(deps.db, auth.tenantId, row.conversation_id ?? undefined);
+  if (deps.config.executionMode === "engine") {
+    const port = new EngineSessionPort(
+      deps.db,
+      createEngineClientForTenant(deps.config, auth.tenantId),
+      {
+        tenantId: auth.tenantId,
+        ...(row.conversation_id ? { conversationId: row.conversation_id } : {}),
+      },
+    );
+    const handle = await port.attach(sessionId);
+    return { handle, store, descriptor: row.descriptor, conversationId: row.conversation_id };
+  }
+  const model = await deps.modelFactory(version.config, auth.tenantId);
   const agent = buildAgentDefinition(
     row.descriptor.agentId,
     version.config,
@@ -839,6 +855,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_SESSION", message: "agentId and message are required" } };
     }
+    const agentId = body.agentId;
+    const sessionContent = body.message.trim();
     const conversation = await deps.db.one(`select id from conversations where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
     if (!conversation) {
       reply.code(404);
@@ -848,39 +866,62 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select av.config from agent_versions av join agents a on a.id = av.agent_id
        where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
        order by av.version desc limit 1`,
-      [auth.tenantId, body.agentId],
+      [auth.tenantId, agentId],
     );
     if (!version) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "agent version not found" } };
     }
-    const model = await deps.modelFactory(version.config, auth.tenantId);
-    const agent = buildAgentDefinition(
-      body.agentId,
-      version.config,
-      version.config.tools ?? [],
-      [],
-      undefined,
-      new PgToolEffectStore(deps.db, auth.tenantId),
-    );
     const store = new PgAgentSessionStore(deps.db, auth.tenantId, id);
-    const port = createSessionPort({
-      model,
-      agents: { [body.agentId]: agent },
-      store,
-      tenantId: auth.tenantId,
-      principalId: auth.principalId,
-      grants: auth.grants,
-      ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
-    });
-    const handle = await port.spawn({
-      agentId: body.agentId,
-      agent,
-      mode: "session",
-      task: sessionMessage(id, body.agentId, "Specialist session started.", "task"),
-      context: version.config.context ?? { mode: "summary" },
-    });
-    await handle.send(sessionMessage(id, body.agentId, body.message.trim()));
+    const engineMode = deps.config.executionMode === "engine";
+    const handle = engineMode
+      ? await new EngineSessionPort(
+          deps.db,
+          createEngineClientForTenant(deps.config, auth.tenantId),
+          {
+            tenantId: auth.tenantId,
+            conversationId: id,
+            principalId: auth.principalId,
+          },
+        ).spawn({
+          agentId,
+          mode: "session",
+          task: sessionMessage(id, agentId, "Specialist session started.", "task"),
+          context: version.config.context ?? { mode: "summary" },
+          identity: {
+            tenantId: auth.tenantId,
+            principalId: auth.principalId,
+            grants: auth.grants,
+          },
+        })
+      : await (async () => {
+          const model = await deps.modelFactory(version.config, auth.tenantId);
+          const agent = buildAgentDefinition(
+            agentId,
+            version.config,
+            version.config.tools ?? [],
+            [],
+            undefined,
+            new PgToolEffectStore(deps.db, auth.tenantId),
+          );
+          const port = createSessionPort({
+            model,
+            agents: { [agentId]: agent },
+            store,
+            tenantId: auth.tenantId,
+            principalId: auth.principalId,
+            grants: auth.grants,
+            ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+          });
+          return port.spawn({
+            agentId,
+            agent,
+            mode: "session",
+            task: sessionMessage(id, agentId, "Specialist session started.", "task"),
+            context: version.config.context ?? { mode: "summary" },
+          });
+        })();
+    await handle.send(sessionMessage(id, agentId, sessionContent));
     return { sessionId: handle.descriptor.sessionId, status: handle.descriptor.status };
   });
 
