@@ -6,6 +6,12 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    files: ["ui/app.js"],
+    languageOptions: {
+      globals: { document: "readonly", fetch: "readonly", setTimeout: "readonly" },
+    },
+  },
+  {
     files: ["scripts/**/*.mjs", "sdk/typescript/test/**/*.mjs"],
     languageOptions: {
       globals: { console: "readonly", Response: "readonly" },

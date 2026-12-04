@@ -7,6 +7,12 @@ export interface EngineConnectionConfig {
   workerSecret?: string;
 }
 
+export interface UiConfig {
+  sessionSecret: string;
+  sessionTtlSeconds: number;
+  secureCookies: boolean;
+}
+
 export interface ServerConfig {
   port: number;
   databaseUrl: string;
@@ -26,6 +32,7 @@ export interface ServerConfig {
   engine?: EngineConnectionConfig;
   /** Per-tenant engine deployments; falls back to `engine` when absent. */
   engines?: Record<string, EngineConnectionConfig>;
+  ui?: UiConfig;
 }
 
 const envSchema = z.object({
@@ -49,6 +56,9 @@ const envSchema = z.object({
   ENGINE_TENANT_ID: z.string().min(1).optional(),
   ENGINE_WORKER_SECRET: z.string().optional(),
   ENGINE_TENANTS_JSON: z.string().optional(),
+  UI_SESSION_SECRET: z.string().min(32).optional(),
+  UI_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(28_800),
+  UI_SECURE_COOKIES: z.enum(["true", "false"]).optional(),
 });
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -65,6 +75,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   const engines = parsed.ENGINE_TENANTS_JSON
     ? z.record(engineSchema).parse(JSON.parse(parsed.ENGINE_TENANTS_JSON))
     : undefined;
+  const production = env.NODE_ENV === "production";
   return {
     port: parsed.PORT,
     databaseUrl: parsed.DATABASE_URL,
@@ -92,6 +103,13 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
         }
       : {}),
     ...(engines ? { engines } : {}),
+    ui: {
+      sessionSecret: parsed.UI_SESSION_SECRET ?? "dev-ui-session-secret-change-me",
+      sessionTtlSeconds: parsed.UI_SESSION_TTL_SECONDS,
+      secureCookies: parsed.UI_SECURE_COOKIES
+        ? parsed.UI_SECURE_COOKIES === "true"
+        : production,
+    },
   };
 }
 

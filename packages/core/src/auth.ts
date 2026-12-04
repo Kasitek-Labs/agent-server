@@ -37,7 +37,7 @@ export async function seedIdentity(
   await db.query(
     `insert into api_keys(key_hash, tenant_id, principal_id, label)
      values ($1, $2, $3, $4)
-     on conflict (key_hash) do update set revoked_at = null`,
+     on conflict (key_hash) do update set revoked_at = null, expires_at = null`,
     [hashApiKey(input.apiKey), input.tenantId, input.principalId, "seed"],
   );
 }
@@ -46,13 +46,32 @@ export async function authenticate(db: Database, header: string | undefined): Pr
   if (!header?.startsWith("Bearer ")) return undefined;
   const key = header.slice("Bearer ".length).trim();
   if (!key) return undefined;
-  const row = await db.one<{ tenant_id: string; principal_id: string; grants: string[]; role: string }>(
-    `select k.tenant_id, k.principal_id, p.grants, p.role from api_keys k
+  const keyHash = hashApiKey(key);
+  const row = await db.one<{
+    tenant_id: string;
+    principal_id: string;
+    grants: string[];
+    role: string;
+    expires_at: Date | null;
+  }>(
+    `select k.tenant_id, k.principal_id, p.grants, p.role, k.expires_at
+     from api_keys k
      join principals p on p.id = k.principal_id
      where k.key_hash = $1 and k.revoked_at is null`,
-    [hashApiKey(key)],
+    [keyHash],
   );
-  return row
-    ? { tenantId: row.tenant_id, principalId: row.principal_id, grants: row.grants ?? [], role: row.role === "admin" ? "admin" : "user" }
-    : undefined;
+  if (!row) return undefined;
+  if (row.expires_at && row.expires_at.getTime() <= Date.now()) return undefined;
+  await db.query(
+    `update api_keys set last_used_at = now()
+     where key_hash = $1
+       and (last_used_at is null or last_used_at < now() - interval '1 minute')`,
+    [keyHash],
+  ).catch(() => undefined);
+  return {
+    tenantId: row.tenant_id,
+    principalId: row.principal_id,
+    grants: row.grants ?? [],
+    role: row.role === "admin" ? "admin" : "user",
+  };
 }

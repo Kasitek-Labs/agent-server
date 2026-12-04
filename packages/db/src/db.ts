@@ -70,8 +70,23 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
       principal_id text not null references principals(id) on delete cascade,
       label text,
       revoked_at timestamptz,
+      expires_at timestamptz,
+      last_used_at timestamptz,
       created_at timestamptz not null default now()
     );
+    create table if not exists ui_sessions (
+      id text primary key,
+      token_hash text not null unique,
+      tenant_id text not null references tenants(id) on delete cascade,
+      principal_id text not null references principals(id) on delete cascade,
+      role text not null,
+      csrf_token text not null,
+      encrypted_api_key text not null,
+      expires_at timestamptz not null,
+      created_at timestamptz not null default now(),
+      last_used_at timestamptz not null default now()
+    );
+    create index if not exists ui_sessions_expires on ui_sessions(expires_at);
     create table if not exists agents (
       id text primary key,
       tenant_id text not null references tenants(id) on delete cascade,
@@ -294,6 +309,8 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
   `);
   await client.query(`alter table principals add column if not exists grants jsonb not null default '[]'`);
   await client.query(`alter table principals add column if not exists role text not null default 'user'`);
+  await client.query(`alter table api_keys add column if not exists expires_at timestamptz`);
+  await client.query(`alter table api_keys add column if not exists last_used_at timestamptz`);
   await client.query(`alter table outbox_jobs add column if not exists lease_owner text`);
   await client.query(`alter table outbox_jobs add column if not exists lease_expires_at timestamptz`);
   await client.query(`alter table runs add column if not exists parent_run_id text`);
@@ -318,6 +335,7 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
     create index if not exists run_events_tenant on run_events(tenant_id, id);
     create index if not exists sessions_tenant on sessions(tenant_id);
     create index if not exists api_keys_tenant on api_keys(tenant_id);
+    create index if not exists api_keys_expiry on api_keys(tenant_id, expires_at);
     create index if not exists secret_refs_tenant on secret_refs(tenant_id);
     create index if not exists outbox_jobs_tenant on outbox_jobs(tenant_id, status);
     create index if not exists tool_effects_tenant on tool_effects(tenant_id, scope);
@@ -327,7 +345,7 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
 export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
-      tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
+      ui_sessions, tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
       run_approvals, engine_run_events, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants

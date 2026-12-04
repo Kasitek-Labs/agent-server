@@ -20,6 +20,8 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       SERVER_API_KEY: dev-key
+      UI_SESSION_SECRET: dev-ui-session-secret-change-me-32chars
+      UI_SECURE_COOKIES: "false"
       EXECUTION_MODE: queue
       PORT: "3100"
     ports: ["3100:3100"]
@@ -36,6 +38,8 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       EXECUTION_MODE: queue
       WORKER_ID: worker-1
+      UI_SESSION_SECRET: dev-ui-session-secret-change-me-32chars
+      UI_SECURE_COOKIES: "false"
       MIGRATE_ON_START: "false"
     depends_on:
       postgres:

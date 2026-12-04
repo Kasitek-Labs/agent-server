@@ -4,41 +4,22 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>KasiTek Agent Server</title>
-  <style>
-    :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; }
-    body { margin: 0; background: #0d1117; color: #e6edf3; }
-    main { max-width: 980px; margin: 0 auto; padding: 32px 20px 80px; }
-    h1 { font-size: 24px; margin: 0 0 4px; }
-    p.muted { color: #8b949e; margin: 0 0 24px; }
-    section { border: 1px solid #30363d; border-radius: 10px; padding: 18px; margin-bottom: 18px; background: #161b22; }
-    h2 { font-size: 15px; margin: 0 0 12px; color: #58a6ff; }
-    label { display: block; font-size: 12px; color: #8b949e; margin: 8px 0 4px; }
-    input, textarea, select, button { font: inherit; }
-    input, textarea, select { width: 100%; box-sizing: border-box; background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 9px 10px; }
-    textarea { min-height: 64px; resize: vertical; }
-    button { background: #238636; color: white; border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; margin-top: 10px; }
-    button.secondary { background: #21262d; border: 1px solid #30363d; }
-    button.warn { background: #9e6a03; }
-    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    #status { font-size: 13px; color: #8b949e; white-space: pre-wrap; margin-top: 10px; }
-    #transcript { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-    .msg { padding: 10px 12px; border-radius: 8px; background: #0d1117; border: 1px solid #21262d; white-space: pre-wrap; }
-    .msg.user { border-color: #1f6feb; }
-    .msg.assistant { border-color: #238636; }
-    #tree { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; margin-top: 10px; color: #8b949e; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-  </style>
+  <link rel="stylesheet" href="/ui/styles.css" />
+  <script src="/ui/app.js" defer></script>
 </head>
 <body>
 <main>
   <h1>KasiTek Agent Server</h1>
-  <p class="muted">Minimal UI over the public API. The API key stays in this browser tab.</p>
+  <p class="muted">Operator UI. The API key is exchanged for an HttpOnly session and is never stored in the browser.</p>
 
   <section>
     <h2>1. Authentication</h2>
     <label for="apiKey">API key</label>
     <input id="apiKey" type="password" placeholder="Bearer API key" autocomplete="off" />
-    <button id="saveKey">Save key</button>
+    <div class="actions">
+      <button id="saveKey">Sign in</button>
+      <button id="logout" class="secondary">Sign out</button>
+    </div>
     <div id="status"></div>
   </section>
 
@@ -90,112 +71,5 @@
     <div id="tree"></div>
   </section>
 </main>
-<script>
-const state = { apiKey: localStorage.getItem("kasitek.apiKey") || "", agentId: null, deploymentId: null, conversationId: null, runId: null };
-const $ = (id) => document.getElementById(id);
-const status = (text) => { $("status").textContent = text; };
-const auth = () => ({ authorization: `Bearer ${state.apiKey}`, "content-type": "application/json" });
-
-async function api(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: auth(),
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
-  return payload;
-}
-
-function renderTranscript(messages) {
-  $("transcript").innerHTML = "";
-  for (const message of messages || []) {
-    const div = document.createElement("div");
-    div.className = `msg ${message.role || ""}`;
-    div.textContent = `${message.role || "message"}: ${message.content || ""}`;
-    $("transcript").appendChild(div);
-  }
-}
-
-async function refresh() {
-  if (!state.conversationId) return;
-  const conversation = await api("GET", `/v1/conversations/${state.conversationId}`);
-  renderTranscript(conversation.messages);
-  const tree = await api("GET", `/v1/conversations/${state.conversationId}/tree`);
-  $("tree").textContent = tree.sessions.length
-    ? tree.sessions.map((s) => `${s.status}  ${s.mode}  ${s.agentId}  ${s.sessionId}`).join("\n")
-    : "No specialist sessions yet.";
-  if (state.runId) {
-    const run = await api("GET", `/v1/runs/${state.runId}`);
-    status(`run ${state.runId}: ${run.run.status}`);
-  }
-}
-
-async function pollRun() {
-  if (!state.runId) return;
-  for (let i = 0; i < 120; i++) {
-    const run = await api("GET", `/v1/runs/${state.runId}`);
-    status(`run ${state.runId}: ${run.run.status}`);
-    await refresh();
-    if (["completed", "failed", "cancelled", "waiting", "handoff"].includes(run.run.status)) return;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-}
-
-$("apiKey").value = state.apiKey;
-$("saveKey").onclick = () => { state.apiKey = $("apiKey").value.trim(); localStorage.setItem("kasitek.apiKey", state.apiKey); status("API key saved."); };
-
-$("createAgent").onclick = async () => {
-  try {
-    status("creating agent...");
-    const created = await api("POST", "/v1/agents", {
-      name: $("agentName").value.trim(),
-      config: { instructions: $("instructions").value, model: { model: $("model").value.trim() } },
-    });
-    state.agentId = created.id;
-    const deployed = await api("POST", `/v1/agents/${created.id}/deploy`, {});
-    state.deploymentId = deployed.id;
-    status(`agent ${created.id} deployed as ${deployed.id}`);
-  } catch (error) { status(`error: ${error.message}`); }
-};
-
-$("newConversation").onclick = async () => {
-  if (!state.deploymentId) return status("Create and deploy an agent first.");
-  try {
-    const created = await api("POST", "/v1/conversations", { deploymentId: state.deploymentId });
-    state.conversationId = created.id;
-    state.runId = null;
-    $("transcript").innerHTML = "";
-    $("tree").textContent = "";
-    status(`conversation ${created.id} active agent ${created.activeAgentId}`);
-  } catch (error) { status(`error: ${error.message}`); }
-};
-
-$("send").onclick = async () => {
-  if (!state.conversationId) return status("Create a conversation first.");
-  try {
-    const result = await api("POST", `/v1/conversations/${state.conversationId}/messages`, { content: $("message").value });
-    state.runId = result.runId;
-    $("message").value = "";
-    await pollRun();
-  } catch (error) { status(`error: ${error.message}`); }
-};
-
-$("loadIds").onclick = async () => {
-  try {
-    state.conversationId = $("conversationIdInput").value.trim() || null;
-    state.runId = $("runIdInput").value.trim() || null;
-    await refresh();
-    if (state.runId) {
-      const run = await api("GET", `/v1/runs/${state.runId}`);
-      status(`run ${state.runId}: ${run.run.status}`);
-    }
-  } catch (error) { status(`error: ${error.message}`); }
-};
-$("refresh").onclick = () => refresh().catch((error) => status(`error: ${error.message}`));
-$("approve").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: true }); await pollRun(); } };
-$("deny").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: false }); await pollRun(); } };
-$("cancelRun").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/cancel`, { reason: "UI cancel" }); await pollRun(); } };
-</script>
 </body>
 </html>

@@ -33,7 +33,12 @@ EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev
 EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-worker
 ```
 
-Open `http://localhost:3100/ui` for the minimal management UI.
+Open `http://localhost:3100/ui` for the operator UI. The UI does not store
+the API key in the browser: it exchanges the key for an HttpOnly, SameSite
+session cookie and proxies requests through `/ui/api/*`. Set
+`UI_SESSION_SECRET` (32+ characters) in production; `UI_SECURE_COOKIES`
+defaults to true in production. Do not put a long-lived API key in a browser
+when exposing the UI beyond localhost/VPN.
 
 ## API
 
