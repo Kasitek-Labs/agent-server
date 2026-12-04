@@ -49,6 +49,15 @@ POST /v1/conversations/:id/messages
 GET  /v1/conversations/:id
 GET  /v1/conversations/:id/tree
 GET  /v1/conversations/:id/events/stream
+POST /v1/conversations/:id/sessions
+GET  /v1/sessions/:id
+POST /v1/sessions/:id/messages
+POST /v1/sessions/:id/steer
+POST /v1/sessions/:id/ask
+POST /v1/sessions/:id/wait
+POST /v1/sessions/:id/resume
+POST /v1/sessions/:id/close
+POST /v1/sessions/:id/cancel
 
 GET  /v1/runs/:id
 GET  /v1/runs/:id/events
