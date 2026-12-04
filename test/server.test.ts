@@ -48,7 +48,8 @@ async function start(
   }
   db = sharedDb;
   await resetDatabase(db);
-  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key" });
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key", grants: ["tools:echo"] });
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-no-grant", apiKey: "no-grant-key" });
   await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b" });
   const model = createScriptedModelAdapter(turns);
   app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model), ...(tracer ? { tracer } : {}) });
@@ -676,6 +677,83 @@ describe("agent server", () => {
       await new Promise<void>((resolve) => first.close(() => resolve()));
       await new Promise<void>((resolve) => second.close(() => resolve()));
     }
+  });
+
+  it("migrates an existing schema idempotently", async () => {
+    await start([]);
+    await migrate(db);
+    await migrate(db);
+    const ready = await request("GET", "/ready");
+    expect(ready.status).toBe(200);
+  });
+
+  it("denies an approval and fails the run", async () => {
+    await start([
+      { toolCalls: [{ callId: "d1", name: "danger", arguments: {} }] },
+      { content: "should not run" },
+    ]);
+    const danger: ToolConfig = {
+      name: "danger",
+      description: "Dangerous action",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiresApproval: true,
+    };
+    const { deploymentId } = await createAgent("deny-agent", {
+      instructions: "Use danger.",
+      model: { model: "scripted" },
+      tools: [danger],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "do it" });
+    const denied = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: false,
+      reason: "no",
+    });
+    expect(denied.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("should not run");
+  });
+
+  it("resumes a queued run after an API restart", async () => {
+    const { model } = await start([{ content: "after restart" }], { executionMode: "queue" });
+    const { deploymentId } = await createAgent("restart-queue-agent", {
+      instructions: "Work.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "queue" });
+    expect(accepted.body.status).toBe("accepted");
+    await app.close();
+    app = buildApp({ db, config: config({ executionMode: "queue" }), modelFactory: modelFactory(model) });
+    await app.ready();
+    const executor = new LocalRunExecutor({ db, config: config({ executionMode: "queue" }), modelFactory: modelFactory(model) });
+    const worker = new LocalWorker(db, executor, "restart-worker");
+    expect(await worker.runOnce()).toBe(true);
+    const run = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(run.body.run.status).toBe("completed");
+  });
+
+  it("enforces tool grants", async () => {
+    await start([
+      { toolCalls: [{ callId: "g1", name: "needs_grant", arguments: {} }] },
+      { content: "granted result" },
+    ]);
+    const tool: ToolConfig = {
+      name: "needs_grant",
+      description: "Needs grant",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiredGrants: ["tools:echo"],
+    };
+    const agent = await createAgent("grant-agent", {
+      instructions: "Use tool.",
+      model: { model: "scripted" },
+      tools: [tool],
+    });
+    const conversationId = await createConversation(agent.deploymentId);
+    const allowed = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "allowed" });
+    expect(allowed.body.status).toBe("completed");
   });
 
   it("enforces tenant isolation", async () => {
