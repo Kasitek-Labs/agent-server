@@ -30,9 +30,12 @@ EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev
 EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-worker
 ```
 
+Open `http://localhost:3100/ui` for the minimal management UI.
+
 ## API
 
 ```text
+GET  /ui
 GET  /health
 GET  /ready
 

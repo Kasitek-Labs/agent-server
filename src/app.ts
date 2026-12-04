@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
@@ -112,6 +113,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     modelFactory: deps.modelFactory,
   });
 
+  app.get("/ui", async (_request, reply) => {
+    const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
+    reply.type("text/html; charset=utf-8");
+    return html;
+  });
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/metrics", async (request, reply) => {
     const auth = await authenticate(deps.db, request.headers.authorization);
