@@ -18,6 +18,7 @@ export function createEngineClient(config: ServerConfig): EngineHttpClient {
 
 interface EngineRunExecutorClient {
   submit(executionId: string, runId: string): Promise<unknown>;
+  get(id: string): Promise<{ wait?: { id: string } | null }>;
   cancel(id: string, reason: string): Promise<unknown>;
   resolveWait(id: string, waitId: string, resolution: JsonValue): Promise<unknown>;
 }
@@ -44,9 +45,10 @@ export class EngineRunExecutor implements RunExecutor {
     );
     const opId = run?.pending_approval?.opId;
     if (!opId) throw new Error(`Run ${runId} has no pending approval`);
+    const execution = await this.client.get(runId);
     await this.client.resolveWait(
       runId,
-      opId,
+      execution.wait?.id ?? opId,
       decision.approved
         ? { resolution: "approved", data: decision as unknown as JsonValue }
         : { resolution: "denied", reason: decision.reason ?? "Denied" },
@@ -92,13 +94,21 @@ export class EngineExecutionAdapter implements ExecutionAdapter {
 
   async awaitApproval(context: ExecutionStepContext, request: ApprovalRequest): Promise<ApprovalDecision> {
     const existing = await this.session.client.getStep(this.session.executionId, context.opId);
-    if (existing) return existing.output as unknown as ApprovalDecision;
+    if (existing) return toApprovalDecision(existing.output);
     await this.session.suspend(context.opId, {
       kind: "approval",
       request: request as unknown as JsonValue,
     });
     throw new ApprovalSuspensionSignal(context.opId);
   }
+}
+
+function toApprovalDecision(output: unknown): ApprovalDecision {
+  const value = output as { decision?: string; approved?: boolean; reason?: string };
+  if (value.decision === "approved") return { approved: true, ...(value.reason ? { reason: value.reason } : {}) };
+  if (value.decision === "denied") return { approved: false, ...(value.reason ? { reason: value.reason } : {}) };
+  if (typeof value.approved === "boolean") return { approved: value.approved, ...(value.reason ? { reason: value.reason } : {}) };
+  return { approved: false, reason: "unknown approval response" };
 }
 
 export class EngineWorker {

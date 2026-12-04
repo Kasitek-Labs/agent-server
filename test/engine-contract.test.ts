@@ -132,4 +132,75 @@ describe("engine worker contract", () => {
     expect(execution.status).toBe("completed");
     expect(Object.keys((execution as unknown as { steps: Record<string, unknown> }).steps).length).toBeGreaterThanOrEqual(2);
   }, 30_000);
+
+  it("suspends and resumes approval through run-scoped engine endpoints", async () => {
+    try {
+      await access(engineBinary);
+    } catch {
+      return;
+    }
+    const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-approval-"));
+    const port = 22_000 + Math.floor(Math.random() * 10_000);
+    const address = `127.0.0.1:${port}`;
+    const server = spawn(engineBinary, [], {
+      env: {
+        ...(() => { const { DATABASE_URL: _db, ...base } = process.env; return base; })(),
+        ENGINE_ADDR: address,
+        ENGINE_DB: join(directory, "engine.sqlite"),
+        ENGINE_AUTH_TOKEN: token,
+        ENGINE_TENANT_ID: tenant,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    cleanup.push(async () => {
+      server.kill("SIGTERM");
+      await rm(directory, { recursive: true, force: true });
+    });
+    await waitForHealth(`http://${address}`);
+    const client = new EngineHttpClient({ baseUrl: `http://${address}`, token, tenantId: tenant });
+    await client.submit("exec-approval", "run-approval");
+    let toolCalls = 0;
+    const model = createScriptedModelAdapter([
+      { toolCalls: [{ callId: "a1", name: "charge", arguments: { amount: 10 } }] },
+      { content: "approved done" },
+    ]);
+    const agent: AgentDefinition = {
+      id: "approval-agent",
+      instructions: "Charge once.",
+      model: { model: "scripted" },
+      tools: [{
+        name: "charge",
+        description: "charge",
+        inputSchema: { type: "object", properties: { amount: { type: "number" } } },
+        requiresApproval: true,
+        async execute() { toolCalls += 1; return { charged: true }; },
+      }],
+    };
+    const firstLease = await client.runSessionLease("worker-1", 60_000);
+    expect(firstLease).not.toBeNull();
+    const first = await createAgentRuntime({ model, executionAdapter: new EngineExecutionAdapter(new EngineRunSession(client, firstLease!)) }).run(agent, {
+      runId: "run-approval",
+      prompt: "charge",
+    });
+    expect(first.status).toBe("Waiting");
+    expect(toolCalls).toBe(0);
+    const pending = first.status === "Waiting" ? first.pendingApproval : undefined;
+    expect(pending?.opId).toBeTruthy();
+    const execution = await client.get("exec-approval");
+    expect(execution.wait?.id).toBeTruthy();
+    await client.resolveWait("exec-approval", execution.wait!.id, {
+      resolution: "approved",
+      data: { approved: true },
+    });
+    const secondLease = await client.runSessionLease("worker-2", 60_000);
+    expect(secondLease).not.toBeNull();
+    const second = await createAgentRuntime({ model, executionAdapter: new EngineExecutionAdapter(new EngineRunSession(client, secondLease!)) }).run(agent, {
+      runId: "run-approval",
+      prompt: "charge",
+    });
+    expect(second.status).toBe("Completed");
+    if (second.status === "Completed") expect(second.output).toBe("approved done");
+    expect(toolCalls).toBe(1);
+    await client.runSessionComplete(secondLease!, { status: "completed" });
+  }, 30_000);
 });

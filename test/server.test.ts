@@ -894,6 +894,34 @@ describe("agent server", () => {
     }
   });
 
+  it("uses optimistic concurrency for agent edits", async () => {
+    await start([]);
+    const created = await request("POST", "/v1/agents", {
+      name: "edit-agent",
+      config: { instructions: "One.", model: { model: "scripted" } },
+    });
+    const current = await request("GET", `/v1/agents/${created.body.id}`);
+    const expectedUpdatedAt = current.body.agent.updated_at;
+    const [first, second] = await Promise.all([
+      request("PATCH", `/v1/agents/${created.body.id}`, { name: "first", expectedUpdatedAt }),
+      request("PATCH", `/v1/agents/${created.body.id}`, { name: "second", expectedUpdatedAt }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+  });
+
+  it("rejects late approval events after a run is terminal", async () => {
+    await start([{ content: "done" }]);
+    const { deploymentId } = await createAgent("late-event-agent", {
+      instructions: "Done.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "finish" });
+    const late = await request("POST", `/v1/runs/${run.body.runId}/approve`, { approved: true });
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe("RUN_TERMINAL");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {
