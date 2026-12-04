@@ -3,6 +3,7 @@ import type { ServerConfig } from "./config.js";
 import type { Database } from "./db.js";
 import type { LocalRunExecutor } from "./executor.js";
 import { EngineHttpClient, type EngineLease, type JsonValue } from "./engine-client.js";
+import { EngineRunSession } from "./engine-run-session.js";
 
 export function createEngineClient(config: ServerConfig): EngineHttpClient {
   if (!config.engine) throw new Error("ENGINE_URL is required for engine execution mode");
@@ -21,33 +22,30 @@ export class EngineExecutionAdapter implements ExecutionAdapter {
   readonly id = "kasitek-engine";
   private committed = 0;
   constructor(
-    private readonly client: EngineHttpClient,
-    private readonly lease: EngineLease,
+    private readonly session: EngineRunSession,
     private readonly options: { crashAfterSteps?: number; crashError?: () => Error } = {},
   ) {}
 
   async executeStep<T>(context: ExecutionStepContext, fn: () => Promise<T>): Promise<T> {
-    const existing = await this.client.getStep(this.lease.execution_id, context.opId);
-    if (existing) return existing.output as T;
-    const result = await fn();
-    await this.client.commitStep(
-      this.lease,
+    const result = await this.session.step(
       context.opId,
       context.kind,
       { runId: context.runId, turn: context.turn },
-      result as JsonValue,
+      fn,
     );
-    this.committed += 1;
-    if (this.options.crashAfterSteps === this.committed) {
-      throw this.options.crashError?.() ?? new Error("simulated worker crash");
+    if (this.options.crashAfterSteps) {
+      this.committed += 1;
+      if (this.options.crashAfterSteps === this.committed) {
+        throw this.options.crashError?.() ?? new Error("simulated worker crash");
+      }
     }
     return result;
   }
 
   async awaitApproval(context: ExecutionStepContext, request: ApprovalRequest): Promise<ApprovalDecision> {
-    const existing = await this.client.getStep(this.lease.execution_id, context.opId);
+    const existing = await this.session.client.getStep(this.session.executionId, context.opId);
     if (existing) return existing.output as unknown as ApprovalDecision;
-    await this.client.suspend(this.lease, context.opId, {
+    await this.session.suspend(context.opId, {
       kind: "approval",
       request: request as unknown as JsonValue,
     });
@@ -69,23 +67,21 @@ export class EngineWorker {
     const execution = await this.client.get(lease.execution_id);
     const input = execution.input as { runId?: string } | null;
     const runId = input?.runId ?? lease.execution_id;
-    const adapter = new EngineExecutionAdapter(this.client, lease);
-    const heartbeat = setInterval(() => {
-      void this.client.heartbeat(lease, 30_000).catch(() => undefined);
-    }, 10_000);
-    (heartbeat as unknown as { unref?: () => void }).unref?.();
+    const session = new EngineRunSession(this.client, lease);
+    const adapter = new EngineExecutionAdapter(session);
+    session.startHeartbeat();
     try {
       await this.executor.executeRun(runId, adapter);
       const run = await this.db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
       if (run?.status === "waiting" || run?.status === "paused") return true;
       if (run?.status === "failed") {
-        await this.client.fail(lease, { code: "SERVER_RUN_FAILED", message: "Server run failed", retryable: false });
+        await session.fail({ code: "SERVER_RUN_FAILED", message: "Server run failed", retryable: false });
       } else {
-        await this.client.complete(lease, { status: run?.status ?? "completed" });
+        await session.complete({ status: run?.status ?? "completed" });
       }
       return true;
     } finally {
-      clearInterval(heartbeat);
+      session.stopHeartbeat();
     }
   }
 
