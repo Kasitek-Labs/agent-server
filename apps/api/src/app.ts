@@ -81,6 +81,7 @@ const agentConfigSchema = z.object({
 }).passthrough();
 
 function applyUiSecurityHeaders(reply: FastifyReply): void {
+  reply.header("cache-control", "no-store");
   reply.header(
     "content-security-policy",
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -274,6 +275,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.post("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const loginLimit = uiLoginLimiter.check(`ui-login:${request.ip}`, 10, 60_000);
     if (!loginLimit.allowed) {
       reply.header("retry-after", String(loginLimit.retryAfterSeconds));
@@ -305,6 +307,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.get("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
     const session = token ? await uiSessions.verify(token) : undefined;
     if (!session) return uiError(reply, 401, "UNAUTHORIZED", "No active UI session");
@@ -319,6 +322,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.delete("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
     const session = token ? await uiSessions.verify(token) : undefined;
     if (session) {
@@ -335,6 +339,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.all("/ui/api/*", async (request, reply) => {
+    reply.header("cache-control", "no-store");
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
     const session = token ? await uiSessions.verify(token) : undefined;
     if (!session) return uiError(reply, 401, "UNAUTHORIZED", "No active UI session");
