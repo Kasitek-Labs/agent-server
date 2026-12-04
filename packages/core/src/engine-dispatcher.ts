@@ -119,6 +119,7 @@ export class EngineDispatcher {
       const submitter = this.submitterFor(job.tenant_id);
       if (submitter.registerContract) {
         await submitter.registerContract("agent-run", metadata.workloadVersion, {
+          steps: [],
           dynamic_keys: true,
           allowed_kinds: [
             "model",
