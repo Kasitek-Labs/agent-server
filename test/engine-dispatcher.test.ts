@@ -90,6 +90,12 @@ class RecordingSubmitter implements EngineSubmitter {
     budget?: { max_tokens?: number; max_cost_micros?: number };
     workloadVersion?: string;
   }> = [];
+  readonly contracts: Array<{
+    workload: string;
+    version: string;
+    dynamicKeys?: boolean;
+    allowedKinds?: string[];
+  }> = [];
   readonly reservedChildCalls: Array<{
     parentExecutionId: string;
     executionId: string;
@@ -133,6 +139,23 @@ class RecordingSubmitter implements EngineSubmitter {
     return { id: executionId };
   }
 
+  async registerContract(
+    workload: string,
+    version: string,
+    contract: {
+      dynamic_keys?: boolean;
+      allowed_kinds?: string[];
+    },
+  ): Promise<unknown> {
+    this.contracts.push({
+      workload,
+      version,
+      ...(contract.dynamic_keys ? { dynamicKeys: true } : {}),
+      ...(contract.allowed_kinds ? { allowedKinds: contract.allowed_kinds } : {}),
+    });
+    return {};
+  }
+
   async submitChildReserved(
     parentExecutionId: string,
     executionId: string,
@@ -169,6 +192,12 @@ describe("engine dispatcher", () => {
     expect(submitter.calls).toEqual([
       { executionId: runId, runId, workloadVersion: "1" },
     ]);
+    expect(submitter.contracts[0]).toMatchObject({
+      workload: "agent-run",
+      version: "1",
+      dynamicKeys: true,
+      allowedKinds: expect.arrayContaining(["model", "tool", "approval"]),
+    });
     const job = await db.one<{ status: string; lease_owner: string | null }>(
       `select status, lease_owner from outbox_jobs where id = $1`,
       [jobId],
