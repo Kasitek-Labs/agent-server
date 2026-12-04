@@ -10,7 +10,7 @@ import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../.
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
-import { submitEngineRun, resolveEngineApproval } from "../../../packages/core/src/engine-executor.js";
+import { resolveEngineApproval } from "../../../packages/core/src/engine-executor.js";
 import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
 import { redactSecrets } from "../../../packages/core/src/security.js";
 import type { ServerSpan, ServerTracer } from "../../../packages/core/src/telemetry.js";
@@ -936,7 +936,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         `insert into outbox_jobs(tenant_id, run_id) values ($1, $2)`,
         [auth.tenantId, runId],
       );
-      if (deps.config.executionMode === "queue") {
+      if (deps.config.executionMode === "queue" || deps.config.executionMode === "engine") {
         await client.query(
           `update runs set status = 'queued', updated_at = now() where id = $1`,
           [runId],
@@ -952,24 +952,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
     if (deps.config.executionMode === "inline") {
       await executor.executeRun(runId);
-    } else if (deps.config.executionMode === "engine") {
-      try {
-        await submitEngineRun(deps.config, runId, deps.db);
-      } catch (error) {
-        await deps.db.query(
-          `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
-          [runId, JSON.stringify({ code: "ENGINE_SUBMIT_FAILED", message: error instanceof Error ? error.message : String(error) })],
-        );
-        reply.code(502);
-        return { error: { code: "ENGINE_SUBMIT_FAILED", message: "Failed to submit run to execution engine" } };
-      }
     }
     await audit(deps.db, auth, "run.submit", "run", runId, { conversationId: id });
     request.log.info({ runId, conversationId: id, agentId: conversation.active_agent_id }, "run.accepted");
     const run = await deps.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     return {
       runId,
-      status: deps.config.executionMode === "queue" ? "accepted" : run?.status ?? "accepted",
+      status: deps.config.executionMode === "inline" ? run?.status ?? "accepted" : "accepted",
       runStatus: run?.status ?? "accepted",
     };
   });

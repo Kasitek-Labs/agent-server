@@ -1,0 +1,161 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
+import { EngineDispatcher, type EngineSubmitter } from "../packages/core/src/engine-dispatcher.js";
+import { EngineApiError } from "../packages/core/src/engine-client.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required for engine dispatcher tests");
+
+let db: Database;
+
+beforeAll(async () => {
+  db = createDatabase(databaseUrl);
+  await migrate(db);
+});
+
+beforeEach(async () => {
+  await resetDatabase(db);
+});
+
+afterAll(async () => {
+  if (db) await db.pool.end();
+});
+
+async function seedRun(): Promise<{ runId: string; jobId: string }> {
+  const agentId = randomUUID();
+  const versionId = randomUUID();
+  const deploymentId = randomUUID();
+  const conversationId = randomUUID();
+  const runId = randomUUID();
+  await db.query(`insert into tenants(id, name) values ('tenant-a', 'Tenant A')`);
+  await db.query(
+    `insert into principals(id, tenant_id, name) values ('principal-a', 'tenant-a', 'Principal A')`,
+  );
+  await db.query(`insert into agents(id, tenant_id, name) values ($1, 'tenant-a', 'dispatcher-agent')`, [agentId]);
+  await db.query(
+    `insert into agent_versions(id, agent_id, version, config, config_hash)
+     values ($1, $2, 1, $3::jsonb, 'hash')`,
+    [versionId, agentId, JSON.stringify({ instructions: "Work.", model: { model: "scripted" } })],
+  );
+  await db.query(
+    `insert into deployments(id, tenant_id, agent_id, version_id, name)
+     values ($1, 'tenant-a', $2, $3, 'default')`,
+    [deploymentId, agentId, versionId],
+  );
+  await db.query(
+    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
+     values ($1, 'tenant-a', $2, $3)`,
+    [conversationId, deploymentId, agentId],
+  );
+  await db.query(
+    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input)
+     values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'queued', $5::jsonb)`,
+    [runId, conversationId, agentId, versionId, JSON.stringify({ prompt: "work" })],
+  );
+  const job = await db.one<{ id: string }>(
+    `insert into outbox_jobs(tenant_id, run_id) values ('tenant-a', $1) returning id`,
+    [runId],
+  );
+  return { runId, jobId: job!.id };
+}
+
+class RecordingSubmitter implements EngineSubmitter {
+  readonly calls: Array<{ executionId: string; runId: string }> = [];
+  results: Array<Error | undefined> = [];
+
+  async submit(executionId: string, runId: string): Promise<unknown> {
+    this.calls.push({ executionId, runId });
+    const result = this.results.shift();
+    if (result) throw result;
+    return { id: executionId };
+  }
+}
+
+async function makeJobReady(jobId: string): Promise<void> {
+  await db.query(
+    `update outbox_jobs set available_at = now(), updated_at = now() where id = $1`,
+    [jobId],
+  );
+}
+
+describe("engine dispatcher", () => {
+  it("submits a pending outbox row and marks it done", async () => {
+    const { runId, jobId } = await seedRun();
+    const submitter = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls).toEqual([{ executionId: runId, runId }]);
+    const job = await db.one<{ status: string; lease_owner: string | null }>(
+      `select status, lease_owner from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job).toEqual({ status: "done", lease_owner: null });
+  });
+
+  it("retries transient submission failures with backoff", async () => {
+    const { runId, jobId } = await seedRun();
+    const submitter = new RecordingSubmitter();
+    submitter.results = [new Error("network"), new Error("network"), undefined];
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1", { maxAttempts: 3 });
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls).toHaveLength(1);
+    expect(await dispatcher.runOnce()).toBe(false);
+
+    await makeJobReady(jobId);
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls).toHaveLength(2);
+    expect(await dispatcher.runOnce()).toBe(false);
+
+    await makeJobReady(jobId);
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls).toHaveLength(3);
+    const job = await db.one<{ status: string; attempts: number }>(
+      `select status, attempts from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job).toEqual({ status: "done", attempts: 3 });
+    const run = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+    expect(run?.status).toBe("queued");
+  });
+
+  it("fails the job and run on a terminal engine error", async () => {
+    const { runId, jobId } = await seedRun();
+    const submitter = new RecordingSubmitter();
+    submitter.results = [new EngineApiError(400, "bad request")];
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    const job = await db.one<{ status: string }>(
+      `select status from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job?.status).toBe("failed");
+    const run = await db.one<{ status: string; error: { code: string } }>(
+      `select status, error from runs where id = $1`,
+      [runId],
+    );
+    expect(run?.status).toBe("failed");
+    expect(run?.error.code).toBe("ENGINE_SUBMIT_FAILED");
+  });
+
+  it("reclaims an expired dispatcher lease", async () => {
+    const { jobId } = await seedRun();
+    await db.query(
+      `update outbox_jobs
+       set status = 'running', attempts = 1, lease_owner = 'dead-dispatcher',
+           lease_expires_at = now() - interval '1 minute'
+       where id = $1`,
+      [jobId],
+    );
+    const dispatcher = new EngineDispatcher(db, new RecordingSubmitter(), "dispatcher-1");
+    expect(await dispatcher.reclaimExpiredLeases()).toBe(1);
+    const job = await db.one<{ status: string; lease_owner: string | null }>(
+      `select status, lease_owner from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job).toEqual({ status: "pending", lease_owner: null });
+  });
+});
