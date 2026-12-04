@@ -13,6 +13,7 @@ import {
 } from "kasitek-agent-runtime";
 import { EngineHttpClient, EngineApiError } from "../src/engine-client.js";
 import { EngineExecutionAdapter } from "../src/engine-executor.js";
+import { EngineRunSession } from "../src/engine-run-session.js";
 
 const engineBinary = join(process.cwd(), "..", "kasitek-execution-engine", "target", "debug", "kasitek-engine-server");
 const token = "contract-token";
@@ -91,7 +92,8 @@ describe("engine worker contract", () => {
 
     const firstLease = await client.lease("worker-1", 60_000);
     expect(firstLease).not.toBeNull();
-    const firstAdapter = new EngineExecutionAdapter(client, firstLease!, {
+    const firstSession = new EngineRunSession(client, firstLease!);
+    const firstAdapter = new EngineExecutionAdapter(firstSession, {
       crashAfterSteps: 2,
       crashError: () => new TerminalRunError("simulated worker crash"),
     });
@@ -115,7 +117,7 @@ describe("engine worker contract", () => {
       client.commitStep(firstLease!, "stale-step", "tool", {}, { stale: true }),
     ).rejects.toBeInstanceOf(EngineApiError);
 
-    const secondAdapter = new EngineExecutionAdapter(client, secondLease!);
+    const secondAdapter = new EngineExecutionAdapter(new EngineRunSession(client, secondLease!));
     const second = await createAgentRuntime({ model, executionAdapter: secondAdapter }).run(agent, {
       runId: "run-contract",
       prompt: "go",
