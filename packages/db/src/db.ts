@@ -209,6 +209,17 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
     );
     create index if not exists run_events_run
       on run_events(run_id, id);
+    create table if not exists engine_run_events (
+      run_id text not null,
+      sequence bigint not null,
+      tenant_id text not null,
+      type text not null,
+      data jsonb not null default '{}',
+      created_at timestamptz not null default now(),
+      primary key (run_id, sequence)
+    );
+    create index if not exists engine_run_events_run
+      on engine_run_events(run_id, sequence);
     create table if not exists run_approvals (
       id text primary key,
       tenant_id text not null references tenants(id) on delete cascade,
@@ -311,7 +322,7 @@ export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
       tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
-      run_approvals, run_events, runs, conversation_routes, messages,
+      run_approvals, engine_run_events, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants
     restart identity cascade
