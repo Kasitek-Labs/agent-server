@@ -140,3 +140,15 @@ For an engine restore:
 
 Alert rules live in `ops/prometheus-alerts.yml`; wire them into the deployment's
 Prometheus/Alertmanager.
+
+## High availability
+
+- API: stateless behind a load balancer. Live SSE currently requires a single API
+  replica or a Redis/event-relay fan-out layer.
+- Workers: scale horizontally. Use separate worker pools per tenant engine.
+- Dispatcher/reconciler/projector: run at least one of each; they are safe to
+  duplicate because jobs are leased and projections are idempotent.
+- Engine: multiple engine replicas may share a PostgreSQL store; leasing uses
+  `FOR UPDATE SKIP LOCKED`. Each process still serializes its own API calls.
+- PostgreSQL: use the operator's HA/PITR setup. Back up server and engine
+  databases separately and reconcile after restore.
