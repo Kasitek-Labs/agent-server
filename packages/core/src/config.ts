@@ -1,3 +1,4 @@
+import type { RunSource } from "kasitek-agent-runtime";
 import { z } from "zod";
 
 export interface EngineConnectionConfig {
@@ -33,6 +34,8 @@ export interface ServerConfig {
   /** Per-tenant engine deployments; falls back to `engine` when absent. */
   engines?: Record<string, EngineConnectionConfig>;
   ui?: UiConfig;
+  /** Optional deterministic source for run/message IDs and timestamps. */
+  runSource?: RunSource;
 }
 
 const envSchema = z.object({
