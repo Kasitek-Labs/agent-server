@@ -18,16 +18,17 @@ await seedIdentity(db, {
   apiKey: config.apiKey,
 });
 
+const tracer = process.env.OTEL_TRACES === "console" ? createConsoleTracer("agent-server") : undefined;
 const app = buildApp({
   db,
   config,
   modelFactory: createDefaultModelFactory(config),
   logger: true,
-  ...(process.env.OTEL_TRACES === "console" ? { tracer: createConsoleTracer("agent-server") } : {}),
+  ...(tracer ? { tracer } : {}),
 });
 
 const controller = new AbortController();
-const worker = new LocalWorker(db, new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) }), config.workerId);
+const worker = new LocalWorker(db, new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) }), config.workerId, tracer);
 if (config.executionMode === "queue" && process.env.WORKER_INLINE !== "false") {
   void worker.start(controller.signal);
 }

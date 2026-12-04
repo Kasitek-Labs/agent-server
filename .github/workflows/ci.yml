@@ -40,9 +40,9 @@ jobs:
       - name: Install server
         working-directory: kasitek-agent-server
         run: pnpm install --frozen-lockfile
-      - name: Typecheck and build
+      - name: Lint, typecheck, and build
         working-directory: kasitek-agent-server
-        run: pnpm typecheck && pnpm build
+        run: pnpm lint && pnpm typecheck && pnpm build
       - name: Migrate
         working-directory: kasitek-agent-server
         env:

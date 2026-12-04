@@ -4,11 +4,8 @@ import {
   createMcpToolAdapter,
   toPublicRunEvent,
   type AgentDefinition,
-  type AgentSessionPort,
   type ApprovalDecision,
   type ExecutionAdapter,
-  type JsonValue,
-  type ModelProviderPort,
   type RunEvent,
   type RunInput,
   type RunOutcome,
@@ -114,7 +111,7 @@ async function resolveSecret(
   );
   if (!ref) throw new Error(`Unknown secret ref ${secretRef}`);
   if (ref.provider === "env") return process.env[ref.reference];
-  return ref.reference;
+  throw new Error(`Unsupported secret provider ${ref.provider}`);
 }
 
 interface ToolRow {
@@ -210,7 +207,7 @@ export class LocalRunExecutor implements RunExecutor {
   constructor(private readonly options: ExecutorOptions) {}
 
   async executeRun(runId: string, executionAdapter?: ExecutionAdapter): Promise<void> {
-    const { db, config } = this.options;
+    const { db } = this.options;
     const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     if (!run) throw new Error(`Unknown run ${runId}`);
     if (["completed", "failed", "cancelled", "handoff"].includes(run.status)) return;
@@ -370,28 +367,6 @@ export class LocalRunExecutor implements RunExecutor {
 
   async cancelRun(runId: string, reason: string): Promise<void> {
     this.controllers.get(runId)?.abort(reason);
-    const run = await this.options.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
-    if (!run) return;
-    const sessions = await this.options.db.query<{ session_id: string }>(
-      `update sessions
-       set descriptor = jsonb_set(descriptor, '{status}', '"cancelled"'), updated_at = now()
-       where tenant_id = $1 and conversation_id = $2
-         and descriptor->>'status' not in ('cancelled', 'closed', 'completed', 'failed')
-       returning session_id`,
-      [run.tenant_id, run.conversation_id],
-    );
-    for (const session of sessions) {
-      await this.options.db.query(
-        `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-         values ($1, $2, $3, 'session.cancelled', $4::jsonb)`,
-        [
-          run.tenant_id,
-          run.id,
-          run.conversation_id,
-          JSON.stringify({ sessionId: session.session_id, reason, cascade: true }),
-        ],
-      );
-    }
   }
 
   private async projectRunStatus(runId: string, tenantId: string, event: RunEvent): Promise<void> {
@@ -430,39 +405,42 @@ export class LocalRunExecutor implements RunExecutor {
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
     const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
-    await db.query(
-      `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
-       pending_approval = $6::jsonb, updated_at = now()
-       where id = $1 and status <> 'cancelled'`,
-      [
-        run.id,
-        status,
-        JSON.stringify(outcome),
-        error ? JSON.stringify(error) : null,
-        state,
-        pending,
-      ],
-    );
-
-    if (outcome.status === "Completed") {
-      await db.query(
-        `insert into messages(id, conversation_id, role, content, metadata)
-         values ($1, $2, 'assistant', $3, $4::jsonb)`,
-        [crypto.randomUUID(), run.conversation_id, outcome.output, JSON.stringify({ runId: run.id, counters: outcome.counters })],
+    const committed = await db.tx(async (client) => {
+      const updated = await client.query(
+        `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
+         pending_approval = $6::jsonb, updated_at = now()
+         where id = $1 and status <> 'cancelled'
+         returning id`,
+        [
+          run.id,
+          status,
+          JSON.stringify(outcome),
+          error ? JSON.stringify(error) : null,
+          state,
+          pending,
+        ],
       );
-    } else if (outcome.status === "Failed") {
-    } else if (outcome.status === "Waiting") {
-      await db.query(
-        `insert into run_approvals(id, tenant_id, run_id, status, request)
-         values ($1, $2, $3, 'pending', $4::jsonb)`,
-        [crypto.randomUUID(), run.tenant_id, run.id, JSON.stringify(outcome.pendingApproval)],
-      );
-    } else if (outcome.status === "Handoff") {
+      if (updated.rows.length === 0) return false;
+      if (outcome.status === "Completed") {
+        await client.query(
+          `insert into messages(id, conversation_id, role, content, metadata)
+           values ($1, $2, 'assistant', $3, $4::jsonb)`,
+          [crypto.randomUUID(), run.conversation_id, outcome.output, JSON.stringify({ runId: run.id, counters: outcome.counters })],
+        );
+      } else if (outcome.status === "Waiting") {
+        await client.query(
+          `insert into run_approvals(id, tenant_id, run_id, status, request)
+           values ($1, $2, $3, 'pending', $4::jsonb)`,
+          [crypto.randomUUID(), run.tenant_id, run.id, JSON.stringify(outcome.pendingApproval)],
+        );
+      }
+      return true;
+    });
+    if (committed && outcome.status === "Handoff") {
       const router = new ConversationRouter({
         store: new PgConversationStore(db, run.tenant_id, run.conversation_id),
       });
       await router.route(run.conversation_id, outcome);
-    } else if (outcome.status === "Cancelled") {
     }
   }
 }

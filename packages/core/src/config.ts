@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export interface ServerConfig {
   port: number;
   databaseUrl: string;
@@ -22,32 +24,56 @@ export interface ServerConfig {
   };
 }
 
+const envSchema = z.object({
+  DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
+  PORT: z.coerce.number().int().positive().max(65535).default(3100),
+  SERVER_API_KEY: z.string().min(1).default("dev-key"),
+  SERVER_TENANT_ID: z.string().min(1).default("tenant-dev"),
+  SERVER_PRINCIPAL_ID: z.string().min(1).default("principal-dev"),
+  SERVER_TENANT_NAME: z.string().min(1).default("Development tenant"),
+  SERVER_PRINCIPAL_NAME: z.string().min(1).default("Development principal"),
+  EXECUTION_MODE: z.enum(["inline", "queue", "engine"]).default("inline"),
+  OPENAI_API_KEY: z.string().optional(),
+  OPENROUTER_API_KEY: z.string().optional(),
+  OPENAI_BASE_URL: z.string().url().optional(),
+  OPENAI_MODEL: z.string().min(1).optional(),
+  KASIAI_MODEL: z.string().min(1).optional(),
+  WORKER_ID: z.string().min(1).optional(),
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().nonnegative().default(600),
+  ENGINE_URL: z.string().url().optional(),
+  ENGINE_TOKEN: z.string().optional(),
+  ENGINE_TENANT_ID: z.string().min(1).optional(),
+  ENGINE_WORKER_SECRET: z.string().optional(),
+});
+
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  const parsed = envSchema.parse(env);
+  const baseUrl =
+    parsed.OPENAI_BASE_URL ??
+    (parsed.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined);
   return {
-    port: Number(env.PORT ?? 3100),
-    databaseUrl,
-    apiKey: env.SERVER_API_KEY ?? "dev-key",
-    tenantId: env.SERVER_TENANT_ID ?? "tenant-dev",
-    principalId: env.SERVER_PRINCIPAL_ID ?? "principal-dev",
-    tenantName: env.SERVER_TENANT_NAME ?? "Development tenant",
-    principalName: env.SERVER_PRINCIPAL_NAME ?? "Development principal",
-    executionMode: env.EXECUTION_MODE === "engine" ? "engine" : env.EXECUTION_MODE === "queue" ? "queue" : "inline",
+    port: parsed.PORT,
+    databaseUrl: parsed.DATABASE_URL,
+    apiKey: parsed.SERVER_API_KEY,
+    tenantId: parsed.SERVER_TENANT_ID,
+    principalId: parsed.SERVER_PRINCIPAL_ID,
+    tenantName: parsed.SERVER_TENANT_NAME,
+    principalName: parsed.SERVER_PRINCIPAL_NAME,
+    executionMode: parsed.EXECUTION_MODE,
     model: {
-      apiKey: env.OPENAI_API_KEY ?? env.OPENROUTER_API_KEY ?? "",
-      baseUrl: env.OPENAI_BASE_URL ?? (env.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined),
-      model: env.OPENAI_MODEL ?? env.KASIAI_MODEL ?? "openrouter/free",
+      apiKey: parsed.OPENAI_API_KEY ?? parsed.OPENROUTER_API_KEY ?? "",
+      ...(baseUrl ? { baseUrl } : {}),
+      model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "openrouter/free",
     },
-    workerId: env.WORKER_ID ?? `worker-${process.pid}`,
-    rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MINUTE ?? 600),
-    ...(env.ENGINE_URL
+    workerId: parsed.WORKER_ID ?? `worker-${process.pid}`,
+    rateLimitPerMinute: parsed.RATE_LIMIT_PER_MINUTE,
+    ...(parsed.ENGINE_URL
       ? {
           engine: {
-            baseUrl: env.ENGINE_URL,
-            token: env.ENGINE_TOKEN ?? "",
-            ...(env.ENGINE_TENANT_ID ? { tenantId: env.ENGINE_TENANT_ID } : {}),
-            ...(env.ENGINE_WORKER_SECRET ? { workerSecret: env.ENGINE_WORKER_SECRET } : {}),
+            baseUrl: parsed.ENGINE_URL,
+            token: parsed.ENGINE_TOKEN ?? "",
+            ...(parsed.ENGINE_TENANT_ID ? { tenantId: parsed.ENGINE_TENANT_ID } : {}),
+            ...(parsed.ENGINE_WORKER_SECRET ? { workerSecret: parsed.ENGINE_WORKER_SECRET } : {}),
           },
         }
       : {}),

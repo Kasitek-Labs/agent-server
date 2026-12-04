@@ -35,7 +35,8 @@ export class PgAgentSessionStore implements AgentSessionStore {
   async update(descriptor: AgentSessionDescriptor): Promise<void> {
     await this.db.query(
       `update sessions set descriptor = $3::jsonb, updated_at = now()
-       where session_id = $1 and tenant_id = $2`,
+       where session_id = $1 and tenant_id = $2
+         and (descriptor->>'status' <> 'cancelled' or $3::jsonb->>'status' = 'cancelled')`,
       [descriptor.sessionId, this.tenantId, JSON.stringify(descriptor)],
     );
   }
@@ -76,6 +77,12 @@ export class PgAgentSessionStore implements AgentSessionStore {
 
   async saveState(sessionId: string, state: RunState): Promise<void> {
     await this.db.query(
+      `insert into session_state(session_id, state, updated_at)
+       values ($1, $2::jsonb, now())
+       on conflict (session_id) do update set state = excluded.state, updated_at = now()`,
+      [sessionId, JSON.stringify(state)],
+    );
+    await this.db.query(
       `update sessions set state = $3::jsonb, updated_at = now()
        where session_id = $1 and tenant_id = $2`,
       [sessionId, this.tenantId, JSON.stringify(state)],
@@ -83,8 +90,10 @@ export class PgAgentSessionStore implements AgentSessionStore {
   }
 
   async loadState(sessionId: string): Promise<RunState | undefined> {
-    const row = await this.db.one<{ state: RunState | null }>(
-      `select state from sessions where session_id = $1 and tenant_id = $2`,
+    const row = await this.db.one<{ state: RunState }>(
+      `select ss.state from session_state ss
+       join sessions s on s.session_id = ss.session_id
+       where ss.session_id = $1 and s.tenant_id = $2`,
       [sessionId, this.tenantId],
     );
     return row?.state ?? undefined;

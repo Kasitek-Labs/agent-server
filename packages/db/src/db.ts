@@ -227,6 +227,11 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
       state jsonb,
       updated_at timestamptz not null default now()
     );
+    create table if not exists session_state (
+      session_id text primary key references sessions(session_id) on delete cascade,
+      state jsonb not null,
+      updated_at timestamptz not null default now()
+    );
     create table if not exists session_messages (
       session_id text not null references sessions(session_id) on delete cascade,
       message_id text not null,
@@ -264,7 +269,7 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
     );
     create index if not exists tool_effects_status
       on tool_effects(tenant_id, status, updated_at);
-    create table if not exists idempotency_keys (
+    create table if not exists run_idempotency (
       tenant_id text not null references tenants(id) on delete cascade,
       scope text not null,
       key text not null,
@@ -278,6 +283,15 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
   await client.query(`alter table outbox_jobs add column if not exists lease_owner text`);
   await client.query(`alter table outbox_jobs add column if not exists lease_expires_at timestamptz`);
   await client.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
+  await client.query(`
+    do $$
+    begin
+      if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'idempotency_keys')
+         and not exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'run_idempotency') then
+        alter table idempotency_keys rename to run_idempotency;
+      end if;
+    end $$;
+  `);
   await client.query(`
     create index if not exists agents_tenant on agents(tenant_id);
     create index if not exists deployments_tenant on deployments(tenant_id);
@@ -296,7 +310,7 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
 export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
-      tool_effects, idempotency_keys, outbox_jobs, session_messages, sessions,
+      tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
       run_approvals, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants

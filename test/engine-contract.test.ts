@@ -68,7 +68,6 @@ describe("engine worker contract", () => {
     const client = new EngineHttpClient({ baseUrl: `http://${address}`, token, tenantId: tenant });
     await client.submit("exec-contract", "run-contract");
 
-    let modelCalls = 0;
     let toolCalls = 0;
     const model = createScriptedModelAdapter([
       { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: 7 } }] },

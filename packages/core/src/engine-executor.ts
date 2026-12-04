@@ -3,7 +3,7 @@ import type { ServerConfig } from "./config.js";
 import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";
 import type { RunExecutor } from "./run-executor.js";
-import { EngineHttpClient, type EngineLease, type JsonValue } from "./engine-client.js";
+import { EngineHttpClient, type JsonValue } from "./engine-client.js";
 import { EngineRunSession } from "./engine-run-session.js";
 
 export function createEngineClient(config: ServerConfig): EngineHttpClient {

@@ -64,6 +64,19 @@
 
   <section>
     <h2>3. Conversation</h2>
+    <div class="row">
+      <div>
+        <label for="conversationIdInput">Conversation ID</label>
+        <input id="conversationIdInput" placeholder="Load an existing conversation" />
+      </div>
+      <div>
+        <label for="runIdInput">Run ID</label>
+        <input id="runIdInput" placeholder="Load an existing run" />
+      </div>
+    </div>
+    <div class="actions">
+      <button id="loadIds" class="secondary">Load conversation/run</button>
+    </div>
     <label for="message">Message</label>
     <textarea id="message" placeholder="Ask something..."></textarea>
     <div class="actions">
@@ -168,6 +181,17 @@ $("send").onclick = async () => {
   } catch (error) { status(`error: ${error.message}`); }
 };
 
+$("loadIds").onclick = async () => {
+  try {
+    state.conversationId = $("conversationIdInput").value.trim() || null;
+    state.runId = $("runIdInput").value.trim() || null;
+    await refresh();
+    if (state.runId) {
+      const run = await api("GET", `/v1/runs/${state.runId}`);
+      status(`run ${state.runId}: ${run.run.status}`);
+    }
+  } catch (error) { status(`error: ${error.message}`); }
+};
 $("refresh").onclick = () => refresh().catch((error) => status(`error: ${error.message}`));
 $("approve").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: true }); await pollRun(); } };
 $("deny").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: false }); await pollRun(); } };

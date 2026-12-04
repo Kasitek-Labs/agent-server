@@ -547,6 +547,103 @@ describe("agent server", () => {
     expect(response.body).toContain("New conversation");
   });
 
+  it("approves and cancels runs through the UI", async () => {
+    await start([
+      { toolCalls: [{ callId: "u1", name: "ui_danger", arguments: {} }] },
+      { toolCalls: [{ callId: "u2", name: "ui_danger", arguments: {} }] },
+      { content: "approved in ui" },
+    ]);
+    const tool: ToolConfig = {
+      name: "ui_danger",
+      description: "Needs approval",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiresApproval: true,
+    };
+    const { deploymentId } = await createAgent("ui-approval-agent", {
+      instructions: "Ask before acting.",
+      model: { model: "scripted" },
+      tools: [tool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "first" });
+    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "second" });
+    expect(first.body.status).toBe("waiting");
+    expect(second.body.status).toBe("waiting");
+
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await page.fill("#apiKey", "test-key");
+      await page.click("#saveKey");
+      await page.fill("#conversationIdInput", conversationId);
+      await page.fill("#runIdInput", first.body.runId);
+      await page.click("#loadIds");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
+      await page.click("#approve");
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("approved in ui"),
+        null,
+        { timeout: 15000 },
+      );
+      const transcript = await page.textContent("#transcript");
+      expect(transcript).toContain("approved in ui");
+
+      await page.fill("#runIdInput", second.body.runId);
+      await page.click("#loadIds");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
+      await page.click("#cancelRun");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("cancelled"), null, { timeout: 15000 });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("renders a specialist session tree in the UI", async () => {
+    await start([{ content: "tree child result" }]);
+    const host = await createAgent("tree-host", {
+      instructions: "Host.",
+      model: { model: "scripted" },
+    });
+    const specialist = await createAgent("tree-specialist", {
+      instructions: "Specialize.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(host.deploymentId);
+    const session = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+      agentId: specialist.agentId,
+      message: "tree task",
+    });
+    expect(session.status).toBe(200);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await page.fill("#apiKey", "test-key");
+      await page.click("#saveKey");
+      await page.fill("#conversationIdInput", conversationId);
+      await page.click("#loadIds");
+      await page.waitForFunction(
+        (sessionId) => document.querySelector("#tree")?.textContent?.includes(sessionId),
+        session.body.sessionId,
+        { timeout: 15000 },
+      );
+      const tree = await page.textContent("#tree");
+      expect(tree).toContain(specialist.agentId);
+    } finally {
+      await browser.close();
+    }
+  });
+
   it("rate limits per principal", async () => {
     await start([], { rateLimitPerMinute: 1 });
     const first = await request("GET", "/v1/agents");
@@ -584,6 +681,7 @@ describe("agent server", () => {
     expect(runSpan).toBeDefined();
     expect(runSpan?.attributes.runId).toBeTruthy();
     expect(runSpan?.attributes["run.status"]).toBe("Completed");
+    expect(spans.some((span) => span.name === "http.request" && span.attributes["http.status_code"] === 200)).toBe(true);
   });
 
   it("pins tool versions and applies auth, retry, and idempotency", async () => {
@@ -817,6 +915,8 @@ describe("agent server", () => {
     }, "test-key-b");
     expect(agent.status).toBe(200);
     expect(agent.body.error.code).toBe("INVALID_TOOL_REFERENCE");
+    const tenantB = await request("GET", "/v1/agents", undefined, "test-key-b");
+    expect(tenantB.body.agents).toHaveLength(0);
   });
 
   it("rejects concurrent version publishes with optimistic concurrency", async () => {
@@ -1024,6 +1124,127 @@ describe("agent server", () => {
     expect(accepted.body.runStatus).toBe("queued");
     const run = await request("GET", `/v1/runs/${accepted.body.runId}`);
     expect(run.body.run.status).toBe("queued");
+  });
+
+  it("pins an in-flight run to its original agent version", async () => {
+    const { model } = await start([{ content: "pinned result" }], { executionMode: "queue" });
+    const created = await request("POST", "/v1/agents", {
+      name: "pinned-agent",
+      config: { instructions: "V1.", model: { model: "scripted" } },
+    });
+    const version1 = created.body.versionId as string;
+    const deployed = await request("POST", `/v1/agents/${created.body.id}/deploy`, {});
+    const conversationId = await createConversation(deployed.body.id);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "inflight",
+    });
+    const version2 = await request("POST", `/v1/agents/${created.body.id}/versions`, {
+      config: { instructions: "V2.", model: { model: "scripted" } },
+    });
+    await request("POST", `/v1/agents/${created.body.id}/deploy`, { versionId: version2.body.id });
+    const before = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(before.body.run.agent_version_id).toBe(version1);
+    const executor = new LocalRunExecutor({ db, config: config({ executionMode: "queue" }), modelFactory: modelFactory(model) });
+    const worker = new LocalWorker(db, executor, "pin-worker");
+    expect(await worker.runOnce()).toBe(true);
+    const after = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(after.body.run.agent_version_id).toBe(version1);
+    expect(after.body.run.status).toBe("completed");
+  });
+
+  it("runs the full agent, task session, handoff, and SSE flow", async () => {
+    const { model } = await start([]);
+    const billing = await createAgent("e2e-billing", {
+      instructions: "Handle billing.",
+      model: { model: "scripted" },
+    });
+    const worker = await createAgent("e2e-worker", {
+      instructions: "Do the task.",
+      model: { model: "scripted" },
+    });
+    const orchestrator = await createAgent("e2e-orchestrator", {
+      instructions: "Delegate and hand off.",
+      model: { model: "scripted" },
+      delegates: [{ agentId: worker.agentId, name: "delegate_worker" }],
+      handoffs: [{
+        agentId: billing.agentId,
+        description: "Handles invoices.",
+        context: { mode: "all" },
+      }],
+    });
+    const handoffTool = `transfer_to_${billing.agentId.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 48)}`;
+    model.pushTurn({ toolCalls: [{ callId: "d1", name: "delegate_worker", arguments: { message: "do work" } }] });
+    model.pushTurn({ content: "child completed task" });
+    model.pushTurn({ content: "orchestrator accepted child result" });
+    model.pushTurn({ toolCalls: [{ callId: "h1", name: handoffTool, arguments: {} }] });
+
+    const conversationId = await createConversation(orchestrator.deploymentId);
+    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "start the task",
+    });
+    expect(first.body.status).toBe("completed");
+    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    expect(tree.body.sessions.length).toBeGreaterThan(0);
+    expect(tree.body.sessions.some((session: { mode: string }) => session.mode === "task" || session.mode === "session")).toBe(true);
+
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const controller = new AbortController();
+    const stream = await fetch(`http://127.0.0.1:${address.port}/v1/runs/${first.body.runId}/events/stream`, {
+      headers: { authorization: "Bearer test-key" },
+      signal: controller.signal,
+    });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("event: run.completed")) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    controller.abort();
+    expect(text).toContain("event: session.");
+    expect(text).toContain("event: run.completed");
+
+    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "hand off to billing",
+    });
+    expect(second.body.status).toBe("handoff");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.conversation.active_agent_id).toBe(billing.agentId);
+  });
+
+  it("rejects literal secrets and redacts tool configs", async () => {
+    await start([]);
+    const unsupported = await request("POST", "/v1/secret-refs", {
+      name: "literal-secret",
+      provider: "literal",
+      reference: "super-secret-value",
+    });
+    expect(unsupported.body.error.code).toBe("UNSUPPORTED_SECRET_PROVIDER");
+    const tool = await request("POST", "/v1/tools", {
+      name: "redacted-tool",
+      kind: "echo",
+      inputSchema: { type: "object" },
+      config: { description: "Redacted", authToken: "super-secret-value" },
+    });
+    expect(tool.status).toBe(200);
+    const listed = await request("GET", "/v1/tools");
+    expect(JSON.stringify(listed.body)).not.toContain("super-secret-value");
+    const detail = await request("GET", `/v1/tools/${tool.body.id}`);
+    expect(JSON.stringify(detail.body)).not.toContain("super-secret-value");
+  });
+
+  it("rejects missing and invalid API keys", async () => {
+    await start([]);
+    const missing = await app.inject({ method: "GET", url: "/v1/agents" });
+    expect(missing.statusCode).toBe(401);
+    const invalid = await app.inject({
+      method: "GET",
+      url: "/v1/agents",
+      headers: { authorization: "Bearer not-a-real-key" },
+    });
+    expect(invalid.statusCode).toBe(401);
   });
 
   it("enforces tenant isolation", async () => {

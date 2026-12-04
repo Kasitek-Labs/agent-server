@@ -28,6 +28,14 @@ Back up the server PostgreSQL database as one unit. The execution engine owns se
 journal storage; back it up using its own procedure. Restore the server database
 before restarting API/worker/engine processes.
 
+Validate locally with:
+
+```bash
+DATABASE_URL=postgresql://... pnpm backup:check
+```
+
+If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgresql/<major>/bin/pg_dump`.
+
 ## Release checklist
 
 - `pnpm typecheck`

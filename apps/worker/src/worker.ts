@@ -1,5 +1,6 @@
 import type { Database } from "../../../packages/db/src/db.js";
 import type { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import type { ServerTracer } from "../../../packages/core/src/telemetry.js";
 
 export class LocalWorker {
   private stopping = false;
@@ -10,6 +11,7 @@ export class LocalWorker {
     private readonly db: Database,
     private readonly executor: LocalRunExecutor,
     private readonly workerId: string,
+    private readonly tracer?: ServerTracer,
   ) {}
 
   /**
@@ -78,6 +80,11 @@ export class LocalWorker {
     );
     if (!job) return false;
     this.activeJobId = job.id;
+    const span = this.tracer?.startSpan("worker.job", {
+      workerId: this.workerId,
+      runId: job.run_id,
+      attempt: job.attempts,
+    });
     const heartbeat = setInterval(() => {
       void this.db.query(
         `update outbox_jobs set lease_expires_at = now() + interval '30 seconds', updated_at = now()
@@ -122,6 +129,7 @@ export class LocalWorker {
       throw error;
     } finally {
       clearInterval(heartbeat);
+      span?.end();
     }
     return true;
   }
