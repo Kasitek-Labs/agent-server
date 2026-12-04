@@ -103,6 +103,7 @@ Tests create and reset a dedicated test database schema. Use a separate database
 
 - [Architecture](docs/architecture/context.md)
 - [Implementation plan](https://linear.app/kasitek/document/kasitek-agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
+- [Engine production readiness plan](docs/plans/engine-production-readiness.md)
 - [Verification](docs/verification/test-strategy.md)
 - [Implementation test matrix](docs/verification/implementation-matrix.md)
 - [Operations runbook](docs/operations/runbook.md)
