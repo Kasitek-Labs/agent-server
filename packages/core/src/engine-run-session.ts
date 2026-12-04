@@ -7,6 +7,7 @@ export interface EngineRunSessionClient {
   runSessionComplete(lease: EngineLease, output: JsonValue): Promise<unknown>;
   runSessionFail(lease: EngineLease, error: { code: string; message: string; retryable: boolean }): Promise<unknown>;
   runSessionSuspend(lease: EngineLease, opId: string, wait: JsonValue): Promise<unknown>;
+  charge?(lease: EngineLease, tokens: number, costMicros: number): Promise<{ budget_exceeded?: boolean }>;
 }
 
 /**
@@ -63,6 +64,12 @@ export class EngineRunSession {
 
   async fail(error: { code: string; message: string; retryable: boolean }): Promise<unknown> {
     return this.client.runSessionFail(this.lease, error);
+  }
+
+  async charge(tokens: number, costMicros: number): Promise<boolean> {
+    if (!this.client.charge) return false;
+    const execution = await this.client.charge(this.lease, tokens, costMicros);
+    return execution.budget_exceeded === true;
   }
 }
 

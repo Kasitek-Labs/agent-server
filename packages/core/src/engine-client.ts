@@ -26,6 +26,13 @@ export interface EngineExecution {
   input: JsonValue;
   result?: JsonValue | null;
   wait?: { id: string; op_id?: string } | null;
+  budget_exceeded?: boolean;
+  usage?: { tokens: number; cost_micros: number };
+}
+
+export interface EngineBudget {
+  max_tokens?: number;
+  max_cost_micros?: number;
 }
 
 export interface EngineClientOptions {
@@ -84,13 +91,18 @@ export class EngineHttpClient {
     return this.parse<T>(response);
   }
 
-  async submit(executionId: string, runId: string): Promise<EngineExecution> {
+  async submit(
+    executionId: string,
+    runId: string,
+    budget?: EngineBudget,
+  ): Promise<EngineExecution> {
     return this.post("/v1/executions", {
       execution_id: executionId,
       workload: { name: "agent-run", version: "1" },
       input: { runId },
       idempotency_key: runId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
+      ...(budget ? { budget } : {}),
     });
   }
 
@@ -191,6 +203,18 @@ export class EngineHttpClient {
 
   async tick(): Promise<unknown> {
     return this.post("/v1/admin/tick", {});
+  }
+
+  async setBudget(id: string, budget: EngineBudget): Promise<EngineExecution> {
+    return this.post(`/v1/executions/${encodeURIComponent(id)}/budget`, budget);
+  }
+
+  async charge(lease: EngineLease, tokens: number, costMicros: number): Promise<EngineExecution> {
+    return this.workerPost("/v1/worker/usage", lease.worker_id, {
+      lease,
+      tokens,
+      cost_micros: costMicros,
+    });
   }
 
   async resolveWait(id: string, waitId: string, resolution: JsonValue): Promise<EngineExecution> {

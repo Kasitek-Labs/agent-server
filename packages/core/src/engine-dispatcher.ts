@@ -1,8 +1,8 @@
 import type { Database } from "../../db/src/db.js";
-import { EngineApiError } from "./engine-client.js";
+import { EngineApiError, type EngineBudget } from "./engine-client.js";
 
 export interface EngineSubmitter {
-  submit(executionId: string, runId: string): Promise<unknown>;
+  submit(executionId: string, runId: string, budget?: EngineBudget): Promise<unknown>;
 }
 
 export interface EngineDispatcherOptions {
@@ -85,7 +85,8 @@ export class EngineDispatcher {
     this.activeJobId = job.id;
 
     try {
-      await this.submitter.submit(job.run_id, job.run_id);
+      const budget = await this.loadBudget(job.run_id);
+      await this.submitter.submit(job.run_id, job.run_id, budget);
       await this.db.query(
         `update outbox_jobs
          set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now()
@@ -126,6 +127,29 @@ export class EngineDispatcher {
       );
       return true;
     }
+  }
+
+  private async loadBudget(runId: string): Promise<EngineBudget | undefined> {
+    const row = await this.db.one<{ config: unknown }>(
+      `select av.config
+       from runs r
+       join agent_versions av on av.id = r.agent_version_id
+       where r.id = $1`,
+      [runId],
+    );
+    const limits = (row?.config as { limits?: Record<string, unknown> } | undefined)?.limits;
+    if (!limits) return undefined;
+    const maxTokens =
+      typeof limits.maxTotalTokens === "number" ? limits.maxTotalTokens : undefined;
+    const maxCostMicros =
+      typeof limits.maxCostUsd === "number"
+        ? Math.max(0, Math.round(limits.maxCostUsd * 1_000_000))
+        : undefined;
+    if (maxTokens === undefined && maxCostMicros === undefined) return undefined;
+    return {
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(maxCostMicros !== undefined ? { max_cost_micros: maxCostMicros } : {}),
+    };
   }
 
   async start(signal: AbortSignal, intervalMs = 250): Promise<void> {
