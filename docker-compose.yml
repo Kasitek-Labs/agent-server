@@ -16,7 +16,7 @@ services:
   api:
     build:
       context: ..
-      dockerfile: kasitek-agent-server/Dockerfile
+      dockerfile: ${REPO_DIR:-kasitek-agent-server}/Dockerfile
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       SERVER_API_KEY: dev-key
@@ -39,7 +39,7 @@ services:
   worker:
     build:
       context: ..
-      dockerfile: kasitek-agent-server/Dockerfile
+      dockerfile: ${REPO_DIR:-kasitek-agent-server}/Dockerfile
     command:
       - sh
       - -c
@@ -67,7 +67,7 @@ services:
     profiles: ["engine"]
     build:
       context: ..
-      dockerfile: kasitek-agent-server/docker/engine.Dockerfile
+      dockerfile: ${REPO_DIR:-kasitek-agent-server}/docker/engine.Dockerfile
     environment:
       ENGINE_ADDR: 0.0.0.0:8080
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server

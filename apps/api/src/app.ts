@@ -233,9 +233,32 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   }
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   app.server.requestTimeout = deps.config.requestTimeoutMs ?? 30_000;
+  app.server.headersTimeout = deps.config.requestTimeoutMs ?? 30_000;
+  app.server.timeout = deps.config.requestTimeoutMs ?? 30_000;
   app.server.maxRequestsPerSocket = deps.config.maxRequestsPerSocket ?? 1_000;
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ error: redactSecrets(error instanceof Error ? error.message : String(error)) }, "request failed");
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode === 413) {
+      reply.code(413).send({
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: "Request body exceeds the configured limit",
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (statusCode && statusCode >= 400 && statusCode < 500) {
+      reply.code(statusCode).send({
+        error: {
+          code: "REQUEST_ERROR",
+          message: redactSecrets(error instanceof Error ? error.message : String(error)),
+          requestId: request.id,
+        },
+      });
+      return;
+    }
     reply.code(500).send({
       error: {
         code: "INTERNAL_ERROR",

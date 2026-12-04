@@ -18,13 +18,14 @@
 | Secrets | `test/secrets.test.ts`; env/file/Vault, rotation, redaction |
 | Quotas/limits | `test/rate-limit.test.ts`, `test/server.test.ts` |
 | Retention/legal hold | `test/retention.test.ts`, tenant export/delete tests |
-| Observability | `test/telemetry.test.ts`, metrics tests, `docs/operations/slo.md` |
+| Observability | `test/telemetry.test.ts`, metrics tests, `docs/operations/slo.md`, `ops/grafana-dashboard.json` |
 | Provider resilience | `test/resilience.test.ts` timeout, retry, circuit, fallback, budget stop |
 | UI | Playwright create/send/approve/cancel/tree/run-events/dead-jobs flows |
 | SDK | `sdk/typescript/test/client.test.mjs` typed client, token rotation, HTTPS, retry, pagination, SSE, browser guard |
 | Compose | `scripts/compose-smoke.sh` engine profile |
 | Load | `scripts/load-smoke.mjs` |
 | Backup/restore | `scripts/backup-restore-check.sh` |
+| Chaos | `docs/verification/chaos.md`, `scripts/chaos-db-down.sh` |
 | Live model | OpenRouter smoke through Compose engine mode |
 
 Run with:

@@ -72,6 +72,11 @@ async function seedOldData(): Promise<void> {
     [runId],
   );
   await db.query(
+    `insert into run_idempotency(tenant_id, scope, key, run_id, created_at)
+     values ('tenant-r', 'scope', 'old-key', $1, now() - interval '60 days')`,
+    [runId],
+  );
+  await db.query(
     `insert into tool_effects(tenant_id, scope, key, status, updated_at)
      values ('tenant-r', 'tool', 'old', 'completed', now() - interval '60 days')`,
   );
@@ -97,8 +102,32 @@ describe("retention", () => {
     expect(counts.toolEffects).toBe(1);
     expect(counts.sessions).toBe(1);
     expect(counts.auditLog).toBe(1);
+    expect(counts.idempotency).toBe(1);
+    expect(counts.runs).toBe(0);
     const run = await db.one(`select 1 from runs where tenant_id = 'tenant-r'`);
     expect(run).toBeDefined();
+  });
+
+  it("supports dry-run without deleting", async () => {
+    await seedOldData();
+    const counts = await runRetention(db, 30, { dryRun: true });
+    expect(counts.messages).toBe(1);
+    expect(counts.idempotency).toBe(1);
+    const message = await db.one(`select 1 from messages`);
+    expect(message).toBeDefined();
+    const idempotency = await db.one(`select 1 from run_idempotency`);
+    expect(idempotency).toBeDefined();
+  });
+
+  it("deletes terminal runs past the cutoff", async () => {
+    await seedOldData();
+    await db.query(
+      `update runs set updated_at = now() - interval '60 days' where tenant_id = 'tenant-r'`,
+    );
+    const counts = await runRetention(db, 30);
+    expect(counts.runs).toBe(1);
+    const run = await db.one(`select 1 from runs where tenant_id = 'tenant-r'`);
+    expect(run).toBeUndefined();
   });
 
   it("skips tenants under legal hold", async () => {

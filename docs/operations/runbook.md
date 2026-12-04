@@ -217,3 +217,14 @@ pnpm retention:tenant <tenant-id> <before-iso>
 Deletes terminal server runs, outbox rows, approvals, run events, and engine event
 projections for that tenant. Purge the matching engine deployment journal
 separately with its admin purge endpoint.
+
+## Database-down chaos
+
+With the Compose stack running:
+
+```bash
+BASE_URL=http://127.0.0.1:3100 pnpm chaos:db
+```
+
+Expected: `/health` 200, `/ready` 500 while Postgres is stopped, then `/ready`
+200 after recovery. Dashboards: `ops/grafana-dashboard.json`.

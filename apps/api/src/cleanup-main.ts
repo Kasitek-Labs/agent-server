@@ -7,10 +7,11 @@ const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 await migrate(db);
 const days = Number(process.env.RETENTION_DAYS ?? 30);
 const intervalMs = Number(process.env.CLEANUP_INTERVAL_MS ?? 0);
+const dryRun = process.env.DRY_RUN === "true";
 
 const run = async () => {
-  const counts = await runRetention(db, days);
-  console.log(JSON.stringify({ retentionDays: days, ...counts }));
+  const counts = await runRetention(db, days, { dryRun });
+  console.log(JSON.stringify({ retentionDays: days, dryRun, ...counts }));
 };
 
 if (intervalMs > 0) {

@@ -39,7 +39,8 @@
     "start:engine-approval-dispatcher": "node dist/apps/worker/src/engine-approval-dispatcher-main.js",
     "cleanup:loop": "tsx apps/api/src/cleanup-main.ts",
     "smoke:compose": "./scripts/compose-smoke.sh",
-    "smoke:load": "node scripts/load-smoke.mjs"
+    "smoke:load": "node scripts/load-smoke.mjs",
+    "chaos:db": "./scripts/chaos-db-down.sh"
   },
   "dependencies": {
     "fastify": "^5.2.0",
