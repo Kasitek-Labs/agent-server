@@ -152,3 +152,13 @@ Prometheus/Alertmanager.
   `FOR UPDATE SKIP LOCKED`. Each process still serializes its own API calls.
 - PostgreSQL: use the operator's HA/PITR setup. Back up server and engine
   databases separately and reconcile after restore.
+
+## Tenant retention job
+
+```bash
+pnpm retention:tenant <tenant-id> <before-iso>
+```
+
+Deletes terminal server runs, outbox rows, approvals, run events, and engine event
+projections for that tenant. Purge the matching engine deployment journal
+separately with its admin purge endpoint.
