@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertSafeToolUrl, redactSecrets, wrapUntrustedToolOutput } from "../src/security.js";
+import { assertSafeToolUrl, redactSecrets, wrapUntrustedToolOutput } from "../packages/core/src/security.js";
 
 describe("security helpers", () => {
   it("redacts keys, bearer tokens, and secret JSON fields", () => {

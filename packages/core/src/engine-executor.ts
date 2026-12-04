@@ -1,6 +1,6 @@
 import { ApprovalSuspensionSignal, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "kasitek-agent-runtime";
 import type { ServerConfig } from "./config.js";
-import type { Database } from "./db.js";
+import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";
 import type { RunExecutor } from "./run-executor.js";
 import { EngineHttpClient, type EngineLease, type JsonValue } from "./engine-client.js";

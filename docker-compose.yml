@@ -31,7 +31,7 @@ services:
     build:
       context: ..
       dockerfile: kasitek-agent-server/Dockerfile
-    command: ["node", "dist/worker-main.js"]
+    command: ["node", "dist/apps/worker/src/worker-main.js"]
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       EXECUTION_MODE: queue

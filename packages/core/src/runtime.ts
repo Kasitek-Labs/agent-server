@@ -15,7 +15,7 @@ import {
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
-import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "./types.js";
+import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
 
 export type ModelFactory = (
   config: AgentVersionConfig,

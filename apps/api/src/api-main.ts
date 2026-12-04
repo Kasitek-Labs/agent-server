@@ -1,11 +1,11 @@
-import { configFromEnv } from "./config.js";
-import { createDatabase, migrate } from "./db.js";
-import { seedIdentity } from "./auth.js";
+import { configFromEnv } from "../../../packages/core/src/config.js";
+import { createDatabase, migrate } from "../../../packages/db/src/db.js";
+import { seedIdentity } from "../../../packages/core/src/auth.js";
 import { buildApp } from "./app.js";
-import { createDefaultModelFactory } from "./runtime.js";
-import { LocalRunExecutor } from "./executor.js";
-import { LocalWorker } from "./worker.js";
-import { createConsoleTracer } from "./telemetry.js";
+import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import { LocalWorker } from "../../worker/src/worker.js";
+import { createConsoleTracer } from "../../../packages/core/src/telemetry.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);

@@ -1,4 +1,4 @@
-import type { AgentVersionConfig, DeploymentRow, RunRow, ToolConfig } from "./types.js";
+import type { AgentVersionConfig, DeploymentRow, RunRow, ToolConfig } from "../../contracts/src/types.js";
 
 export interface AgentRepository {
   createAgent(tenantId: string, name: string): Promise<{ id: string }>;

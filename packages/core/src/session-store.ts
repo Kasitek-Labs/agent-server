@@ -6,7 +6,7 @@ import type {
   ConversationStore,
   RunState,
 } from "kasitek-agent-runtime";
-import type { Database } from "./db.js";
+import type { Database } from "../../db/src/db.js";
 
 export class PgAgentSessionStore implements AgentSessionStore {
   constructor(

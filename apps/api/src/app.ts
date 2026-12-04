@@ -2,18 +2,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
-import type { Database } from "./db.js";
-import type { ServerConfig } from "./config.js";
-import { authenticate, hashApiKey } from "./auth.js";
-import { buildAgentDefinition, createSessionPort, type ModelFactory } from "./runtime.js";
-import { PgAgentSessionStore } from "./session-store.js";
+import type { AgentVersionConfig, RunRow, ToolConfig } from "../../../packages/contracts/src/types.js";
+import type { Database } from "../../../packages/db/src/db.js";
+import type { ServerConfig } from "../../../packages/core/src/config.js";
+import { authenticate, hashApiKey } from "../../../packages/core/src/auth.js";
+import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
+import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
-import { LocalRunExecutor } from "./executor.js";
-import { submitEngineRun, resolveEngineApproval } from "./engine-executor.js";
-import { FixedWindowRateLimiter } from "./rate-limit.js";
-import { redactSecrets } from "./security.js";
-import type { ServerTracer } from "./telemetry.js";
+import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import { submitEngineRun, resolveEngineApproval } from "../../../packages/core/src/engine-executor.js";
+import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
+import { redactSecrets } from "../../../packages/core/src/security.js";
+import type { ServerTracer } from "../../../packages/core/src/telemetry.js";
 
 export interface AppDependencies {
   db: Database;
@@ -183,7 +183,20 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.get("/ui", async (_request, reply) => {
-    const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
+    const candidates = [
+      new URL("../../../ui/index.html", import.meta.url),
+      new URL("../../../../ui/index.html", import.meta.url),
+    ];
+    let html = "";
+    for (const candidate of candidates) {
+      try {
+        html = await readFile(candidate, "utf8");
+        break;
+      } catch {
+        // try the dist-relative path
+      }
+    }
+    if (!html) throw new Error("UI file not found");
     reply.type("text/html; charset=utf-8");
     return html;
   });
@@ -362,7 +375,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
            values ($1, $2, $3, $4::jsonb, $5)`,
           [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
         );
-        const { bindToolsWithClient } = await import("./app-bind.js");
+        const { bindToolsWithClient } = await import("../../../packages/core/src/app-bind.js");
         await bindToolsWithClient(client, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
       });
     } catch (error) {
@@ -1038,7 +1051,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "run not found" } };
     }
-    return streamEvents(request, reply, deps.db, auth.tenantId, "run_id", id);
+    return streamEvents(request, reply, deps.db, auth.tenantId, "run_id", id, metrics);
   });
 
   app.get("/v1/conversations/:id/events/stream", async (request, reply) => {
@@ -1049,7 +1062,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "conversation not found" } };
     }
-    return streamEvents(request, reply, deps.db, auth.tenantId, "conversation_id", id);
+    return streamEvents(request, reply, deps.db, auth.tenantId, "conversation_id", id, metrics);
   });
 
   return app;
@@ -1062,6 +1075,7 @@ function streamEvents(
   tenantId: string,
   column: "run_id" | "conversation_id",
   value: string,
+  metrics: { sseConnections: number },
 ): void {
   const query = request.query as { after?: string };
   let lastId = Number(request.headers["last-event-id"] ?? query.after ?? 0);
@@ -1072,6 +1086,7 @@ function streamEvents(
     "x-accel-buffering": "no",
   });
   reply.raw.write(`retry: 1000\n\n`);
+  metrics.sseConnections += 1;
   let closed = false;
   const send = async () => {
     if (closed) return;
@@ -1089,7 +1104,9 @@ function streamEvents(
   const timer = setInterval(() => { void send(); }, 250);
   const heartbeat = setInterval(() => { if (!closed) reply.raw.write(": ping\n\n"); }, 15000);
   request.raw.on("close", () => {
+    if (closed) return;
     closed = true;
+    metrics.sseConnections = Math.max(0, metrics.sseConnections - 1);
     clearInterval(timer);
     clearInterval(heartbeat);
     reply.raw.end();

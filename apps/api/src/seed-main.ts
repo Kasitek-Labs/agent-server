@@ -1,6 +1,6 @@
-import { configFromEnv } from "./config.js";
-import { createDatabase, migrate } from "./db.js";
-import { seedIdentity } from "./auth.js";
+import { configFromEnv } from "../../../packages/core/src/config.js";
+import { createDatabase, migrate } from "../../../packages/db/src/db.js";
+import { seedIdentity } from "../../../packages/core/src/auth.js";
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);
 await migrate(db);

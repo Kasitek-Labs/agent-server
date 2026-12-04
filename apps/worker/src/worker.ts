@@ -1,5 +1,5 @@
-import type { Database } from "./db.js";
-import type { LocalRunExecutor } from "./executor.js";
+import type { Database } from "../../../packages/db/src/db.js";
+import type { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 
 export class LocalWorker {
   constructor(

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Database } from "./db.js";
+import type { Database } from "../../db/src/db.js";
 
 export interface AuthContext {
   tenantId: string;
