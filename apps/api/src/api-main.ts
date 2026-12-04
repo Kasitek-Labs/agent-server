@@ -28,7 +28,17 @@ const app = buildApp({
 });
 
 const controller = new AbortController();
-const worker = new LocalWorker(db, new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) }), config.workerId, tracer);
+const worker = new LocalWorker(
+  db,
+  new LocalRunExecutor({
+    db,
+    config,
+    modelFactory: createDefaultModelFactory(config),
+    ...(config.runSource ? { runSource: config.runSource } : {}),
+  }),
+  config.workerId,
+  tracer,
+);
 if (config.executionMode === "queue" && process.env.WORKER_INLINE !== "false") {
   void worker.start(controller.signal);
 }

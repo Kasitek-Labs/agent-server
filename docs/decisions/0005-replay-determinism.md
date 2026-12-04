@@ -32,8 +32,10 @@ in several places.
 | Model/tool outputs | Journal | Committed |
 | Child outcome | Parent journal / child run | Committed |
 | Approval decision | Engine wait | Committed |
-| Runtime message IDs | `crypto.randomUUID()` | Open for interactive session replay |
-| Runtime `createdAtMs`/`updatedAtMs` | `Date.now()` | Observational only |
+| Runtime message IDs | Injected `RunSource` | Derived (fixed) |
+| Runtime `createdAtMs`/`updatedAtMs` | Injected `RunSource` | Derived (fixed) |
+| Session turn run ID | Session + turn | Derived |
+| Session assistant message ID | Session + turn | Derived |
 | Server approval IDs | Run + operation ID | Derived (fixed) |
 | Handoff ID | `crypto.randomUUID()` | Event metadata; next run ID is server-created |
 | Question/answer IDs | `crypto.randomUUID()` | Event metadata; not replay identity |
@@ -41,19 +43,25 @@ in several places.
 | Server user/assistant message IDs | Run ID | Derived (fixed) |
 | Tool-effect keys | Run + call ID | Stable if call ID is journaled |
 
-## Clock policy
+## Clock and ID injection
 
-For V1, wall-clock timestamps are observational metadata, not replay identity.
-Replay compares derived step keys, journaled outputs, and durable run/session IDs;
-it does not branch on `Date.now()` values. If a future feature uses a timestamp in
-behavior, it must inject a clock into the run context before that feature ships.
+The runtime takes a `RunSource` (`now()` and `id(prefix)`). The default source
+uses wall-clock time and random UUIDs. API and worker execution paths accept an
+injected source through `ServerConfig.runSource`; tests and replay harnesses use
+a fixed sequence. Run state timestamps and runtime message IDs come from that
+source.
+
+The V1 production source remains wall-clock based for observability. Replay
+identity is still derived step keys plus journaled outputs; the injected source
+makes timestamp/ID replay deterministic when a harness provides one.
 
 ## Consequences
 
-- Child task delegation is replay-stable at the session identity boundary.
-- Full replay of interactive sessions, handoffs, and event timestamps remains
-  unsafe until the open values are derived or journaled.
-- Tests should assert stable IDs/state after crash/replay, not just step counts.
+- Child task and interactive session turns are replay-stable at the run,
+  session, message, and timestamp boundary when a deterministic source is
+  injected.
+- Handoff IDs and user-supplied session IDs remain external metadata.
+- Tests assert stable IDs/state after replay, not just step counts.
 
 ## Verification
 

@@ -8,7 +8,12 @@ const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 const client = createEngineClient(config);
-const executor = new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) });
+const executor = new LocalRunExecutor({
+  db,
+  config,
+  modelFactory: createDefaultModelFactory(config),
+  ...(config.runSource ? { runSource: config.runSource } : {}),
+});
 const concurrency = Math.max(
   1,
   Number.parseInt(process.env.ENGINE_WORKER_CONCURRENCY ?? "4", 10) || 4,

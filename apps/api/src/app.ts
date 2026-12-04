@@ -238,6 +238,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     config: deps.config,
     modelFactory: deps.modelFactory,
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
+    ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
     logger: app.log,
   });
   const limiter = new FixedWindowRateLimiter();

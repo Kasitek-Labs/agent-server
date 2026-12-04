@@ -10,6 +10,7 @@ import {
   type RunEvent,
   type RunInput,
   type RunOutcome,
+  type RunSource,
   type RunState,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
@@ -35,6 +36,7 @@ interface ExecutorOptions {
   modelFactory: ModelFactory;
   tracer?: ServerTracer;
   logger?: { info(obj: Record<string, unknown>, message?: string): void };
+  runSource?: RunSource;
 }
 
 interface LoadedAgent {
@@ -326,6 +328,7 @@ export class LocalRunExecutor implements RunExecutor {
       const runtime = createAgentRuntime({
         model,
         executionAdapter: executionAdapter ?? createLocalExecutionAdapter(),
+        ...(this.options.runSource ? { source: this.options.runSource } : {}),
       });
       const sessionTurn = run.session_id
         ? await this.sessionInput(run, sessionStore)
@@ -383,7 +386,11 @@ export class LocalRunExecutor implements RunExecutor {
       undefined,
       new PgToolEffectStore(db, run.tenant_id),
     );
-    const runtime = createAgentRuntime({ model, executionAdapter: createLocalExecutionAdapter() });
+    const runtime = createAgentRuntime({
+      model,
+      executionAdapter: createLocalExecutionAdapter(),
+      ...(this.options.runSource ? { source: this.options.runSource } : {}),
+    });
     const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
       identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
       approvalDecision: decision,
