@@ -101,10 +101,11 @@ export class EngineHttpClient {
     executionId: string,
     runId: string,
     budget?: EngineBudget,
+    workloadVersion = "1",
   ): Promise<EngineExecution> {
     return this.post("/v1/executions", {
       execution_id: executionId,
-      workload: { name: "agent-run", version: "1" },
+      workload: { name: "agent-run", version: workloadVersion },
       input: { runId },
       idempotency_key: runId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
@@ -117,10 +118,11 @@ export class EngineHttpClient {
     executionId: string,
     runId: string,
     budget?: EngineBudget,
+    workloadVersion = "1",
   ): Promise<EngineExecution> {
     return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children`, {
       execution_id: executionId,
-      workload: { name: "agent-run", version: "1" },
+      workload: { name: "agent-run", version: workloadVersion },
       input: { runId },
       idempotency_key: executionId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },

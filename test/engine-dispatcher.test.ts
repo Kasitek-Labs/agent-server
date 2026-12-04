@@ -81,12 +81,14 @@ class RecordingSubmitter implements EngineSubmitter {
     executionId: string;
     runId: string;
     budget?: { max_tokens?: number; max_cost_micros?: number };
+    workloadVersion?: string;
   }> = [];
   readonly childCalls: Array<{
     parentExecutionId: string;
     executionId: string;
     runId: string;
     budget?: { max_tokens?: number; max_cost_micros?: number };
+    workloadVersion?: string;
   }> = [];
   results: Array<Error | undefined> = [];
 
@@ -94,8 +96,14 @@ class RecordingSubmitter implements EngineSubmitter {
     executionId: string,
     runId: string,
     budget?: { max_tokens?: number; max_cost_micros?: number },
+    workloadVersion?: string,
   ): Promise<unknown> {
-    this.calls.push({ executionId, runId, ...(budget ? { budget } : {}) });
+    this.calls.push({
+      executionId,
+      runId,
+      ...(budget ? { budget } : {}),
+      ...(workloadVersion ? { workloadVersion } : {}),
+    });
     const result = this.results.shift();
     if (result) throw result;
     return { id: executionId };
@@ -106,12 +114,14 @@ class RecordingSubmitter implements EngineSubmitter {
     executionId: string,
     runId: string,
     budget?: { max_tokens?: number; max_cost_micros?: number },
+    workloadVersion?: string,
   ): Promise<unknown> {
     this.childCalls.push({
       parentExecutionId,
       executionId,
       runId,
       ...(budget ? { budget } : {}),
+      ...(workloadVersion ? { workloadVersion } : {}),
     });
     return { id: executionId };
   }
@@ -131,7 +141,9 @@ describe("engine dispatcher", () => {
     const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
 
     expect(await dispatcher.runOnce()).toBe(true);
-    expect(submitter.calls).toEqual([{ executionId: runId, runId }]);
+    expect(submitter.calls).toEqual([
+      { executionId: runId, runId, workloadVersion: "1" },
+    ]);
     const job = await db.one<{ status: string; lease_owner: string | null }>(
       `select status, lease_owner from outbox_jobs where id = $1`,
       [jobId],
@@ -228,7 +240,12 @@ describe("engine dispatcher", () => {
     expect(await dispatcher.runOnce()).toBe(true);
     expect(submitter.calls).toHaveLength(0);
     expect(submitter.childCalls).toEqual([
-      { parentExecutionId: "parent-run", executionId: runId, runId },
+      {
+        parentExecutionId: "parent-run",
+        executionId: runId,
+        runId,
+        workloadVersion: "1",
+      },
     ]);
   });
 
