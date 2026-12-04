@@ -1,0 +1,87 @@
+import type {
+  ContextFork,
+  HandoffTarget,
+  JsonObject,
+  JsonSchema,
+  RunIdentity,
+  ToolDefinition,
+} from "kasitek-agent-runtime";
+
+export interface ToolConfig {
+  name: string;
+  description: string;
+  inputSchema: JsonSchema;
+  kind: "echo" | "http" | "mcp" | "custom";
+  execute?: ToolDefinition["execute"];
+  url?: string;
+  method?: "POST" | "GET";
+  requiredGrants?: readonly string[];
+  requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
+  timeoutMs?: number;
+  mcp?: JsonObject;
+}
+
+export interface DelegateConfig {
+  agentId: string;
+  name?: string;
+  description?: string;
+  mode?: "task" | "session";
+  context?: ContextFork;
+}
+
+export interface AgentVersionConfig {
+  instructions: string;
+  model: { model: string; provider?: string; maxOutputTokens?: number; temperature?: number };
+  tools?: readonly ToolConfig[];
+  toolIds?: readonly string[];
+  handoffs?: readonly HandoffTarget[];
+  delegates?: readonly DelegateConfig[];
+  limits?: JsonObject;
+  context?: ContextFork;
+  metadata?: JsonObject;
+}
+
+export interface AgentRow {
+  id: string;
+  tenant_id: string;
+  name: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface AgentVersionRow {
+  id: string;
+  agent_id: string;
+  version: number;
+  config: AgentVersionConfig;
+  config_hash: string;
+  published: boolean;
+  created_at: Date;
+}
+
+export interface RunRow {
+  id: string;
+  tenant_id: string;
+  principal_id: string;
+  conversation_id: string;
+  agent_id: string;
+  agent_version_id: string;
+  status: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown> | null;
+  error: Record<string, unknown> | null;
+  state: Record<string, unknown> | null;
+  pending_approval: Record<string, unknown> | null;
+  idempotency_key: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface DeploymentRow {
+  id: string;
+  tenant_id: string;
+  agent_id: string;
+  version_id: string;
+  name: string;
+  created_at: Date;
+}

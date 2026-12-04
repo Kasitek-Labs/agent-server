@@ -1,0 +1,108 @@
+import {
+  createLocalAgentSessionPort,
+  createLocalExecutionAdapter,
+  createOpenAICompatibleFetchAdapter,
+  createSessionTaskTool,
+  type AgentDefinition,
+  type AgentSessionPort,
+  type AgentSessionStore,
+  type JsonValue,
+  type ModelProviderPort,
+  type RunEvent,
+  type ToolDefinition,
+} from "kasitek-agent-runtime";
+import type { ServerConfig } from "./config.js";
+import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "./types.js";
+
+export type ModelFactory = (
+  config: AgentVersionConfig,
+  tenantId: string,
+) => ModelProviderPort | Promise<ModelProviderPort>;
+
+export function createDefaultModelFactory(config: ServerConfig): ModelFactory {
+  return () =>
+    createOpenAICompatibleFetchAdapter({
+      apiKey: config.model.apiKey,
+      ...(config.model.baseUrl ? { baseUrl: config.model.baseUrl } : {}),
+    });
+}
+
+function toolDefinition(tool: ToolConfig): ToolDefinition {
+  const base: ToolDefinition = {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    ...(tool.requiredGrants ? { requiredGrants: tool.requiredGrants } : {}),
+    ...(tool.requiresApproval !== undefined ? { requiresApproval: tool.requiresApproval } : {}),
+    ...(tool.timeoutMs !== undefined ? { timeoutMs: tool.timeoutMs } : {}),
+    async execute(args, ctx): Promise<JsonValue> {
+      if (tool.execute) return tool.execute(args, ctx);
+      if (tool.kind === "echo") return args as JsonValue;
+      if (tool.kind === "mcp") {
+        throw new Error(`MCP tool "${tool.name}" must be resolved by the MCP adapter`);
+      }
+      if (!tool.url) throw new Error(`HTTP tool "${tool.name}" requires a url`);
+      const response = await fetch(tool.url, {
+        method: tool.method ?? "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(args),
+        signal: ctx.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
+      }
+      return (await response.json()) as JsonValue;
+    },
+  };
+  return base;
+}
+
+export function buildAgentDefinition(
+  agentId: string,
+  config: AgentVersionConfig,
+  tools: readonly ToolConfig[] = [],
+  delegates: readonly DelegateConfig[] = [],
+  sessionPort?: AgentSessionPort,
+): AgentDefinition {
+  const definitions: ToolDefinition[] = tools.map(toolDefinition);
+  if (sessionPort) {
+    for (const delegate of delegates) {
+      definitions.push(
+        createSessionTaskTool({
+          port: sessionPort,
+          agentId: delegate.agentId,
+          ...(delegate.name ? { name: delegate.name } : {}),
+          ...(delegate.description ? { description: delegate.description } : {}),
+          ...(delegate.context ? { context: delegate.context } : {}),
+        }),
+      );
+    }
+  }
+  return {
+    id: agentId,
+    instructions: config.instructions,
+    model: config.model,
+    tools: definitions,
+    ...(config.handoffs ? { handoffs: config.handoffs } : {}),
+    ...(config.limits ? { limits: config.limits as AgentDefinition["limits"] } : {}),
+  };
+}
+
+export function createSessionPort(input: {
+  model: ModelProviderPort;
+  agents: Record<string, AgentDefinition>;
+  store: AgentSessionStore;
+  tenantId: string;
+  principalId: string;
+  grants?: readonly string[];
+  onEvent?: (event: RunEvent) => void;
+}): AgentSessionPort {
+  return createLocalAgentSessionPort({
+    model: input.model,
+    executionAdapter: createLocalExecutionAdapter(),
+    identity: { tenantId: input.tenantId, principalId: input.principalId, grants: input.grants ?? [] },
+    agents: input.agents,
+    ...(input.store ? { store: input.store } : {}),
+    ...(input.onEvent ? { onEvent: input.onEvent } : {}),
+  });
+}
