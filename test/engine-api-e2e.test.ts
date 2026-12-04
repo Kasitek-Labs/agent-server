@@ -228,7 +228,10 @@ suite("public API engine mode", () => {
 
     const execution = await createEngineClient(config()).get(submitted.body.runId);
     expect(execution.status).toBe("completed");
-    expect(execution.input).toEqual({ runId: submitted.body.runId });
+    expect(execution.input).toMatchObject({ runId: submitted.body.runId });
+    expect((execution.input as { traceparent?: string }).traceparent).toMatch(
+      /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/,
+    );
   });
 
   it("approves a waiting run through the public API and resumes the engine", async () => {
