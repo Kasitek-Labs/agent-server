@@ -210,7 +210,6 @@ class EngineTaskSessionHandle implements AgentSessionHandle {
           state: (run.state ?? {}) as never,
         };
       }
-      if (run.status === "waiting" && run.output) return run.output;
       if (deadline && Date.now() >= deadline) {
         throw new Error(`Timed out waiting for engine task ${this.sessionId}`);
       }

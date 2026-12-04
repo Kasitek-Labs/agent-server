@@ -90,6 +90,13 @@ class RecordingSubmitter implements EngineSubmitter {
     budget?: { max_tokens?: number; max_cost_micros?: number };
     workloadVersion?: string;
   }> = [];
+  readonly reservedChildCalls: Array<{
+    parentExecutionId: string;
+    executionId: string;
+    runId: string;
+    budget: { max_tokens?: number; max_cost_micros?: number };
+    workloadVersion?: string;
+  }> = [];
   results: Array<Error | undefined> = [];
 
   async submit(
@@ -121,6 +128,23 @@ class RecordingSubmitter implements EngineSubmitter {
       executionId,
       runId,
       ...(budget ? { budget } : {}),
+      ...(workloadVersion ? { workloadVersion } : {}),
+    });
+    return { id: executionId };
+  }
+
+  async submitChildReserved(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget: { max_tokens?: number; max_cost_micros?: number },
+    workloadVersion?: string,
+  ): Promise<unknown> {
+    this.reservedChildCalls.push({
+      parentExecutionId,
+      executionId,
+      runId,
+      budget,
       ...(workloadVersion ? { workloadVersion } : {}),
     });
     return { id: executionId };
@@ -263,6 +287,28 @@ describe("engine dispatcher", () => {
     expect(await dispatcher.runOnce()).toBe(true);
     expect(tenantA.calls[0]?.runId).toBe(runId);
     expect(tenantB.calls).toHaveLength(0);
+  });
+
+
+  it("reserves parent budget for a budgeted child run", async () => {
+    const { runId } = await seedRun({
+      parentRunId: "parent-run",
+      limits: { maxTotalTokens: 25 },
+    });
+    const submitter = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.childCalls).toHaveLength(0);
+    expect(submitter.reservedChildCalls).toEqual([
+      {
+        parentExecutionId: "parent-run",
+        executionId: runId,
+        runId,
+        budget: { max_tokens: 25 },
+        workloadVersion: "1",
+      },
+    ]);
   });
 
 });

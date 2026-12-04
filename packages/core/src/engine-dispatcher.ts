@@ -15,6 +15,13 @@ export interface EngineSubmitter {
     budget?: EngineBudget,
     workloadVersion?: string,
   ): Promise<unknown>;
+  submitChildReserved?(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget: EngineBudget,
+    workloadVersion?: string,
+  ): Promise<unknown>;
 }
 
 export interface EngineDispatcherOptions {
@@ -106,16 +113,26 @@ export class EngineDispatcher {
       const metadata = await this.loadRunMetadata(job.run_id);
       const submitter = this.submitterFor(job.tenant_id);
       if (job.parent_run_id) {
-        if (!submitter.submitChild) {
-          throw new Error("engine submitter does not support child runs");
+        if (metadata.budget && submitter.submitChildReserved) {
+          await submitter.submitChildReserved(
+            job.parent_run_id,
+            job.run_id,
+            job.run_id,
+            metadata.budget,
+            metadata.workloadVersion,
+          );
+        } else {
+          if (!submitter.submitChild) {
+            throw new Error("engine submitter does not support child runs");
+          }
+          await submitter.submitChild(
+            job.parent_run_id,
+            job.run_id,
+            job.run_id,
+            metadata.budget,
+            metadata.workloadVersion,
+          );
         }
-        await submitter.submitChild(
-          job.parent_run_id,
-          job.run_id,
-          job.run_id,
-          metadata.budget,
-          metadata.workloadVersion,
-        );
       } else {
         await submitter.submit(
           job.run_id,
