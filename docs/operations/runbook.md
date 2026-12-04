@@ -70,3 +70,48 @@ If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgres
 
 Define retention for conversations, runs, events, sessions, and engine journals.
 Delete by tenant and age; never delete rows needed by an in-flight run.
+
+## Engine TLS and credentials
+
+- Terminate public TLS at the reverse proxy/load balancer.
+- The Node engine client uses Node's system trust. For a private CA, set
+  `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` on API, dispatcher, reconciler, projector,
+  and worker processes.
+- Client-certificate mTLS is terminated at the proxy in the current deployment.
+- Per-tenant engine connections carry their own token/tenant ID via
+  `ENGINE_TENANTS_JSON`. Rotate by rolling the engine deployment and the server
+  processes together; there is no live token hot-reload yet.
+
+## SSE and scale
+
+The current API is single-replica for SSE fan-out. Run one API replica for live
+streams, or add a Redis/event-relay fan-out layer before scaling API replicas.
+Engine workers can scale independently; the engine queue is the coordination
+point.
+
+## Alerts
+
+Alert on:
+
+- pending outbox jobs older than the dispatch SLO;
+- failed outbox jobs / `ENGINE_SUBMIT_FAILED`;
+- engine executions failed or retrying above baseline;
+- lease-expiry rate;
+- budget-exceeded rate by tenant;
+- engine queue depth and worker availability;
+- tenant request throttling and dispatcher/reconciler lag.
+
+## Rollout and rollback
+
+1. Enable engine mode for one tenant via `ENGINE_TENANTS_JSON`.
+2. Keep the queue worker available as a rollback path.
+3. Run a staging tenant through the child-run/crash/approval matrix.
+4. Verify engine status and server projections converge.
+5. Roll back by removing the tenant override and returning it to queue mode;
+   reconcile any in-flight engine runs before deleting their data.
+
+## Retention
+
+Each tenant engine deployment has its own database and retention boundary. Purge
+terminal executions with the engine admin purge endpoint, then purge the matching
+server run rows/events by tenant. Never delete rows needed by an in-flight run.
