@@ -102,36 +102,100 @@ async function mcpTools(
   }));
 }
 
-async function loadTools(db: Database, tenantId: string, config: AgentVersionConfig): Promise<ToolConfig[]> {
+async function resolveSecret(
+  db: Database,
+  tenantId: string,
+  secretRef: string,
+): Promise<string | undefined> {
+  const ref = await db.one<{ provider: string; reference: string }>(
+    `select provider, reference from secret_refs where id = $1 and tenant_id = $2`,
+    [secretRef, tenantId],
+  );
+  if (!ref) throw new Error(`Unknown secret ref ${secretRef}`);
+  if (ref.provider === "env") return process.env[ref.reference];
+  return ref.reference;
+}
+
+interface ToolRow {
+  name: string;
+  kind: ToolConfig["kind"];
+  schema: ToolConfig["inputSchema"];
+  config: Record<string, unknown>;
+  tool_version_id?: string;
+  grants?: string[] | null;
+  policy?: Record<string, unknown> | null;
+}
+
+async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promise<ToolConfig> {
+  const extra = row.config as {
+    description?: string;
+    url?: string;
+    requiredGrants?: string[];
+    requiresApproval?: boolean | ((args: unknown, identity: unknown) => boolean);
+    timeoutMs?: number;
+    secretRef?: string;
+    retry?: { maxAttempts?: number; backoffMs?: number };
+    idempotencyHeader?: string;
+    mcp?: ToolConfig["mcp"];
+  };
+  const policy = (row.policy ?? {}) as { requiresApproval?: boolean; timeoutMs?: number };
+  return {
+    name: row.name,
+    description: extra.description ?? row.name,
+    inputSchema: row.schema,
+    kind: row.kind,
+    ...(extra.url ? { url: extra.url } : {}),
+    ...(extra.requiredGrants ?? row.grants ? { requiredGrants: extra.requiredGrants ?? row.grants ?? [] } : {}),
+    ...(extra.requiresApproval !== undefined
+      ? { requiresApproval: extra.requiresApproval as never }
+      : policy.requiresApproval !== undefined
+        ? { requiresApproval: policy.requiresApproval }
+        : {}),
+    ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : policy.timeoutMs !== undefined ? { timeoutMs: policy.timeoutMs } : {}),
+    ...(extra.secretRef ? { secretRef: extra.secretRef, authToken: await resolveSecret(db, tenantId, extra.secretRef) } : {}),
+    ...(extra.retry ? { retry: extra.retry } : {}),
+    ...(extra.idempotencyHeader ? { idempotencyHeader: extra.idempotencyHeader } : {}),
+    ...(row.kind === "mcp" ? { mcp: extra.mcp } : {}),
+  };
+}
+
+async function loadTools(
+  db: Database,
+  tenantId: string,
+  config: AgentVersionConfig,
+  agentVersionId?: string,
+): Promise<ToolConfig[]> {
   const inline: ToolConfig[] = [];
   for (const tool of config.tools ?? []) {
     inline.push(...(await mcpTools(tool)));
   }
+  if (agentVersionId) {
+    const bound = await db.query<ToolRow>(
+      `select t.name, t.kind, tv.schema, tv.config, tv.id as tool_version_id,
+         avt.grants, avt.policy
+       from agent_version_tools avt
+       join tools t on t.id = avt.tool_id
+       join tool_versions tv on tv.id = avt.tool_version_id
+       where avt.version_id = $1 and t.tenant_id = $2`,
+      [agentVersionId, tenantId],
+    );
+    for (const row of bound) {
+      const tool = await toolFromRow(db, tenantId, row);
+      inline.push(...(await mcpTools(tool)));
+    }
+    if (bound.length > 0) return inline;
+  }
   if (!config.toolIds?.length) return inline;
-  const rows = await db.query<{
-    id: string;
-    name: string;
-    kind: ToolConfig["kind"];
-    schema: ToolConfig["inputSchema"];
-    config: Record<string, unknown>;
-  }>(
-    `select id, name, kind, schema, config from tools
-     where tenant_id = $1 and id = any($2::text[])`,
+  const rows = await db.query<ToolRow>(
+    `select t.name, t.kind, tv.schema, tv.config, tv.id as tool_version_id
+     from tools t
+     join tool_versions tv on tv.tool_id = t.id
+     where t.tenant_id = $1 and t.id = any($2::text[])
+       and tv.version = (select max(version) from tool_versions where tool_id = t.id)`,
     [tenantId, config.toolIds],
   );
   for (const row of rows) {
-    const extra = row.config as { description?: string; url?: string; requiredGrants?: string[]; requiresApproval?: boolean; timeoutMs?: number };
-    const tool: ToolConfig = {
-      name: row.name,
-      description: extra.description ?? row.name,
-      inputSchema: row.schema,
-      kind: row.kind,
-      ...(extra.url ? { url: extra.url } : {}),
-      ...(extra.requiredGrants ? { requiredGrants: extra.requiredGrants } : {}),
-      ...(extra.requiresApproval !== undefined ? { requiresApproval: extra.requiresApproval } : {}),
-      ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : {}),
-      ...(row.kind === "mcp" ? { mcp: (row.config as { mcp?: ToolConfig["mcp"] }).mcp } : {}),
-    };
+    const tool = await toolFromRow(db, tenantId, row);
     inline.push(...(await mcpTools(tool)));
   }
   return inline;
@@ -180,7 +244,7 @@ export class LocalRunExecutor implements RunExecutor {
     await this.setRunStatus(runId, run.tenant_id, "running");
 
     try {
-      const tools = await loadTools(db, run.tenant_id, version.config);
+      const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
       const targetConfigs = new Map<string, LoadedAgent>();
       for (const delegate of version.config.delegates ?? []) {
         const target = await loadLatestAgent(db, run.tenant_id, delegate.agentId);
@@ -191,7 +255,7 @@ export class LocalRunExecutor implements RunExecutor {
       const sessionStore = new PgAgentSessionStore(db, run.tenant_id, run.conversation_id);
       const targetDefinitions: Record<string, AgentDefinition> = {};
       for (const [agentId, target] of targetConfigs) {
-        const targetTools = await loadTools(db, run.tenant_id, target.config);
+        const targetTools = await loadTools(db, run.tenant_id, target.config, target.versionId);
         targetDefinitions[agentId] = buildAgentDefinition(agentId, target.config, targetTools);
       }
 
@@ -271,7 +335,7 @@ export class LocalRunExecutor implements RunExecutor {
       [run.agent_version_id],
     );
     if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
-    const tools = await loadTools(db, run.tenant_id, version.config);
+    const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
     const model = await this.options.modelFactory(version.config, run.tenant_id);
     const agent = buildAgentDefinition(run.agent_id, version.config, tools);
     const runtime = createAgentRuntime({ model, executionAdapter: createLocalExecutionAdapter() });

@@ -117,6 +117,31 @@ function sessionMessage(sessionId: string, agentId: string, content: string, typ
   };
 }
 
+async function bindTools(
+  db: Database,
+  tenantId: string,
+  agentVersionId: string,
+  config: AgentVersionConfig,
+): Promise<void> {
+  for (const toolId of config.toolIds ?? []) {
+    const tool = await db.one<{ id: string }>(`select id from tools where id = $1 and tenant_id = $2`, [toolId, tenantId]);
+    if (!tool) throw new Error(`Unknown tool ${toolId}`);
+    const version = await db.one<{ id: string }>(
+      `select tv.id from tool_versions tv join tools t on t.id = tv.tool_id
+       where tv.tool_id = $1 and t.tenant_id = $2 and tv.published = true
+       order by tv.version desc limit 1`,
+      [toolId, tenantId],
+    );
+    if (!version) throw new Error(`No published version for tool ${toolId}`);
+    await db.query(
+      `insert into agent_version_tools(version_id, tool_id, tool_version_id)
+       values ($1, $2, $3)
+       on conflict (version_id, tool_id) do update set tool_version_id = excluded.tool_version_id`,
+      [agentVersionId, toolId, version.id],
+    );
+  }
+}
+
 export function buildApp(deps: AppDependencies): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   app.setErrorHandler((error, request, reply) => {
@@ -211,6 +236,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
       );
     });
+    await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
     await audit(deps.db, auth, "agent.create", "agent", agentId, { versionId });
     return { id: agentId, versionId, version: 1, tenantId: auth.tenantId };
   });
@@ -298,6 +324,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
        values ($1, $2, $3, $4::jsonb, $5)`,
       [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
     );
+    await bindTools(deps.db, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
     return { id: versionId, agentId: id, version };
   });
 
@@ -336,20 +363,80 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "INVALID_TOOL", message: "name and inputSchema are required" } };
     }
     const id = randomUUID();
-    await deps.db.query(
-      `insert into tools(id, tenant_id, name, kind, schema, config)
-       values ($1, $2, $3, $4, $5::jsonb, $6::jsonb)`,
-      [id, auth.tenantId, body.name, body.kind, JSON.stringify(body.inputSchema), JSON.stringify(body.config ?? {})],
+    const versionId = randomUUID();
+    const config = body.config ?? {};
+    await deps.db.tx(async (client) => {
+      await client.query(
+        `insert into tools(id, tenant_id, name, kind, schema, config)
+         values ($1, $2, $3, $4, $5::jsonb, $6::jsonb)`,
+        [id, auth.tenantId, body.name, body.kind, JSON.stringify(body.inputSchema), JSON.stringify(config)],
+      );
+      await client.query(
+        `insert into tool_versions(id, tool_id, version, schema, config, config_hash)
+         values ($1, $2, 1, $3::jsonb, $4::jsonb, $5)`,
+        [versionId, id, JSON.stringify(body.inputSchema), JSON.stringify(config), hashConfig({ schema: body.inputSchema, config })],
+      );
+    });
+    await audit(deps.db, auth, "tool.create", "tool", id, { versionId });
+    return { id, versionId, name: body.name, kind: body.kind, version: 1 };
+  });
+
+  app.post("/v1/tools/:id/versions", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { schema?: ToolConfig["inputSchema"]; config?: Record<string, unknown> };
+    const tool = await deps.db.one<{ id: string; kind: ToolConfig["kind"] }>(
+      `select id, kind from tools where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
     );
-    return { id, name: body.name, kind: body.kind };
+    if (!tool) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "tool not found" } };
+    }
+    if (!body?.schema) {
+      reply.code(400);
+      return { error: { code: "INVALID_TOOL", message: "schema is required" } };
+    }
+    const latest = await deps.db.one<{ version: number }>(
+      `select coalesce(max(version), 0) as version from tool_versions where tool_id = $1`,
+      [id],
+    );
+    const version = (latest?.version ?? 0) + 1;
+    const versionId = randomUUID();
+    await deps.db.query(
+      `insert into tool_versions(id, tool_id, version, schema, config, config_hash)
+       values ($1, $2, $3, $4::jsonb, $5::jsonb, $6)`,
+      [versionId, id, version, JSON.stringify(body.schema), JSON.stringify(body.config ?? {}), hashConfig({ schema: body.schema, config: body.config ?? {} })],
+    );
+    return { id: versionId, toolId: id, version };
   });
 
   app.get("/v1/tools", async (request) => {
     const auth = request.auth!;
     return {
       tools: await deps.db.query(
-        `select id, name, kind, schema, config from tools where tenant_id = $1 order by name`,
+        `select t.id, t.name, t.kind, t.schema, t.config,
+           (select max(version) from tool_versions tv where tv.tool_id = t.id) as latest_version
+         from tools t where t.tenant_id = $1 order by t.name`,
         [auth.tenantId],
+      ),
+    };
+  });
+
+  app.get("/v1/tools/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const tool = await deps.db.one(`select id, name, kind, schema, config from tools where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!tool) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "tool not found" } };
+    }
+    return {
+      tool,
+      versions: await deps.db.query(
+        `select id, version, schema, config, config_hash, published, created_at
+         from tool_versions where tool_id = $1 order by version desc`,
+        [id],
       ),
     };
   });

@@ -119,9 +119,21 @@ export async function migrate(db: Database): Promise<void> {
       created_at timestamptz not null default now(),
       unique(tenant_id, name)
     );
+    create table if not exists tool_versions (
+      id text primary key,
+      tool_id text not null references tools(id) on delete cascade,
+      version integer not null,
+      schema jsonb not null,
+      config jsonb not null,
+      config_hash text not null,
+      published boolean not null default true,
+      created_at timestamptz not null default now(),
+      unique(tool_id, version)
+    );
     create table if not exists agent_version_tools (
       version_id text not null references agent_versions(id) on delete cascade,
       tool_id text not null references tools(id) on delete cascade,
+      tool_version_id text references tool_versions(id),
       grants jsonb not null default '[]',
       policy jsonb not null default '{}',
       primary key (version_id, tool_id)
@@ -232,6 +244,7 @@ export async function migrate(db: Database): Promise<void> {
     );
   `);
   await db.query(`alter table principals add column if not exists grants jsonb not null default '[]'`);
+  await db.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
   await db.query(`
     create index if not exists agents_tenant on agents(tenant_id);
     create index if not exists deployments_tenant on deployments(tenant_id);
@@ -251,7 +264,7 @@ export async function resetDatabase(db: Database): Promise<void> {
     truncate table
       idempotency_keys, outbox_jobs, session_messages, sessions,
       run_approvals, run_events, runs, conversation_routes, messages,
-      conversations, agent_version_tools, tools, deployments,
+      conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants
     restart identity cascade
   `);

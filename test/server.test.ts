@@ -582,6 +582,102 @@ describe("agent server", () => {
     expect(runSpan?.attributes["run.status"]).toBe("Completed");
   });
 
+  it("pins tool versions and applies auth, retry, and idempotency", async () => {
+    const seen: Array<{ auth?: string; idem?: string; url: string }> = [];
+    let firstCalls = 0;
+    const first = createServer((req, res) => {
+      firstCalls += 1;
+      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, url: "v1" });
+      if (firstCalls === 1) {
+        res.statusCode = 500;
+        res.end("retry");
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ version: 1 }));
+    });
+    const second = createServer((req, res) => {
+      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, url: "v2" });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ version: 2 }));
+    });
+    await new Promise<void>((resolve) => first.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => second.listen(0, "127.0.0.1", resolve));
+    const firstAddress = first.address() as { port: number };
+    const secondAddress = second.address() as { port: number };
+    process.env.TOOL_TEST_TOKEN = "tool-secret";
+    try {
+      await start([
+        { toolCalls: [{ callId: "v1c", name: "versioned_echo", arguments: { value: 1 } }] },
+        { content: "v1 done" },
+        { toolCalls: [{ callId: "v2c", name: "versioned_echo", arguments: { value: 2 } }] },
+        { content: "v2 done" },
+      ]);
+      const secret = await request("POST", "/v1/secret-refs", {
+        name: "tool-token",
+        provider: "env",
+        reference: "TOOL_TEST_TOKEN",
+      });
+      const tool = await request("POST", "/v1/tools", {
+        name: "versioned_echo",
+        kind: "http",
+        inputSchema: { type: "object", properties: { value: { type: "number" } } },
+        config: {
+          description: "Versioned HTTP tool",
+          url: `http://127.0.0.1.nip.io:${firstAddress.port}/tool`,
+          secretRef: secret.body.id,
+          retry: { maxAttempts: 2, backoffMs: 5 },
+          timeoutMs: 1000,
+          idempotencyHeader: "x-idem",
+        },
+      });
+      expect(tool.status).toBe(200);
+      const agent = await createAgent("versioned-tool-agent", {
+        instructions: "Use the tool.",
+        model: { model: "scripted" },
+        toolIds: [tool.body.id],
+      });
+      const conversation1 = await createConversation(agent.deploymentId);
+      const run1 = await request("POST", `/v1/conversations/${conversation1}/messages`, { content: "v1" });
+      expect(run1.body.status).toBe("completed");
+
+      const v2 = await request("POST", `/v1/tools/${tool.body.id}/versions`, {
+        schema: { type: "object", properties: { value: { type: "number" } } },
+        config: {
+          description: "Versioned HTTP tool",
+          url: `http://127.0.0.1.nip.io:${secondAddress.port}/tool`,
+          secretRef: secret.body.id,
+          idempotencyHeader: "x-idem",
+        },
+      });
+      expect(v2.status).toBe(200);
+      const version2 = await request("POST", `/v1/agents/${agent.agentId}/versions`, {
+        config: {
+          instructions: "Use the tool.",
+          model: { model: "scripted" },
+          toolIds: [tool.body.id],
+        },
+      });
+      const deploy2 = await request("POST", `/v1/agents/${agent.agentId}/deploy`, {
+        versionId: version2.body.id,
+      });
+      const conversation2 = await createConversation(deploy2.body.id);
+      const run2 = await request("POST", `/v1/conversations/${conversation2}/messages`, { content: "v2" });
+      expect(run2.body.status).toBe("completed");
+
+      const details = await request("GET", `/v1/tools/${tool.body.id}`);
+      expect(details.body.versions).toHaveLength(2);
+      expect(seen.filter((entry) => entry.url === "v1")).toHaveLength(2);
+      expect(seen.filter((entry) => entry.url === "v2")).toHaveLength(1);
+      expect(seen.every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
+      expect(seen.every((entry) => Boolean(entry.idem))).toBe(true);
+    } finally {
+      delete process.env.TOOL_TEST_TOKEN;
+      await new Promise<void>((resolve) => first.close(() => resolve()));
+      await new Promise<void>((resolve) => second.close(() => resolve()));
+    }
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {
