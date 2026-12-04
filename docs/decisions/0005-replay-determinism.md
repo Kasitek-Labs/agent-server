@@ -32,14 +32,21 @@ in several places.
 | Model/tool outputs | Journal | Committed |
 | Child outcome | Parent journal / child run | Committed |
 | Approval decision | Engine wait | Committed |
-| Runtime message IDs | `crypto.randomUUID()` | **Open** |
-| Runtime `createdAtMs`/`updatedAtMs` | `Date.now()` | **Open** |
+| Runtime message IDs | `crypto.randomUUID()` | Open for interactive session replay |
+| Runtime `createdAtMs`/`updatedAtMs` | `Date.now()` | Observational only |
 | Server approval IDs | Run + operation ID | Derived (fixed) |
-| Handoff ID | `crypto.randomUUID()` | **Open** |
-| Question/answer IDs | `crypto.randomUUID()` | **Open** |
-| Non-task session IDs | `crypto.randomUUID()` | **Open** |
+| Handoff ID | `crypto.randomUUID()` | Event metadata; next run ID is server-created |
+| Question/answer IDs | `crypto.randomUUID()` | Event metadata; not replay identity |
+| Non-task session IDs | `crypto.randomUUID()` | Open for interactive session replay |
 | Server user/assistant message IDs | Run ID | Derived (fixed) |
 | Tool-effect keys | Run + call ID | Stable if call ID is journaled |
+
+## Clock policy
+
+For V1, wall-clock timestamps are observational metadata, not replay identity.
+Replay compares derived step keys, journaled outputs, and durable run/session IDs;
+it does not branch on `Date.now()` values. If a future feature uses a timestamp in
+behavior, it must inject a clock into the run context before that feature ships.
 
 ## Consequences
 
