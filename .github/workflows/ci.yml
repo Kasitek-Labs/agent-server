@@ -40,9 +40,17 @@ jobs:
       - name: Install server
         working-directory: kasitek-agent-server
         run: pnpm install --frozen-lockfile
-      - name: Typecheck
+      - name: Typecheck and build
         working-directory: kasitek-agent-server
-        run: pnpm typecheck
+        run: pnpm typecheck && pnpm build
+      - name: Migrate
+        working-directory: kasitek-agent-server
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        run: pnpm migrate
+      - name: Install Playwright chromium
+        working-directory: kasitek-agent-server
+        run: pnpm exec playwright install --with-deps chromium
       - name: Test
         working-directory: kasitek-agent-server
         env:

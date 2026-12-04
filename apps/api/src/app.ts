@@ -47,9 +47,23 @@ const toolSchema = z.object({
   secretRef: z.string().optional(),
 }).passthrough();
 
+const sessionPolicySchema = z.object({
+  maxDepth: z.number().int().positive().optional(),
+  maxFanOut: z.number().int().positive().optional(),
+  maxConcurrentSessions: z.number().int().positive().optional(),
+  maxHandoffs: z.number().int().positive().optional(),
+  maxMessageBytes: z.number().int().positive().optional(),
+  maxMailbox: z.number().int().positive().optional(),
+  reserveRatio: z.number().min(0).max(1).optional(),
+  reserveCapTokens: z.number().int().positive().optional(),
+  delivery: z.enum(["next-turn", "interrupt", "manual"]).optional(),
+  allowedAgentIds: z.array(z.string()).optional(),
+}).optional();
+
 const agentConfigSchema = z.object({
   instructions: z.string().min(1),
   model: z.object({ model: z.string().min(1) }).passthrough(),
+  sessionPolicy: sessionPolicySchema,
   tools: z.array(toolSchema).optional(),
   toolIds: z.array(z.string()).optional(),
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
@@ -900,7 +914,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       await executor.executeRun(runId);
     } else if (deps.config.executionMode === "engine") {
       try {
-        await submitEngineRun(deps.config, runId);
+        await submitEngineRun(deps.config, runId, deps.db);
       } catch (error) {
         await deps.db.query(
           `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
