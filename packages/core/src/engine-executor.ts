@@ -1,4 +1,4 @@
-import { ApprovalSuspensionSignal, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "kasitek-agent-runtime";
+import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "kasitek-agent-runtime";
 import type { ServerConfig } from "./config.js";
 import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";
@@ -83,6 +83,18 @@ export class EngineExecutionAdapter implements ExecutionAdapter {
       { runId: context.runId, turn: context.turn },
       fn,
     );
+    if (context.kind === "model") {
+      const usage = extractUsage(result);
+      if (usage) {
+        const exceeded = await this.session.charge(usage.tokens, usage.costMicros);
+        if (exceeded) {
+          throw new BudgetExceededError("execution budget exceeded", {
+            tokens: usage.tokens,
+            costMicros: usage.costMicros,
+          });
+        }
+      }
+    }
     if (this.options.crashAfterSteps) {
       this.committed += 1;
       if (this.options.crashAfterSteps === this.committed) {
@@ -101,6 +113,28 @@ export class EngineExecutionAdapter implements ExecutionAdapter {
     });
     throw new ApprovalSuspensionSignal(context.opId);
   }
+}
+
+function extractUsage(value: unknown): { tokens: number; costMicros: number } | undefined {
+  if (!value || typeof value !== "object" || !("usage" in value)) return undefined;
+  const usage = (value as { usage?: unknown }).usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  const record = usage as {
+    totalTokens?: unknown;
+    inputTokens?: unknown;
+    outputTokens?: unknown;
+    costUsd?: unknown;
+  };
+  const total =
+    typeof record.totalTokens === "number"
+      ? record.totalTokens
+      : (typeof record.inputTokens === "number" ? record.inputTokens : 0) +
+        (typeof record.outputTokens === "number" ? record.outputTokens : 0);
+  const costUsd = typeof record.costUsd === "number" ? record.costUsd : 0;
+  return {
+    tokens: Math.max(0, Math.round(total)),
+    costMicros: Math.max(0, Math.round(costUsd * 1_000_000)),
+  };
 }
 
 function toApprovalDecision(output: unknown): ApprovalDecision {

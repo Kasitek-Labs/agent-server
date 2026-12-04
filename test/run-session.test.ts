@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { BudgetExceededError } from "kasitek-agent-runtime";
+import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
 import { EngineRunSession, type EngineRunSessionClient } from "../packages/core/src/engine-run-session.js";
 import type { EngineLease, EngineStepRecord } from "../packages/core/src/engine-client.js";
 
@@ -16,6 +18,8 @@ class FakeClient implements EngineRunSessionClient {
   completed = 0;
   failed = 0;
   suspended: string[] = [];
+  charged: Array<{ tokens: number; costMicros: number }> = [];
+  chargeExceeded = false;
 
   async getStep(_id: string, key: string) {
     return this.steps.get(key) ?? null;
@@ -29,6 +33,10 @@ class FakeClient implements EngineRunSessionClient {
   async runSessionComplete() { this.completed += 1; return {}; }
   async runSessionFail() { this.failed += 1; return {}; }
   async runSessionSuspend(_lease: EngineLease, opId: string) { this.suspended.push(opId); return {}; }
+  async charge(_lease: EngineLease, tokens: number, costMicros: number) {
+    this.charged.push({ tokens, costMicros });
+    return { budget_exceeded: this.chargeExceeded };
+  }
 }
 
 describe("EngineRunSession", () => {
@@ -61,4 +69,20 @@ describe("EngineRunSession", () => {
     await session.fail({ code: "X", message: "x", retryable: false });
     expect(client.failed).toBe(1);
   });
+
+  it("charges model usage and stops when the engine budget is exceeded", async () => {
+    const client = new FakeClient();
+    client.chargeExceeded = true;
+    const session = new EngineRunSession(client, lease, 10);
+    const adapter = new EngineExecutionAdapter(session);
+
+    await expect(
+      adapter.executeStep(
+        { opId: "model-1", runId: "run-1", turn: 1, kind: "model" },
+        async () => ({ usage: { totalTokens: 25, costUsd: 0.5 } }),
+      ),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(client.charged).toEqual([{ tokens: 25, costMicros: 500_000 }]);
+  });
+
 });

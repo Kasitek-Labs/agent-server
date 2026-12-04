@@ -22,7 +22,7 @@ afterAll(async () => {
   if (db) await db.pool.end();
 });
 
-async function seedRun(): Promise<{ runId: string; jobId: string }> {
+async function seedRun(options: { limits?: Record<string, unknown> } = {}): Promise<{ runId: string; jobId: string }> {
   const agentId = randomUUID();
   const versionId = randomUUID();
   const deploymentId = randomUUID();
@@ -36,7 +36,15 @@ async function seedRun(): Promise<{ runId: string; jobId: string }> {
   await db.query(
     `insert into agent_versions(id, agent_id, version, config, config_hash)
      values ($1, $2, 1, $3::jsonb, 'hash')`,
-    [versionId, agentId, JSON.stringify({ instructions: "Work.", model: { model: "scripted" } })],
+    [
+      versionId,
+      agentId,
+      JSON.stringify({
+        instructions: "Work.",
+        model: { model: "scripted" },
+        ...(options.limits ? { limits: options.limits } : {}),
+      }),
+    ],
   );
   await db.query(
     `insert into deployments(id, tenant_id, agent_id, version_id, name)
@@ -61,11 +69,19 @@ async function seedRun(): Promise<{ runId: string; jobId: string }> {
 }
 
 class RecordingSubmitter implements EngineSubmitter {
-  readonly calls: Array<{ executionId: string; runId: string }> = [];
+  readonly calls: Array<{
+    executionId: string;
+    runId: string;
+    budget?: { max_tokens?: number; max_cost_micros?: number };
+  }> = [];
   results: Array<Error | undefined> = [];
 
-  async submit(executionId: string, runId: string): Promise<unknown> {
-    this.calls.push({ executionId, runId });
+  async submit(
+    executionId: string,
+    runId: string,
+    budget?: { max_tokens?: number; max_cost_micros?: number },
+  ): Promise<unknown> {
+    this.calls.push({ executionId, runId, ...(budget ? { budget } : {}) });
     const result = this.results.shift();
     if (result) throw result;
     return { id: executionId };
@@ -158,4 +174,20 @@ describe("engine dispatcher", () => {
     );
     expect(job).toEqual({ status: "pending", lease_owner: null });
   });
+
+  it("maps agent limits to an engine budget on submit", async () => {
+    const { runId } = await seedRun({
+      limits: { maxTotalTokens: 1000, maxCostUsd: 2.5 },
+    });
+    const submitter = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls[0]?.runId).toBe(runId);
+    expect(submitter.calls[0]?.budget).toEqual({
+      max_tokens: 1000,
+      max_cost_micros: 2_500_000,
+    });
+  });
+
 });
