@@ -509,6 +509,36 @@ describe("agent server", () => {
     expect(run.body.run.status).toBe("cancelled");
   });
 
+  it("clears pending approval when a waiting run is cancelled", async () => {
+    await start([{ toolCalls: [{ callId: "cancel-approval", name: "slow_approval", arguments: {} }] }]);
+    const tool: ToolConfig = {
+      name: "slow_approval",
+      description: "Needs approval",
+      kind: "echo",
+      inputSchema: { type: "object", properties: {} },
+      requiresApproval: true,
+    };
+    const { deploymentId } = await createAgent("cancel-approval-agent", {
+      instructions: "Wait for approval.",
+      model: { model: "scripted" },
+      tools: [tool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "request approval",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const before = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(before.body.run.pending_approval).toBeTruthy();
+    const cancelled = await request("POST", `/v1/runs/${waiting.body.runId}/cancel`, {
+      reason: "cancel waiting run",
+    });
+    expect(cancelled.body.status).toBe("cancelled");
+    const after = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(after.body.run.status).toBe("cancelled");
+    expect(after.body.run.pending_approval).toBeNull();
+  });
+
   it("controls a persistent specialist session", async () => {
     await start([
       { content: "first specialist reply" },
