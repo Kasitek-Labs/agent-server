@@ -66,6 +66,61 @@ If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgres
 - run one live model smoke test
 - verify backup/restore procedure
 
+## Tenant quotas and throttling
+
+Quotas are optional and unlimited when unset. Set them through the admin API:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"maxAgents":100,"maxConversations":1000,"maxRuns":10000,"maxSessions":100,"maxToolCalls":50000}' \
+  "$BASE/v1/quotas"
+```
+
+Use `RATE_LIMIT_STORE=postgres` for a shared limiter across API replicas. The API
+returns `429` with `retry-after` for rate limits and `QUOTA_EXCEEDED` for quotas.
+
+## Retention and tenant data
+
+Set legal hold before an investigation:
+
+```bash
+curl -X PUT -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"enabled":true}' "$BASE/v1/tenant/legal-hold"
+```
+
+Export or delete a tenant (admin only):
+
+```bash
+curl -H "Authorization: Bearer $KEY" "$BASE/v1/tenant/export"
+curl -X DELETE -H "Authorization: Bearer $KEY" "$BASE/v1/tenant"
+```
+
+Deletion is refused for legal hold or active runs. Retention runs via
+`pnpm cleanup` or a loop with `CLEANUP_INTERVAL_MS`; it skips tenants under
+legal hold.
+
+## Dead local jobs
+
+Queue-mode jobs move to `dead` after bounded retries. Inspect and replay:
+
+```bash
+curl -H "Authorization: Bearer $KEY" "$BASE/v1/outbox?status=dead"
+curl -X POST -H "Authorization: Bearer $KEY" "$BASE/v1/outbox/<id>/replay"
+curl -X POST -H "Authorization: Bearer $KEY" "$BASE/v1/outbox/reclaim"
+```
+
+Replay resets a failed run to `accepted`; completed/cancelled runs are not
+resurrected. Reclaim releases expired running claims for another worker.
+
+## Stuck approvals
+
+Engine-mode approvals are written to a durable outbox. Inspect and replay:
+
+```bash
+curl -H "Authorization: Bearer $KEY" "$BASE/v1/approval-outbox?status=failed"
+curl -X POST -H "Authorization: Bearer $KEY" "$BASE/v1/approval-outbox/<id>/replay"
+```
+
 ## Retention
 
 Define retention for conversations, runs, events, sessions, and engine journals.

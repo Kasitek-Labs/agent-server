@@ -1,6 +1,10 @@
 import type { Database } from "../../../packages/db/src/db.js";
 import type { LocalRunExecutor } from "../../../packages/core/src/executor.js";
-import type { ServerTracer } from "../../../packages/core/src/telemetry.js";
+import {
+  createTraceparent,
+  parseTraceparent,
+  type ServerTracer,
+} from "../../../packages/core/src/telemetry.js";
 
 export class LocalWorker {
   private stopping = false;
@@ -80,21 +84,59 @@ export class LocalWorker {
     );
     if (!job) return false;
     this.activeJobId = job.id;
-    const span = this.tracer?.startSpan("worker.job", {
-      workerId: this.workerId,
-      runId: job.run_id,
-      attempt: job.attempts,
-    });
+    const trace = await this.db.one<{ traceparent: string | null }>(
+      `select input->>'traceparent' as traceparent from runs where id = $1`,
+      [job.run_id],
+    );
+    const span = this.tracer?.startSpan(
+      "worker.job",
+      { workerId: this.workerId, runId: job.run_id, attempt: job.attempts },
+      parseTraceparent(trace?.traceparent ?? undefined),
+    );
+    const controller = new AbortController();
+    const claim = { jobId: job.id, workerId: this.workerId, attempt: job.attempts };
     const heartbeat = setInterval(() => {
       void this.db.query(
         `update outbox_jobs set lease_expires_at = now() + interval '30 seconds', updated_at = now()
-         where id = $1 and status = 'running' and lease_owner = $2`,
-        [job.id, this.workerId],
+         where id = $1 and status = 'running' and lease_owner = $2 and attempts = $3`,
+        [job.id, this.workerId, job.attempts],
       ).catch(() => undefined);
     }, 10_000);
     (heartbeat as unknown as { unref?: () => void }).unref?.();
+    const monitor = setInterval(() => {
+      void this.db
+        .one<{ status: string; lease_owner: string | null; attempts: number }>(
+          `select status, lease_owner, attempts from outbox_jobs where id = $1`,
+          [job.id],
+        )
+        .then((row) => {
+          if (
+            !row ||
+            row.status !== "running" ||
+            row.lease_owner !== this.workerId ||
+            row.attempts !== job.attempts
+          ) {
+            controller.abort("run claim lost");
+          }
+        })
+        .catch(() => undefined);
+    }, 1_000);
+    (monitor as unknown as { unref?: () => void }).unref?.();
+    const ownsClaim = async (): Promise<boolean> => {
+      const row = await this.db.one(
+        `select 1 as ok from outbox_jobs
+         where id = $1 and status = 'running' and lease_owner = $2 and attempts = $3`,
+        [job.id, this.workerId, job.attempts],
+      );
+      return Boolean(row);
+    };
     try {
-      await this.executor.executeRun(job.run_id);
+      await this.executor.executeRun(job.run_id, undefined, {
+        claim,
+        signal: controller.signal,
+        ...(span ? { traceparent: createTraceparent(span.traceId, span.spanId) } : {}),
+      });
+      if (!(await ownsClaim())) return true;
       const run = await this.db.one<{ status: string }>(`select status from runs where id = $1`, [job.run_id]);
       if (run?.status === "failed" && job.attempts < 3) {
         await this.db.query(
@@ -112,26 +154,76 @@ export class LocalWorker {
           `update outbox_jobs
            set status = 'pending', lease_owner = null, lease_expires_at = null,
              available_at = now() + ($2 || ' seconds')::interval, updated_at = now()
-           where id = $1`,
-          [job.id, job.attempts],
+           where id = $1 and lease_owner = $3 and attempts = $4`,
+          [job.id, job.attempts, this.workerId, job.attempts],
         );
+      } else if (run?.status === "failed") {
+        await this.markDead(job.id, job.run_id, job.attempts, "retry_exhausted");
       } else {
         await this.db.query(
-          `update outbox_jobs set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now() where id = $1`,
-          [job.id],
+          `update outbox_jobs
+           set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now()
+           where id = $1 and lease_owner = $2 and attempts = $3 and status = 'running'`,
+          [job.id, this.workerId, job.attempts],
         );
       }
     } catch (error) {
-      await this.db.query(
-        `update outbox_jobs set status = 'failed', lease_owner = null, lease_expires_at = null, updated_at = now() where id = $1`,
-        [job.id],
-      );
-      throw error;
+      if (await ownsClaim()) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (job.attempts < 3) {
+          await this.db.query(
+            `update runs set status = 'retrying', error = $2::jsonb, updated_at = now()
+             where id = $1 and status not in ('completed', 'failed', 'cancelled')`,
+            [job.run_id, JSON.stringify({ code: "WORKER_ERROR", message })],
+          );
+          await this.db.query(
+            `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+             select tenant_id, id, conversation_id, 'run.retrying',
+                    jsonb_build_object('attempt', $2::int, 'reason', 'worker_error', 'message', $3::text)
+             from runs where id = $1`,
+            [job.run_id, job.attempts, message],
+          );
+          await this.db.query(
+            `update outbox_jobs
+             set status = 'pending', lease_owner = null, lease_expires_at = null,
+                 available_at = now() + ($2 || ' seconds')::interval, updated_at = now()
+             where id = $1 and lease_owner = $3 and attempts = $4 and status = 'running'`,
+            [job.id, job.attempts, this.workerId, job.attempts],
+          );
+        } else {
+          await this.markDead(job.id, job.run_id, job.attempts, message);
+        }
+      }
+      return true;
     } finally {
       clearInterval(heartbeat);
+      clearInterval(monitor);
       span?.end();
     }
     return true;
+  }
+
+  private async markDead(jobId: string, runId: string, attempt: number, message: string): Promise<void> {
+    await this.db.query(
+      `update outbox_jobs
+       set status = 'dead', lease_owner = null, lease_expires_at = null,
+           last_error = $4, updated_at = now()
+       where id = $1 and lease_owner = $2 and attempts = $3 and status = 'running'`,
+      [jobId, this.workerId, attempt, message],
+    );
+    await this.db.query(
+      `update runs
+       set status = 'failed', error = $2::jsonb, updated_at = now()
+       where id = $1 and status not in ('completed', 'failed', 'cancelled')`,
+      [runId, JSON.stringify({ code: "DEAD_LETTER", message })],
+    );
+    await this.db.query(
+      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+       select tenant_id, id, conversation_id, 'run.dead_letter',
+              jsonb_build_object('attempt', $2::int, 'message', $3::text)
+       from runs where id = $1`,
+      [runId, attempt, message],
+    );
   }
 
   /**

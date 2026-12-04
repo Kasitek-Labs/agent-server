@@ -43,14 +43,17 @@ export function assertSafeToolUrl(raw: string, allowedHosts?: readonly string[])
     throw new Error(`Tool URL must use http or https: ${raw}`);
   }
   const host = url.hostname.toLowerCase();
+  if (allowedHosts && allowedHosts.length > 0) {
+    if (!allowedHosts.includes(host)) {
+      throw new Error(`Tool URL host is not in the allowlist: ${host}`);
+    }
+    return url;
+  }
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || host === "[::1]") {
     throw new Error(`Tool URL target is not allowed: ${host}`);
   }
   if (isPrivateIpv4(host)) {
     throw new Error(`Tool URL target is not allowed: ${host}`);
-  }
-  if (allowedHosts && allowedHosts.length > 0 && !allowedHosts.includes(host)) {
-    throw new Error(`Tool URL host is not in the allowlist: ${host}`);
   }
   return url;
 }

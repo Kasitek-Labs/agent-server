@@ -14,7 +14,16 @@ export default tseslint.config(
   {
     files: ["scripts/**/*.mjs", "sdk/typescript/test/**/*.mjs"],
     languageOptions: {
-      globals: { console: "readonly", Response: "readonly" },
+      globals: {
+        console: "readonly",
+        Response: "readonly",
+        ReadableStream: "readonly",
+        TextEncoder: "readonly",
+        process: "readonly",
+        performance: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+      },
     },
   },
   {

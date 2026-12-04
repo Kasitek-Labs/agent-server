@@ -622,6 +622,142 @@
           }
         }
       }
+    },
+    "/v1/approval-outbox": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval outbox entries"
+          }
+        }
+      }
+    },
+    "/v1/approval-outbox/{id}/replay": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replayed"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/quotas": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Tenant quota"
+          }
+        }
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Quota updated"
+          },
+          "400": {
+            "description": "Invalid quota"
+          }
+        }
+      }
+    },
+    "/v1/outbox": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Outbox jobs"
+          }
+        }
+      }
+    },
+    "/v1/outbox/{id}/replay": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replayed"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/outbox/reclaim": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Reclaimed expired claims"
+          }
+        }
+      }
+    },
+    "/v1/tenant": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Tenant"
+          }
+        }
+      },
+      "delete": {
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "409": {
+            "description": "Legal hold or active runs"
+          }
+        }
+      }
+    },
+    "/v1/tenant/export": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Tenant export"
+          }
+        }
+      }
+    },
+    "/v1/tenant/legal-hold": {
+      "put": {
+        "responses": {
+          "200": {
+            "description": "Legal hold updated"
+          }
+        }
+      }
     }
   }
 }

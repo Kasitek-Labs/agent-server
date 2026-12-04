@@ -5,7 +5,7 @@ import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClient, EngineWorker } from "../../../packages/core/src/engine-executor.js";
 
 const config = configFromEnv();
-const db = createDatabase(config.databaseUrl);
+const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 const client = createEngineClient(config);
 const executor = new LocalRunExecutor({ db, config, modelFactory: createDefaultModelFactory(config) });

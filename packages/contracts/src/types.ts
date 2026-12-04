@@ -15,6 +15,7 @@ export interface ToolConfig {
   execute?: ToolDefinition["execute"];
   url?: string;
   method?: "POST" | "GET";
+  allowedHosts?: readonly string[];
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
   timeoutMs?: number;

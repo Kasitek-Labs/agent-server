@@ -5,10 +5,10 @@ import { buildApp } from "./app.js";
 import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "../../worker/src/worker.js";
-import { createConsoleTracer } from "../../../packages/core/src/telemetry.js";
+import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
 
 const config = configFromEnv();
-const db = createDatabase(config.databaseUrl);
+const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 await migrate(db);
 await seedIdentity(db, {
   tenantId: config.tenantId,
@@ -18,7 +18,7 @@ await seedIdentity(db, {
   apiKey: config.apiKey,
 });
 
-const tracer = process.env.OTEL_TRACES === "console" ? createConsoleTracer("agent-server") : undefined;
+const tracer = tracerFromEnv();
 const app = buildApp({
   db,
   config,

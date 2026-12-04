@@ -2,7 +2,7 @@ import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
 import { seedIdentity } from "../../../packages/core/src/auth.js";
 const config = configFromEnv();
-const db = createDatabase(config.databaseUrl);
+const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 await migrate(db);
 await seedIdentity(db, {
   tenantId: config.tenantId,

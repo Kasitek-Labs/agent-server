@@ -22,13 +22,15 @@
 |---|---|
 | Cross-tenant reads/writes | Server-side tenant resolution; tenant-scoped queries; tests |
 | Stolen API key | Hashed keys, revocation/rotation, rate limits |
-| Secret leakage in logs/events | `redactSecrets` before logging/event persistence |
+| Secret leakage in logs/events | `redactSecrets` before logging/event persistence; values resolved only at execution time |
 | SSRF through HTTP tools | `assertSafeToolUrl`; block localhost/private/link-local ranges |
 | Prompt injection via tool output | tool results wrapped as `trust: "untrusted"`; runtime treats as data |
 | Unauthorized tools | required grants and approval policy |
 | Replay side effects | engine step journal and fencing; tool idempotency at provider |
 | Duplicate requests | scoped idempotency keys |
 | Runaway usage | budgets, rate limits, body limits |
+| Duplicate external effects | tool-effect ledger, provider idempotency, approvals |
+| Provider outage | timeout, bounded retries, circuit breaker, optional fallback |
 
 ## Assumptions
 

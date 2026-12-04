@@ -189,7 +189,7 @@ describe("engine dispatcher", () => {
       `select status from outbox_jobs where id = $1`,
       [jobId],
     );
-    expect(job?.status).toBe("failed");
+    expect(job?.status).toBe("dead");
     const run = await db.one<{ status: string; error: { code: string } }>(
       `select status, error from runs where id = $1`,
       [runId],
