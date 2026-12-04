@@ -159,10 +159,11 @@ export class EngineWorker {
     private readonly db: Database,
     private readonly executor: LocalRunExecutor,
     private readonly workerId: string,
+    private readonly leaseWaitMs = 25_000,
   ) {}
 
   async runOnce(): Promise<boolean> {
-    const lease = await this.client.runSessionLease(this.workerId, 30_000);
+    const lease = await this.client.runSessionLease(this.workerId, 30_000, this.leaseWaitMs);
     if (!lease) return false;
     const execution = await this.client.get(lease.execution_id);
     const input = execution.input as { runId?: string } | null;
