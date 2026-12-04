@@ -1,37 +1,71 @@
 groups:
-  - name: kasitek-engine
+  - name: kasitek-api
     rules:
-      - alert: EngineOutboxBacklog
-        expr: kasitek_queue_depth > 100
+      - alert: KasitekApiErrorRate
+        expr: rate(kasitek_http_errors_total[5m]) / clamp_min(rate(kasitek_http_requests_total[5m]), 0.001) > 0.02
         for: 10m
         labels: { severity: warning }
         annotations:
-          summary: Engine submission backlog is growing
+          summary: API 5xx/4xx rate is above 2%
 
-      - alert: EngineSubmitFailures
-        expr: increase(kasitek_runs_total{status="failed"}[5m]) > 0
+      - alert: KasitekApiBusy
+        expr: increase(kasitek_http_busy_total[5m]) > 0
         for: 5m
-        labels: { severity: critical }
-        annotations:
-          summary: Runs are failing after engine submission
-
-      - alert: EngineLeaseExpiry
-        expr: increase(engine_leases_total[5m]) == 0 and kasitek_queue_depth > 0
-        for: 10m
         labels: { severity: warning }
         annotations:
-          summary: Queued runs are not being leased
+          summary: API concurrency limit is rejecting requests
 
-      - alert: EngineBudgetExhaustion
-        expr: increase(kasitek_runs_total{status="failed"}[15m]) > 5
-        for: 15m
-        labels: { severity: warning }
-        annotations:
-          summary: Elevated run failures; check budget exhaustion by tenant
-
-      - alert: EngineTenantThrottling
-        expr: increase(kasitek_http_requests_total[5m]) > 0
+      - alert: KasitekTenantThrottling
+        expr: increase(kasitek_http_rate_limited_total[5m]) + increase(kasitek_http_quota_rejected_total[5m]) > 0
         for: 5m
         labels: { severity: info }
         annotations:
-          summary: Request rate is active; verify per-tenant limits
+          summary: Tenant rate limit or quota is rejecting traffic
+
+  - name: kasitek-queue
+    rules:
+      - alert: KasitekQueueAgeHigh
+        expr: kasitek_queue_oldest_pending_seconds > 300
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Oldest pending run is older than 5 minutes
+
+      - alert: KasitekDeadJobs
+        expr: kasitek_dead_jobs > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Dead outbox jobs need replay or repair
+
+      - alert: KasitekExpiredLeases
+        expr: kasitek_expired_leases > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Expired worker/dispatcher leases are not being reclaimed
+
+  - name: kasitek-approvals
+    rules:
+      - alert: KasitekPendingApprovals
+        expr: kasitek_pending_approvals > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Approvals have been pending for 15 minutes
+
+  - name: kasitek-providers
+    rules:
+      - alert: KasitekProviderFailures
+        expr: rate(kasitek_provider_failures_total[5m]) / clamp_min(rate(kasitek_provider_requests_total[5m]), 0.001) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: Provider failure rate is above 5%
+
+      - alert: KasitekProviderCircuitOpen
+        expr: increase(kasitek_provider_circuit_opens_total[10m]) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Provider circuit opened; check fallback capacity

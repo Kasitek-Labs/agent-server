@@ -1,0 +1,12 @@
+create index if not exists agents_tenant on agents(tenant_id);
+    create index if not exists deployments_tenant on deployments(tenant_id);
+    create index if not exists tools_tenant on tools(tenant_id);
+    create index if not exists conversations_tenant on conversations(tenant_id);
+    create index if not exists runs_tenant on runs(tenant_id, created_at);
+    create index if not exists run_events_tenant on run_events(tenant_id, id);
+    create index if not exists sessions_tenant on sessions(tenant_id);
+    create index if not exists api_keys_tenant on api_keys(tenant_id);
+    create index if not exists api_keys_expiry on api_keys(tenant_id, expires_at);
+    create index if not exists secret_refs_tenant on secret_refs(tenant_id);
+    create index if not exists outbox_jobs_tenant on outbox_jobs(tenant_id, status);
+    create index if not exists tool_effects_tenant on tool_effects(tenant_id, scope);

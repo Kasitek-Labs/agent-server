@@ -10,15 +10,21 @@ import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../.
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
-import {
-  createEngineClientForTenant,
-  resolveEngineApproval,
-} from "../../../packages/core/src/engine-executor.js";
+import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
-import { FixedWindowRateLimiter } from "../../../packages/core/src/rate-limit.js";
+import { FixedWindowRateLimiter, PgRateLimiter, type RateLimiter } from "../../../packages/core/src/rate-limit.js";
+import { QuotaExceededError, checkQuota } from "../../../packages/core/src/quotas.js";
 import { redactSecrets } from "../../../packages/core/src/security.js";
-import type { ServerSpan, ServerTracer } from "../../../packages/core/src/telemetry.js";
-import { PgToolEffectStore } from "../../../packages/core/src/tool-effects.js";
+import {
+  createSpanId,
+  createTraceId,
+  createTraceparent,
+  parseTraceparent,
+  type ServerSpan,
+  type ServerTracer,
+} from "../../../packages/core/src/telemetry.js";
+import { PgToolEffectStore, toolEffectMetrics } from "../../../packages/core/src/tool-effects.js";
+import { providerMetrics } from "../../../packages/core/src/resilience.js";
 import { bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
 import { cancelDescendantSessions } from "../../../packages/core/src/cancellation.js";
 import {
@@ -190,7 +196,7 @@ async function sessionHandle(
     version.config.tools ?? [],
     [],
     undefined,
-    new PgToolEffectStore(deps.db, auth.tenantId),
+    new PgToolEffectStore(deps.db, auth.tenantId, { owner: sessionId }),
   );
   const port = createSessionPort({
     model,
@@ -226,10 +232,44 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     throw new Error("UI_SESSION_SECRET (32+ characters) is required in production");
   }
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
+  app.server.requestTimeout = deps.config.requestTimeoutMs ?? 30_000;
+  app.server.headersTimeout = deps.config.requestTimeoutMs ?? 30_000;
+  app.server.timeout = deps.config.requestTimeoutMs ?? 30_000;
+  app.server.maxRequestsPerSocket = deps.config.maxRequestsPerSocket ?? 1_000;
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ error: redactSecrets(error instanceof Error ? error.message : String(error)) }, "request failed");
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode === 413) {
+      reply.code(413).send({
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: "Request body exceeds the configured limit",
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (statusCode && statusCode >= 400 && statusCode < 500) {
+      reply.code(statusCode).send({
+        error: {
+          code: "REQUEST_ERROR",
+          message: redactSecrets(error instanceof Error ? error.message : String(error)),
+          requestId: request.id,
+        },
+      });
+      return;
+    }
     reply.code(500).send({
-      error: { code: "INTERNAL_ERROR", message: "Internal server error", requestId: request.id },
+      error: {
+        code: "INTERNAL_ERROR",
+        message:
+          process.env.NODE_ENV === "production"
+            ? "Internal server error"
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        requestId: request.id,
+      },
     });
   });
   (app as unknown as { db: Database }).db = deps.db;
@@ -241,19 +281,53 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
     logger: app.log,
   });
-  const limiter = new FixedWindowRateLimiter();
+  const limiter: RateLimiter =
+    (deps.config.rateLimitStore ?? "memory") === "postgres"
+      ? new PgRateLimiter(deps.db)
+      : new FixedWindowRateLimiter();
   const uiLoginLimiter = new FixedWindowRateLimiter();
-  const metrics = { requests: 0, errors: 0, durationMs: 0, sseConnections: 0 };
+  const maxConcurrentRequests = deps.config.maxConcurrentRequests ?? 200;
+  let activeRequests = 0;
+  const metrics = {
+    requests: 0,
+    errors: 0,
+    durationMs: 0,
+    sseConnections: 0,
+    rateLimited: 0,
+    quotaRejected: 0,
+    busy: 0,
+  };
   const requestSpans = new WeakMap<object, ServerSpan>();
-  app.addHook("onRequest", async (request) => {
+  const annotateRequest = (request: FastifyRequest, key: string, value: string): void => {
+    requestSpans.get(request)?.setAttribute(key, value);
+  };
+  app.addHook("onRequest", async (request, reply) => {
     metrics.requests += 1;
-    const span = deps.tracer?.startSpan("http.request", {
-      method: request.method,
-      url: request.url,
-    });
+    if (activeRequests >= maxConcurrentRequests) {
+      metrics.busy += 1;
+      reply.code(503).send({
+        error: { code: "SERVER_BUSY", message: "Too many concurrent requests" },
+      });
+      return;
+    }
+    activeRequests += 1;
+    (request as unknown as { activeCounted?: boolean }).activeCounted = true;
+    const incoming = typeof request.headers.traceparent === "string"
+      ? parseTraceparent(request.headers.traceparent)
+      : undefined;
+    const traceId = incoming?.traceId ?? createTraceId();
+    const span = deps.tracer?.startSpan(
+      "http.request",
+      { method: request.method, url: request.url },
+      { traceId, ...(incoming?.parentSpanId ? { parentSpanId: incoming.parentSpanId } : {}) },
+    );
+    request.headers.traceparent = createTraceparent(traceId, span?.spanId ?? createSpanId());
     if (span) requestSpans.set(request, span);
   });
   app.addHook("onResponse", async (request, reply) => {
+    if ((request as unknown as { activeCounted?: boolean }).activeCounted) {
+      activeRequests = Math.max(0, activeRequests - 1);
+    }
     metrics.durationMs += reply.elapsedTime;
     if (reply.statusCode >= 400) metrics.errors += 1;
     const span = requestSpans.get(request);
@@ -274,6 +348,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   }, 3_600_000);
   (uiSessionCleanup as unknown as { unref?: () => void }).unref?.();
   app.addHook("onClose", async () => clearInterval(uiSessionCleanup));
+
+  const quotaRejected = (reply: FastifyReply, error: QuotaExceededError) => {
+    metrics.quotaRejected += 1;
+    reply.code(429);
+    return {
+      error: {
+        code: "QUOTA_EXCEEDED",
+        message: error.message,
+        resource: error.resource,
+        limit: error.limit,
+      },
+    };
+  };
 
   app.get("/ui", async (_request, reply) => {
     applyUiSecurityHeaders(reply);
@@ -397,22 +484,51 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select status, count(*)::text as count from runs where tenant_id = $1 group by status`,
       [auth.tenantId],
     );
-    const [queue, conversations, sessions] = await Promise.all([
+    const [queue, conversations, sessions, queueStats, approvals, toolEffects, deadJobs, expiredLeases] = await Promise.all([
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from sessions where tenant_id = $1`, [auth.tenantId]),
+      deps.db.one<{ age: string }>(`select coalesce(max(extract(epoch from now() - created_at)), 0)::text as age from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from approval_outbox where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.query<{ status: string; count: string }>(`select status, count(*)::text as count from tool_effects where tenant_id = $1 group by status`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'dead'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'running' and lease_expires_at < now()`, [auth.tenantId]),
     ]);
     const lines = [
       "# HELP kasitek_runs_total Runs by status",
       "# TYPE kasitek_runs_total gauge",
       ...runs.map((row) => `kasitek_runs_total{status="${row.status}"} ${row.count}`),
       `kasitek_queue_depth ${queue?.count ?? "0"}`,
+      `kasitek_queue_oldest_pending_seconds ${queueStats?.age ?? "0"}`,
+      `kasitek_pending_approvals ${approvals?.count ?? "0"}`,
+      `kasitek_dead_jobs ${deadJobs?.count ?? "0"}`,
+      `kasitek_expired_leases ${expiredLeases?.count ?? "0"}`,
+      ...toolEffects.map((row) => `kasitek_tool_effects{status="${row.status}"} ${row.count}`),
       `kasitek_conversations ${conversations?.count ?? "0"}`,
       `kasitek_sessions ${sessions?.count ?? "0"}`,
       `kasitek_http_requests_total ${metrics.requests}`,
       `kasitek_http_errors_total ${metrics.errors}`,
+      `kasitek_http_rate_limited_total ${metrics.rateLimited}`,
+      `kasitek_http_quota_rejected_total ${metrics.quotaRejected}`,
+      `kasitek_http_busy_total ${metrics.busy}`,
+      `kasitek_http_active_requests ${activeRequests}`,
       `kasitek_http_duration_ms_sum ${metrics.durationMs}`,
       `kasitek_sse_connections ${metrics.sseConnections}`,
+      `kasitek_tool_effect_claims_total ${toolEffectMetrics.claims}`,
+      `kasitek_tool_effect_replays_total ${toolEffectMetrics.replays}`,
+      `kasitek_tool_effect_stale_reclaims_total ${toolEffectMetrics.staleReclaims}`,
+      `kasitek_tool_effect_failures_total ${toolEffectMetrics.failures}`,
+      `kasitek_tool_effect_latency_ms_avg ${
+        toolEffectMetrics.latencySamples === 0
+          ? 0
+          : (toolEffectMetrics.latencyMsTotal / toolEffectMetrics.latencySamples).toFixed(2)
+      }`,
+      `kasitek_provider_requests_total ${providerMetrics.requests}`,
+      `kasitek_provider_failures_total ${providerMetrics.failures}`,
+      `kasitek_provider_retries_total ${providerMetrics.retries}`,
+      `kasitek_provider_timeouts_total ${providerMetrics.timeouts}`,
+      `kasitek_provider_circuit_opens_total ${providerMetrics.circuitOpens}`,
+      `kasitek_provider_fallbacks_total ${providerMetrics.fallbacks}`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -426,11 +542,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!request.url.startsWith("/v1/")) return;
     await requireAuth(request, reply);
     if (!request.auth) return;
-    const result = limiter.check(
+    const result = await limiter.check(
       `${request.auth.tenantId}:${request.auth.principalId}`,
       deps.config.rateLimitPerMinute,
     );
+    reply.header("x-ratelimit-remaining", String(result.remaining));
     if (!result.allowed) {
+      metrics.rateLimited += 1;
       reply.header("retry-after", String(result.retryAfterSeconds));
       reply.code(429).send({
         error: { code: "RATE_LIMITED", message: "Too many requests", retryAfterSeconds: result.retryAfterSeconds },
@@ -438,8 +556,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
   });
 
-  app.post("/v1/agents", async (request) => {
+  app.post("/v1/agents", async (request, reply) => {
     const auth = request.auth!;
+    try {
+      await checkQuota(deps.db, auth.tenantId, "agents");
+    } catch (error) {
+      if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
+      throw error;
+    }
     const body = request.body as AgentBody;
     if (!body?.name) {
       return { error: { code: "INVALID_AGENT", message: "name is required" } };
@@ -823,8 +947,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!body?.name || !body.provider || !body.reference) {
       return { error: { code: "INVALID_SECRET_REF", message: "name, provider, and reference are required" } };
     }
-    if (body.provider !== "env") {
-      return { error: { code: "UNSUPPORTED_SECRET_PROVIDER", message: "V1 supports only env secret references" } };
+    if (!["env", "file", "vault"].includes(body.provider)) {
+      return { error: { code: "UNSUPPORTED_SECRET_PROVIDER", message: "provider must be env, file, or vault" } };
     }
     const id = randomUUID();
     await deps.db.query(
@@ -850,6 +974,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.post("/v1/conversations/:id/sessions", async (request, reply) => {
     const auth = request.auth!;
+    try {
+      await checkQuota(deps.db, auth.tenantId, "sessions");
+    } catch (error) {
+      if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
+      throw error;
+    }
     const { id } = request.params as { id: string };
     const body = request.body as { agentId?: string; message?: string };
     if (!body?.agentId || !body.message?.trim()) {
@@ -929,6 +1059,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.get("/v1/sessions/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
+    annotateRequest(request, "sessionId", id);
     const row = await deps.db.one<{ descriptor: AgentSessionDescriptor; conversation_id: string | null }>(
       `select descriptor, conversation_id from sessions where session_id = $1 and tenant_id = $2`,
       [id, auth.tenantId],
@@ -944,6 +1075,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.post("/v1/sessions/:id/messages", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
+    annotateRequest(request, "sessionId", id);
     const body = request.body as { content?: string };
     if (!body?.content?.trim()) {
       reply.code(400);
@@ -1050,6 +1182,306 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { sessionId: id, status: "cancelled" };
   });
 
+  app.get("/v1/quotas", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return {
+      quota: await deps.db.one(
+        `select max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at
+         from tenant_quotas where tenant_id = $1`,
+        [auth.tenantId],
+      ) ?? null,
+    };
+  });
+
+  app.put("/v1/quotas", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const value = (key: string): number | null => {
+      const raw = body[key];
+      if (raw === undefined || raw === null) return null;
+      const number = Number(raw);
+      if (!Number.isInteger(number) || number < 0) throw new Error(`${key} must be a non-negative integer`);
+      return number === 0 ? null : number;
+    };
+    let limits: Record<string, number | null>;
+    try {
+      limits = {
+        max_agents: value("maxAgents"),
+        max_conversations: value("maxConversations"),
+        max_runs: value("maxRuns"),
+        max_sessions: value("maxSessions"),
+        max_tool_calls: value("maxToolCalls"),
+      };
+    } catch (error) {
+      reply.code(400);
+      return { error: { code: "INVALID_QUOTA", message: error instanceof Error ? error.message : String(error) } };
+    }
+    const saved = await deps.db.one(
+      `insert into tenant_quotas(tenant_id, max_agents, max_conversations, max_runs, max_sessions, max_tool_calls)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (tenant_id) do update
+         set max_agents = excluded.max_agents,
+             max_conversations = excluded.max_conversations,
+             max_runs = excluded.max_runs,
+             max_sessions = excluded.max_sessions,
+             max_tool_calls = excluded.max_tool_calls,
+             updated_at = now()
+       returning max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at`,
+      [
+        auth.tenantId,
+        limits.max_agents,
+        limits.max_conversations,
+        limits.max_runs,
+        limits.max_sessions,
+        limits.max_tool_calls,
+      ],
+    );
+    await audit(deps.db, auth, "quota.update", "tenant_quota", auth.tenantId, limits);
+    return { quota: saved };
+  });
+
+  app.get("/v1/outbox", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const query = request.query as { status?: string };
+    return {
+      jobs: await deps.db.query(
+        `select id, run_id, status, attempts, lease_owner, lease_expires_at,
+                available_at, created_at, updated_at
+         from outbox_jobs
+         where tenant_id = $1 and ($2::text is null or status = $2)
+         order by id desc limit 200`,
+        [auth.tenantId, query.status ?? null],
+      ),
+    };
+  });
+
+  app.post("/v1/outbox/:id/replay", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const replayed = await deps.db.tx(async (client) => {
+      const job = await client.query<{ run_id: string }>(
+        `update outbox_jobs
+         set status = 'pending', attempts = 0, lease_owner = null,
+             lease_expires_at = null, last_error = null, available_at = now(), updated_at = now()
+         where id = $1 and tenant_id = $2 and status in ('dead', 'failed')
+         returning run_id`,
+        [id, auth.tenantId],
+      );
+      if (job.rows.length === 0) return undefined;
+      await client.query(
+        `update runs
+         set status = 'accepted', error = null, updated_at = now()
+         where id = $1 and status = 'failed'`,
+        [job.rows[0]!.run_id],
+      );
+      return job.rows[0];
+    });
+    if (!replayed) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "replayable outbox job not found" } };
+    }
+    await audit(deps.db, auth, "outbox.replay", "outbox_job", id);
+    return { id, runId: replayed.run_id, status: "pending" };
+  });
+
+  app.post("/v1/outbox/reclaim", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const jobs = await deps.db.query<{ run_id: string }>(
+      `update outbox_jobs
+       set status = 'pending', lease_owner = null, lease_expires_at = null,
+           last_error = null, available_at = now(), updated_at = now()
+       where tenant_id = $1 and status = 'running'
+         and lease_expires_at is not null and lease_expires_at < now()
+       returning run_id`,
+      [auth.tenantId],
+    );
+    for (const job of jobs) {
+      await deps.db.query(
+        `update runs set status = 'retrying', updated_at = now()
+         where id = $1 and status = 'running'`,
+        [job.run_id],
+      );
+    }
+    await audit(deps.db, auth, "outbox.reclaim", "outbox_job", undefined, { count: jobs.length });
+    return { reclaimed: jobs.length };
+  });
+
+  app.get("/v1/approval-outbox", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const query = request.query as { status?: string };
+    return {
+      entries: await deps.db.query(
+        `select id, run_id, op_id, status, attempts, available_at, last_error, created_at, updated_at
+         from approval_outbox
+         where tenant_id = $1 and ($2::text is null or status = $2)
+         order by id desc limit 200`,
+        [auth.tenantId, query.status ?? null],
+      ),
+    };
+  });
+
+  app.post("/v1/approval-outbox/:id/replay", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const replayed = await deps.db.one(
+      `update approval_outbox
+       set status = 'pending', attempts = 0, available_at = now(),
+           last_error = null, updated_at = now()
+       where id = $1 and tenant_id = $2 and status in ('failed', 'pending')
+       returning id, run_id, status`,
+      [id, auth.tenantId],
+    );
+    if (!replayed) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "replayable approval outbox entry not found" } };
+    }
+    await audit(deps.db, auth, "approval.replay", "approval_outbox", id);
+    return replayed;
+  });
+
+  app.get("/v1/tenant", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return {
+      tenant: await deps.db.one(
+        `select id, name, legal_hold, created_at from tenants where id = $1`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
+  app.put("/v1/tenant/legal-hold", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as { enabled?: boolean };
+    if (typeof body?.enabled !== "boolean") {
+      reply.code(400);
+      return { error: { code: "INVALID_LEGAL_HOLD", message: "enabled must be boolean" } };
+    }
+    const tenant = await deps.db.one(
+      `update tenants set legal_hold = $2 where id = $1
+       returning id, legal_hold`,
+      [auth.tenantId, body.enabled],
+    );
+    await audit(deps.db, auth, "tenant.legal_hold", "tenant", auth.tenantId, { enabled: body.enabled });
+    return { tenant };
+  });
+
+  app.get("/v1/tenant/export", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const limit = Math.min(Math.max(Number((request.query as { limit?: string }).limit ?? 1000), 1), 5000);
+    const tables: Array<[string, string]> = [
+      ["agents", `select * from agents where tenant_id = $1 order by created_at limit $2`],
+      ["agentVersions", `select av.* from agent_versions av join agents a on a.id = av.agent_id where a.tenant_id = $1 order by av.created_at limit $2`],
+      ["deployments", `select * from deployments where tenant_id = $1 order by created_at limit $2`],
+      ["tools", `select * from tools where tenant_id = $1 order by created_at limit $2`],
+      ["toolVersions", `select tv.* from tool_versions tv join tools t on t.id = tv.tool_id where t.tenant_id = $1 order by tv.created_at limit $2`],
+      ["conversations", `select * from conversations where tenant_id = $1 order by created_at limit $2`],
+      ["messages", `select m.* from messages m join conversations c on c.id = m.conversation_id where c.tenant_id = $1 order by m.sequence limit $2`],
+      ["runs", `select * from runs where tenant_id = $1 order by created_at limit $2`],
+      ["runEvents", `select * from run_events where tenant_id = $1 order by id limit $2`],
+      ["runApprovals", `select * from run_approvals where tenant_id = $1 order by created_at limit $2`],
+      ["sessions", `select * from sessions where tenant_id = $1 order by updated_at limit $2`],
+      ["sessionMessages", `select sm.* from session_messages sm join sessions s on s.session_id = sm.session_id where s.tenant_id = $1 order by sm.sequence limit $2`],
+      ["sessionState", `select ss.* from session_state ss join sessions s on s.session_id = ss.session_id where s.tenant_id = $1 limit $2`],
+      ["outboxJobs", `select * from outbox_jobs where tenant_id = $1 order by id limit $2`],
+      ["approvalOutbox", `select * from approval_outbox where tenant_id = $1 order by id limit $2`],
+      ["toolEffects", `select * from tool_effects where tenant_id = $1 order by updated_at limit $2`],
+      ["runIdempotency", `select * from run_idempotency where tenant_id = $1 order by created_at limit $2`],
+      ["auditLog", `select * from audit_log where tenant_id = $1 order by id limit $2`],
+      ["secretRefs", `select * from secret_refs where tenant_id = $1 order by name limit $2`],
+      ["toolSecretRefs", `select tsr.* from tool_secret_refs tsr join tools t on t.id = tsr.tool_id where t.tenant_id = $1 limit $2`],
+      ["uiSessions", `select id, tenant_id, principal_id, role, expires_at, created_at, last_used_at from ui_sessions where tenant_id = $1 order by created_at limit $2`],
+      ["quotas", `select * from tenant_quotas where tenant_id = $1 limit $2`],
+    ];
+    const data: Record<string, unknown[]> = {};
+    for (const [name, sql] of tables) {
+      try {
+        data[name] = await deps.db.query(sql, [auth.tenantId, limit]);
+      } catch (error) {
+        reply.code(500);
+        return {
+          error: {
+            code: "EXPORT_FAILED",
+            table: name,
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    }
+    await audit(deps.db, auth, "tenant.export", "tenant", auth.tenantId);
+    return { tenantId: auth.tenantId, exportedAt: new Date().toISOString(), limit, data };
+  });
+
+  app.delete("/v1/tenant", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const tenant = await deps.db.one<{ legal_hold: boolean }>(
+      `select legal_hold from tenants where id = $1`,
+      [auth.tenantId],
+    );
+    if (!tenant) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "tenant not found" } };
+    }
+    if (tenant.legal_hold) {
+      reply.code(409);
+      return { error: { code: "LEGAL_HOLD", message: "tenant is under legal hold" } };
+    }
+    const active = await deps.db.one<{ count: string }>(
+      `select count(*)::text as count from runs
+       where tenant_id = $1 and status in ('accepted', 'queued', 'running', 'waiting', 'retrying', 'paused')`,
+      [auth.tenantId],
+    );
+    if (Number(active?.count ?? 0) > 0) {
+      reply.code(409);
+      return { error: { code: "ACTIVE_RUNS", message: "tenant has active runs" } };
+    }
+    await deps.db.query(`delete from tenants where id = $1`, [auth.tenantId]);
+    return { deleted: true, tenantId: auth.tenantId };
+  });
+
   app.get("/v1/audit", async (request, reply) => {
     const auth = request.auth!;
     if (auth.role !== "admin") {
@@ -1067,6 +1499,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.post("/v1/conversations", async (request, reply) => {
     const auth = request.auth!;
+    try {
+      await checkQuota(deps.db, auth.tenantId, "conversations");
+    } catch (error) {
+      if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
+      throw error;
+    }
     const body = request.body as { deploymentId?: string };
     if (!body?.deploymentId) {
       reply.code(400);
@@ -1124,6 +1562,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       );
       if (existing) return { runId: existing.run_id, idempotent: true };
     }
+    try {
+      await checkQuota(deps.db, auth.tenantId, "runs");
+    } catch (error) {
+      if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
+      throw error;
+    }
 
     const deployment = await deps.db.one<{ id: string; version_id: string }>(
       `select id, version_id from deployments
@@ -1153,7 +1597,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
           id,
           conversation.active_agent_id,
           deployment.version_id,
-          JSON.stringify({ prompt: body.content!.trim() }),
+          JSON.stringify({
+            prompt: body.content!.trim(),
+            ...(typeof request.headers.traceparent === "string"
+              ? { traceparent: request.headers.traceparent }
+              : {}),
+          }),
           body.idempotencyKey ?? null,
         ],
       );
@@ -1274,8 +1723,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [id],
       );
       await client.query(
-        `update outbox_jobs set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now()
-         where run_id = $1 and status = 'pending'`,
+        `update outbox_jobs
+         set status = 'cancelled', lease_owner = null, lease_expires_at = null, updated_at = now()
+         where run_id = $1 and status in ('pending', 'running')`,
         [id],
       );
       return true;
@@ -1284,7 +1734,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "RUN_TERMINAL", message: "run finished before cancellation", status: run.status } };
     }
-    await executor.cancelRun(id, reason);
+    if (deps.config.executionMode === "engine") {
+      await createEngineClientForTenant(deps.config, auth.tenantId).cancel(id, reason);
+    } else {
+      await executor.cancelRun(id, reason);
+    }
     await cancelDescendantSessions(deps.db, run, reason);
     await audit(deps.db, auth, "run.cancel", "run", id, { reason });
     return { runId: id, status: "cancelled" };
@@ -1308,6 +1762,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
     const decision = { approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) };
+    const pending = run.pending_approval as { opId?: string } | null;
+    if (deps.config.executionMode === "engine" && !pending?.opId) {
+      reply.code(409);
+      return { error: { code: "NO_PENDING_APPROVAL", message: "run has no pending approval" } };
+    }
     const approval = await deps.db.tx(async (client) => {
       const updated = await client.query<{ id: string }>(
         `update run_approvals set status = $2, decision = $3::jsonb, updated_at = now()
@@ -1315,19 +1774,23 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
          returning id`,
         [id, body.approved ? "approved" : "denied", JSON.stringify(decision)],
       );
-      return updated.rows[0];
+      const row = updated.rows[0];
+      if (row && deps.config.executionMode === "engine" && pending?.opId) {
+        await client.query(
+          `insert into approval_outbox(tenant_id, run_id, op_id, decision)
+           values ($1, $2, $3, $4::jsonb)
+           on conflict (run_id, op_id) do nothing`,
+          [auth.tenantId, id, pending.opId, JSON.stringify(decision)],
+        );
+      }
+      return row;
     });
     if (!approval) {
       reply.code(409);
       return { error: { code: "APPROVAL_NOT_PENDING", message: "run has no pending approval" } };
     }
     if (deps.config.executionMode === "engine") {
-      const pending = run.pending_approval as { opId?: string } | null;
-      if (!pending?.opId) {
-        reply.code(409);
-        return { error: { code: "NO_PENDING_APPROVAL", message: "run has no pending approval" } };
-      }
-      await resolveEngineApproval(deps.config, auth.tenantId, id, pending.opId, body.approved, body.reason);
+      await audit(deps.db, auth, "run.approve", "run", id, { approved: body.approved, dispatch: "outbox" });
       return { runId: id, status: "resuming" };
     }
     await executor.resumeRun(id, decision);

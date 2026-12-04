@@ -5,6 +5,7 @@ const state = {
   deploymentId: null,
   conversationId: null,
   runId: null,
+  oldestSequence: null,
 };
 const $ = (id) => document.getElementById(id);
 const status = (text) => { $("status").textContent = text; };
@@ -93,8 +94,9 @@ function renderTranscript(messages) {
 
 async function refresh() {
   if (!state.conversationId) return;
-  const conversation = await api("GET", `/v1/conversations/${state.conversationId}`);
+  const conversation = await api("GET", `/v1/conversations/${state.conversationId}?limit=100`);
   renderTranscript(conversation.messages);
+  state.oldestSequence = conversation.messages?.[0]?.sequence ?? null;
   const tree = await api("GET", `/v1/conversations/${state.conversationId}/tree`);
   $("tree").textContent = tree.sessions.length
     ? tree.sessions.map((s) => `${s.status}  ${s.mode}  ${s.agentId}  ${s.sessionId}`).join("\n")
@@ -102,7 +104,28 @@ async function refresh() {
   if (state.runId) {
     const run = await api("GET", `/v1/runs/${state.runId}`);
     status(`run ${state.runId}: ${run.run.status}`);
+    const events = await api("GET", `/v1/runs/${state.runId}/events`);
+    $("runEvents").textContent = events.events
+      .slice(-20)
+      .map((event) => `${event.id} ${event.type}`)
+      .join("\n");
   }
+}
+
+async function loadOlder() {
+  if (!state.conversationId || !state.oldestSequence) return status("No older messages to load.");
+  const older = await api("GET", `/v1/conversations/${state.conversationId}?limit=100&before=${state.oldestSequence}`);
+  if (!older.messages?.length) return status("No older messages.");
+  state.oldestSequence = older.messages[0].sequence;
+  const fragment = document.createDocumentFragment();
+  for (const message of older.messages) {
+    const div = document.createElement("div");
+    div.className = `msg ${message.role || ""}`;
+    div.textContent = `${message.role || "message"}: ${message.content || ""}`;
+    fragment.appendChild(div);
+  }
+  $("transcript").prepend(fragment);
+  status(`loaded ${older.messages.length} older messages`);
 }
 
 async function pollRun() {
@@ -167,6 +190,29 @@ $("loadIds").onclick = async () => {
   } catch (error) { status(`error: ${error.message}`); }
 };
 $("refresh").onclick = () => refresh().catch((error) => status(`error: ${error.message}`));
+$("loadOlder").onclick = () => loadOlder().catch((error) => status(`error: ${error.message}`));
+$("listDead").onclick = async () => {
+  try {
+    const jobs = await api("GET", "/v1/outbox?status=dead");
+    $("adminStatus").textContent = jobs.jobs.length
+      ? jobs.jobs.map((job) => `${job.id} run=${job.run_id} attempts=${job.attempts} error=${job.last_error || ""}`).join("\n")
+      : "No dead jobs.";
+  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
+};
+$("reclaim").onclick = async () => {
+  try {
+    const result = await api("POST", "/v1/outbox/reclaim", {});
+    $("adminStatus").textContent = `reclaimed ${result.reclaimed} expired jobs`;
+  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
+};
+$("replayJob").onclick = async () => {
+  const id = $("jobId").value.trim();
+  if (!id) return $("adminStatus").textContent = "Enter a job ID.";
+  try {
+    await api("POST", `/v1/outbox/${encodeURIComponent(id)}/replay`, {});
+    $("adminStatus").textContent = `replayed job ${id}`;
+  } catch (error) { $("adminStatus").textContent = `error: ${error.message}`; }
+};
 $("approve").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: true }); await pollRun(); } };
 $("deny").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/approve`, { approved: false }); await pollRun(); } };
 $("cancelRun").onclick = async () => { if (state.runId) { await api("POST", `/v1/runs/${state.runId}/cancel`, { reason: "UI cancel" }); await pollRun(); } };

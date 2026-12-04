@@ -1,0 +1,98 @@
+{
+  "title": "Kasitek Agent Server",
+  "uid": "kasitek-agent-server",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "tenant",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+        "query": "label_values(kasitek_runs_total, tenant)",
+        "includeAll": true,
+        "multi": true
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Queue depth",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "targets": [{ "expr": "kasitek_queue_depth{tenant=~\"$tenant\"}", "legendFormat": "{{tenant}}" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Oldest pending job (seconds)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "targets": [{ "expr": "kasitek_queue_oldest_pending_seconds{tenant=~\"$tenant\"}" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Dead jobs",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "targets": [{ "expr": "sum(kasitek_dead_jobs{tenant=~\"$tenant\"})" }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Pending approvals",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "targets": [{ "expr": "kasitek_pending_approvals{tenant=~\"$tenant\"}" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HTTP error rate",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "targets": [
+        { "expr": "rate(kasitek_http_errors_total[5m]) / clamp_min(rate(kasitek_http_requests_total[5m]), 1)" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Provider failures / timeouts",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "targets": [
+        { "expr": "rate(kasitek_provider_failures_total[5m])", "legendFormat": "failures" },
+        { "expr": "rate(kasitek_provider_timeouts_total[5m])", "legendFormat": "timeouts" },
+        { "expr": "rate(kasitek_provider_circuit_opens_total[5m])", "legendFormat": "circuit opens" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Tool-effect latency",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "targets": [{ "expr": "kasitek_tool_effect_latency_ms_avg" }]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Tool-effect reclaims / failures",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "targets": [
+        { "expr": "rate(kasitek_tool_effect_stale_reclaims_total[5m])", "legendFormat": "stale reclaims" },
+        { "expr": "rate(kasitek_tool_effect_failures_total[5m])", "legendFormat": "failures" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Throttling and quota rejections",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "targets": [
+        { "expr": "rate(kasitek_http_rate_limited_total[5m])", "legendFormat": "rate limited" },
+        { "expr": "rate(kasitek_http_quota_rejected_total[5m])", "legendFormat": "quota rejected" },
+        { "expr": "rate(kasitek_http_busy_total[5m])", "legendFormat": "busy" }
+      ]
+    }
+  ]
+}

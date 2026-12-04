@@ -25,10 +25,19 @@ import { createEngineClient } from "./engine-executor.js";
 import { EngineSessionPort } from "./engine-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
-import type { RunExecutor } from "./run-executor.js";
+import {
+  RunClaimLostError,
+  WorkerCrashError,
+  type ExecuteRunOptions,
+  type RunClaim,
+  type RunExecutor,
+} from "./run-executor.js";
 import type { ServerTracer } from "./telemetry.js";
 import { redactSecrets } from "./security.js";
 import { PgToolEffectStore } from "./tool-effects.js";
+import { resolveStoredSecret } from "./secrets.js";
+import { ResilientModelProvider } from "./resilience.js";
+import { parseTraceparent } from "./telemetry.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -110,13 +119,7 @@ async function resolveSecret(
   tenantId: string,
   secretRef: string,
 ): Promise<string | undefined> {
-  const ref = await db.one<{ provider: string; reference: string }>(
-    `select provider, reference from secret_refs where id = $1 and tenant_id = $2`,
-    [secretRef, tenantId],
-  );
-  if (!ref) throw new Error(`Unknown secret ref ${secretRef}`);
-  if (ref.provider === "env") return process.env[ref.reference];
-  throw new Error(`Unsupported secret provider ${ref.provider}`);
+  return resolveStoredSecret(db, tenantId, secretRef);
 }
 
 interface ToolRow {
@@ -140,6 +143,7 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
     signingSecretRef?: string;
     retry?: { maxAttempts?: number; backoffMs?: number };
     idempotencyHeader?: string;
+    allowedHosts?: string[];
     mcp?: ToolConfig["mcp"];
   };
   const policy = (row.policy ?? {}) as { requiresApproval?: boolean; timeoutMs?: number };
@@ -160,6 +164,7 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
     ...(extra.signingSecretRef ? { signingSecretRef: extra.signingSecretRef, signingSecret: await resolveSecret(db, tenantId, extra.signingSecretRef) } : {}),
     ...(extra.retry ? { retry: extra.retry } : {}),
     ...(extra.idempotencyHeader ? { idempotencyHeader: extra.idempotencyHeader } : {}),
+    ...(extra.allowedHosts ? { allowedHosts: extra.allowedHosts } : {}),
     ...(row.kind === "mcp" ? { mcp: extra.mcp } : {}),
   };
 }
@@ -206,16 +211,35 @@ async function loadTools(
   return inline;
 }
 
+function isWorkerCrashError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (current instanceof WorkerCrashError) return true;
+    if (
+      current instanceof Error &&
+      (current.name === "WorkerCrashError" || /simulated worker crash/i.test(current.message))
+    ) return true;
+    current = current instanceof Error ? (current as Error & { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export class LocalRunExecutor implements RunExecutor {
   private readonly controllers = new Map<string, AbortController>();
 
   constructor(private readonly options: ExecutorOptions) {}
 
-  async executeRun(runId: string, executionAdapter?: ExecutionAdapter): Promise<void> {
+  async executeRun(
+    runId: string,
+    executionAdapter?: ExecutionAdapter,
+    options: ExecuteRunOptions = {},
+  ): Promise<void> {
     const { db } = this.options;
     const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     if (!run) throw new Error(`Unknown run ${runId}`);
     if (["completed", "failed", "cancelled", "handoff"].includes(run.status)) return;
+    const claim = options.claim;
+    if (claim && !(await this.claimValid(claim))) throw new RunClaimLostError(runId);
 
     const conversation = await db.one<{ id: string; active_agent_id: string; parent_agent_id: string | null }>(
       `select id, active_agent_id, parent_agent_id from conversations where id = $1 and tenant_id = $2`,
@@ -234,24 +258,39 @@ export class LocalRunExecutor implements RunExecutor {
       [run.principal_id],
     );
     const grants = principal?.grants ?? [];
-    const span = this.options.tracer?.startSpan("agent.run", {
-      runId: run.id,
-      conversationId: run.conversation_id,
-      agentId: run.agent_id,
-      tenantId: run.tenant_id,
-    });
+    const spanContext = parseTraceparent(
+      options.traceparent ??
+        (typeof run.input?.traceparent === "string" ? run.input.traceparent : undefined),
+    );
+    const span = this.options.tracer?.startSpan(
+      "agent.run",
+      {
+        runId: run.id,
+        conversationId: run.conversation_id,
+        agentId: run.agent_id,
+        tenantId: run.tenant_id,
+        executionAdapter: executionAdapter?.id ?? "local",
+        ...(run.session_id ? { sessionId: run.session_id } : {}),
+        ...(claim ? { attempt: claim.attempt } : {}),
+        ...(executionAdapter ? { engineExecutionId: run.id } : {}),
+      },
+      spanContext,
+    );
     this.options.logger?.info(
       { runId: run.id, conversationId: run.conversation_id, agentId: run.agent_id },
       "run.started",
     );
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort(options.signal?.reason);
+    if (options.signal?.aborted) controller.abort(options.signal.reason);
+    options.signal?.addEventListener("abort", onExternalAbort, { once: true });
     this.controllers.set(runId, controller);
-    await this.setRunStatus(runId, run.tenant_id, "running");
+    await this.setRunStatus(runId, run.tenant_id, "running", claim);
     const pendingEvents: Promise<unknown>[] = [];
 
     try {
       const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
-      const effectStore = new PgToolEffectStore(db, run.tenant_id);
+      const effectStore = new PgToolEffectStore(db, run.tenant_id, { owner: run.id });
       const targetConfigs = new Map<string, LoadedAgent>();
       for (const delegate of version.config.delegates ?? []) {
         const target = await loadLatestAgent(db, run.tenant_id, delegate.agentId);
@@ -259,6 +298,25 @@ export class LocalRunExecutor implements RunExecutor {
       }
 
       const model = await this.options.modelFactory(version.config, run.tenant_id);
+      if (model instanceof ResilientModelProvider) {
+        model.setBudgetGuard(async () => {
+          const row = await db.one<{ state: { counters?: Record<string, number> } | null }>(
+            `select state from runs where id = $1`,
+            [run.id],
+          );
+          const counters = row?.state?.counters ?? {};
+          const limits = version.config.limits as Record<string, unknown> | undefined;
+          if (
+            typeof limits?.maxTotalTokens === "number" &&
+            (counters.totalTokens ?? 0) >= limits.maxTotalTokens
+          ) return false;
+          if (
+            typeof limits?.maxCostUsd === "number" &&
+            (counters.costUsd ?? 0) >= limits.maxCostUsd
+          ) return false;
+          return true;
+        });
+      }
       const sessionStore = new PgAgentSessionStore(db, run.tenant_id, run.conversation_id);
       const targetDefinitions: Record<string, AgentDefinition> = {};
       for (const [agentId, target] of targetConfigs) {
@@ -274,7 +332,13 @@ export class LocalRunExecutor implements RunExecutor {
       }
 
       const onEvent = (event: RunEvent) => {
-        pendingEvents.push(this.projectRunStatus(runId, run.tenant_id, event));
+        if (
+          event.type === "run.failed" &&
+          /simulated worker crash/i.test(JSON.stringify(event))
+        ) {
+          return;
+        }
+        pendingEvents.push(this.projectRunStatus(runId, run.tenant_id, event, claim));
         if (event.type.startsWith("session.")) {
           this.options.logger?.info(
             {
@@ -289,7 +353,12 @@ export class LocalRunExecutor implements RunExecutor {
         const publicEvent = toPublicRunEvent(event);
         if (publicEvent && publicEvent.type !== "text.delta") {
           pendingEvents.push(
-            this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>),
+            this.appendEvent(
+              run,
+              publicEvent.type,
+              publicEvent as unknown as Record<string, unknown>,
+              claim,
+            ),
           );
         }
       };
@@ -347,21 +416,41 @@ export class LocalRunExecutor implements RunExecutor {
         },
       );
       span?.setAttribute("run.status", outcome.status);
-      await this.commitOutcome(run, outcome);
+      if (
+        outcome.status === "Failed" &&
+        outcome.error &&
+        /simulated worker crash/i.test(outcome.error.message)
+      ) {
+        throw new WorkerCrashError(outcome.error.message);
+      }
+      await this.commitOutcome(run, outcome, claim);
       if (run.session_id) {
         await this.commitSessionTurn(run, sessionStore, outcome);
       }
       this.options.logger?.info({ runId: run.id, status: outcome.status }, "run.finished");
     } catch (error) {
+      if (isWorkerCrashError(error)) {
+        this.options.logger?.info({ runId }, "run.worker_crash");
+        throw error;
+      }
+      if (error instanceof RunClaimLostError || (claim && !(await this.claimValid(claim)))) {
+        this.options.logger?.info({ runId, workerId: claim?.workerId }, "run.claim_lost");
+        return;
+      }
+      if (controller.signal.aborted) {
+        this.options.logger?.info({ runId }, "run.aborted");
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       span?.setAttribute("run.status", "failed");
       await db.query(
         `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
         [runId, JSON.stringify({ code: "EXECUTION_FAILED", message })],
       );
-      await this.appendEvent(run, "run.failed", { message });
+      await this.appendEvent(run, "run.failed", { message }, claim);
     } finally {
       await Promise.allSettled(pendingEvents);
+      options.signal?.removeEventListener("abort", onExternalAbort);
       span?.end();
       this.controllers.delete(runId);
     }
@@ -384,7 +473,7 @@ export class LocalRunExecutor implements RunExecutor {
       tools,
       [],
       undefined,
-      new PgToolEffectStore(db, run.tenant_id),
+      new PgToolEffectStore(db, run.tenant_id, { owner: run.id }),
     );
     const runtime = createAgentRuntime({
       model,
@@ -405,7 +494,22 @@ export class LocalRunExecutor implements RunExecutor {
     this.controllers.get(runId)?.abort(reason);
   }
 
-  private async projectRunStatus(runId: string, tenantId: string, event: RunEvent): Promise<void> {
+  private async claimValid(claim: RunClaim): Promise<boolean> {
+    const row = await this.options.db.one(
+      `select 1 as ok from outbox_jobs
+       where id = $1 and status = 'running' and lease_owner = $2
+         and attempts = $3 and lease_expires_at > now()`,
+      [claim.jobId, claim.workerId, claim.attempt],
+    );
+    return Boolean(row);
+  }
+
+  private async projectRunStatus(
+    runId: string,
+    tenantId: string,
+    event: RunEvent,
+    claim?: RunClaim,
+  ): Promise<void> {
     const status =
       event.type === "run.started" ? "running" :
       event.type === "run.waiting" ? "waiting" :
@@ -414,10 +518,21 @@ export class LocalRunExecutor implements RunExecutor {
       event.type === "run.failed" ? "failed" :
       event.type === "run.cancelled" ? "cancelled" :
       event.type === "run.handoff" ? "handoff" : undefined;
-    if (status) await this.setRunStatus(runId, tenantId, status);
+    if (!status) return;
+    try {
+      await this.setRunStatus(runId, tenantId, status, claim);
+    } catch (error) {
+      if (!(error instanceof RunClaimLostError)) throw error;
+    }
   }
 
-  private async setRunStatus(runId: string, tenantId: string, status: string): Promise<void> {
+  private async setRunStatus(
+    runId: string,
+    tenantId: string,
+    status: string,
+    claim?: RunClaim,
+  ): Promise<void> {
+    if (claim && !(await this.claimValid(claim))) throw new RunClaimLostError(runId);
     await this.options.db.query(
       `update runs set status = $3, updated_at = now()
        where id = $1 and tenant_id = $2
@@ -426,8 +541,14 @@ export class LocalRunExecutor implements RunExecutor {
     );
   }
 
-  private async appendEvent(run: RunRow, type: string, data: Record<string, unknown>): Promise<void> {
+  private async appendEvent(
+    run: RunRow,
+    type: string,
+    data: Record<string, unknown>,
+    claim?: RunClaim,
+  ): Promise<void> {
     const safe = JSON.parse(redactSecrets(JSON.stringify(data))) as Record<string, unknown>;
+    if (claim && !(await this.claimValid(claim))) return;
     await this.options.db.query(
       `insert into run_events(tenant_id, run_id, conversation_id, type, data)
        values ($1, $2, $3, $4, $5::jsonb)`,
@@ -502,13 +623,27 @@ export class LocalRunExecutor implements RunExecutor {
     await store.update(descriptor);
   }
 
-  private async commitOutcome(run: RunRow, outcome: RunOutcome): Promise<void> {
+  private async commitOutcome(
+    run: RunRow,
+    outcome: RunOutcome,
+    claim?: RunClaim,
+  ): Promise<void> {
     const { db } = this.options;
     const status = outcome.status.toLowerCase();
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
     const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
     const committed = await db.tx(async (client) => {
+      if (claim) {
+        const held = await client.query(
+          `select 1 as ok from outbox_jobs
+           where id = $1 and status = 'running' and lease_owner = $2
+             and attempts = $3 and lease_expires_at > now()
+           for update`,
+          [claim.jobId, claim.workerId, claim.attempt],
+        );
+        if (held.rows.length === 0) throw new RunClaimLostError(run.id);
+      }
       const updated = await client.query(
         `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
          pending_approval = $6::jsonb, updated_at = now()

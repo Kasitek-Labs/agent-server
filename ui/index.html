@@ -63,12 +63,31 @@
     <div class="actions">
       <button id="send">Send</button>
       <button id="refresh" class="secondary">Refresh transcript/tree</button>
+      <button id="loadOlder" class="secondary">Load older messages</button>
       <button id="approve" class="secondary">Approve waiting run</button>
       <button id="deny" class="warn">Deny waiting run</button>
       <button id="cancelRun" class="warn">Cancel run</button>
     </div>
     <div id="transcript"></div>
     <div id="tree"></div>
+    <h2>Run events</h2>
+    <div id="runEvents" class="tree"></div>
+  </section>
+
+  <section>
+    <h2>4. Dead jobs</h2>
+    <div class="row">
+      <div>
+        <label for="jobId">Job ID</label>
+        <input id="jobId" placeholder="Outbox job ID" />
+      </div>
+    </div>
+    <div class="actions">
+      <button id="listDead" class="secondary">List dead jobs</button>
+      <button id="reclaim" class="secondary">Reclaim expired</button>
+      <button id="replayJob" class="warn">Replay job</button>
+    </div>
+    <div id="adminStatus"></div>
   </section>
 </main>
 </body>

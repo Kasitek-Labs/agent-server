@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "build": "rm -rf dist && tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev:api": "tsx apps/api/src/api-main.ts",
@@ -32,7 +32,15 @@
     "generate:sdk": "node scripts/generate-sdk.mjs",
     "lint": "eslint .",
     "backup:check": "./scripts/backup-restore-check.sh",
-    "generate:openapi": "node scripts/generate-openapi.mjs"
+    "generate:openapi": "node scripts/generate-openapi.mjs",
+    "dev:engine-supervisor": "tsx apps/worker/src/engine-supervisor-main.ts",
+    "start:engine-supervisor": "node dist/apps/worker/src/engine-supervisor-main.js",
+    "dev:engine-approval-dispatcher": "tsx apps/worker/src/engine-approval-dispatcher-main.ts",
+    "start:engine-approval-dispatcher": "node dist/apps/worker/src/engine-approval-dispatcher-main.js",
+    "cleanup:loop": "tsx apps/api/src/cleanup-main.ts",
+    "smoke:compose": "./scripts/compose-smoke.sh",
+    "smoke:load": "node scripts/load-smoke.mjs",
+    "chaos:db": "./scripts/chaos-db-down.sh"
   },
   "dependencies": {
     "fastify": "^5.2.0",
@@ -46,6 +54,8 @@
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
     "eslint": "^10.16.0",
+    "openapi-fetch": "^0.17.0",
+    "openapi-typescript": "^7.13.0",
     "playwright": "^1.65.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",

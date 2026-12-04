@@ -9,7 +9,7 @@ import { createScriptedModelAdapter } from "kasitek-agent-runtime";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { EngineHttpClient } from "../packages/core/src/engine-client.js";
 import { EngineDispatcher } from "../packages/core/src/engine-dispatcher.js";
-import { createEngineClient, EngineWorker } from "../packages/core/src/engine-executor.js";
+import { EngineWorker } from "../packages/core/src/engine-executor.js";
 import { LocalRunExecutor } from "../packages/core/src/executor.js";
 import type { ModelFactory } from "../packages/core/src/runtime.js";
 import type { ServerConfig } from "../packages/core/src/config.js";

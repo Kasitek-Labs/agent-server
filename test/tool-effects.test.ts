@@ -76,6 +76,77 @@ describe("tool-boundary idempotency", () => {
     expect(row?.output.output.receipt).toBe("r-1");
   });
 
+  it("reclaims an expired in-progress claim", async () => {
+    await seedTenant();
+    const store = new PgToolEffectStore(db, "tenant-a", { owner: "worker-1", leaseMs: 1000 });
+    await db.query(
+      `insert into tool_effects(tenant_id, scope, key, status, input, lease_owner, lease_expires_at, attempts)
+       values ('tenant-a', 'slow_tool', 'run:call', 'in_progress', '{}'::jsonb,
+               'dead-worker', now() - interval '1 minute', 1)`,
+    );
+    const claim = await store.begin("slow_tool", "run:call", {});
+    expect(claim.state).toBe("new");
+    await store.complete("slow_tool", "run:call", { recovered: true });
+    const row = await db.one<{ status: string; attempts: number }>(
+      `select status, attempts from tool_effects where tenant_id = 'tenant-a' and scope = 'slow_tool'`,
+    );
+    expect(row).toMatchObject({ status: "completed", attempts: 2 });
+  });
+
+  it("recovers a claim left after provider success but before completion", async () => {
+    await seedTenant();
+    let externalEffects = 0;
+    const first = new PgToolEffectStore(db, "tenant-a", { owner: "worker-1", leaseMs: 1000 });
+    const claim = await first.begin("provider_charge", "run-crash:call", {});
+    expect(claim.state).toBe("new");
+    externalEffects += 1;
+    await db.query(
+      `update tool_effects set lease_expires_at = now() - interval '1 minute'
+       where tenant_id = 'tenant-a' and scope = 'provider_charge'`,
+    );
+    const second = new PgToolEffectStore(db, "tenant-a", { owner: "worker-2" });
+    const reclaimed = await second.begin("provider_charge", "run-crash:call", {});
+    expect(reclaimed.state).toBe("new");
+    externalEffects += 1;
+    await second.complete("provider_charge", "run-crash:call", { recovered: true });
+    expect(externalEffects).toBe(2);
+    const row = await db.one<{ status: string; attempts: number }>(
+      `select status, attempts from tool_effects where tenant_id = 'tenant-a' and scope = 'provider_charge'`,
+    );
+    expect(row).toMatchObject({ status: "completed", attempts: 2 });
+  });
+
+  it("serializes concurrent duplicates to one execution", async () => {
+    await seedTenant();
+    let executions = 0;
+    const tool: ToolConfig = {
+      name: "concurrent_charge",
+      description: "Charge once",
+      kind: "custom",
+      inputSchema: { type: "object", properties: {} },
+      async execute() {
+        executions += 1;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { receipt: "one" };
+      },
+    };
+    const agent = buildAgentDefinition(
+      "concurrent-agent",
+      { instructions: "Charge once.", model: { model: "scripted" } },
+      [tool],
+      [],
+      undefined,
+      new PgToolEffectStore(db, "tenant-a", { owner: "worker-1" }),
+    );
+    const definition = agent.tools?.[0];
+    const [first, second] = await Promise.all([
+      definition!.execute({}, context("run-concurrent", "call-1")),
+      definition!.execute({}, context("run-concurrent", "call-1")),
+    ]);
+    expect(executions).toBe(1);
+    expect(first).toEqual(second);
+  });
+
   it("retries a failed claim instead of stranding it", async () => {
     await seedTenant();
     let attempts = 0;

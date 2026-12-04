@@ -1,0 +1,92 @@
+import { readFile } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../apps/api/src/app.js";
+import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
+import { seedIdentity } from "../packages/core/src/auth.js";
+import type { ServerConfig } from "../packages/core/src/config.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required for OpenAPI tests");
+
+let db: Database;
+let app: FastifyInstance;
+
+const config: ServerConfig = {
+  port: 0,
+  databaseUrl,
+  apiKey: "test-key",
+  tenantId: "tenant-api",
+  principalId: "principal-api",
+  executionMode: "inline",
+  model: { apiKey: "", model: "scripted" },
+  workerId: "openapi-worker",
+  rateLimitPerMinute: 10_000,
+};
+
+beforeAll(async () => {
+  db = createDatabase(databaseUrl);
+  await migrate(db);
+  await resetDatabase(db);
+  await seedIdentity(db, { tenantId: "tenant-api", principalId: "principal-api", apiKey: "test-key" });
+  app = buildApp({ db, config, modelFactory: () => { throw new Error("not used"); } });
+  await app.ready();
+});
+
+afterAll(async () => {
+  if (app) await app.close();
+  if (db) await db.pool.end();
+});
+
+describe("OpenAPI contract", () => {
+  it("documents the critical public routes", async () => {
+    const spec = JSON.parse(await readFile(new URL("../docs/openapi.json", import.meta.url), "utf8")) as {
+      paths: Record<string, Record<string, unknown>>;
+    };
+    const expected: Array<[string, string]> = [
+      ["/v1/agents", "get"],
+      ["/v1/agents", "post"],
+      ["/v1/agents/{id}/deploy", "post"],
+      ["/v1/tools", "get"],
+      ["/v1/conversations", "post"],
+      ["/v1/conversations/{id}/messages", "post"],
+      ["/v1/conversations/{id}/events/stream", "get"],
+      ["/v1/runs/{id}", "get"],
+      ["/v1/runs/{id}/approve", "post"],
+      ["/v1/runs/{id}/cancel", "post"],
+      ["/v1/runs/{id}/events/stream", "get"],
+      ["/v1/tenant", "get"],
+      ["/v1/tenant/export", "get"],
+      ["/v1/tenant/legal-hold", "put"],
+      ["/v1/outbox", "get"],
+      ["/v1/outbox/{id}/replay", "post"],
+      ["/v1/outbox/reclaim", "post"],
+      ["/v1/quotas", "get"],
+      ["/v1/quotas", "put"],
+      ["/v1/approval-outbox", "get"],
+      ["/v1/approval-outbox/{id}/replay", "post"],
+      ["/ui/session", "post"],
+    ];
+    for (const [path, method] of expected) {
+      expect(spec.paths[path], path).toBeTruthy();
+      expect(spec.paths[path]![method], `${method} ${path}`).toBeTruthy();
+    }
+  });
+
+  it("keeps stable error shapes for unauthenticated and missing resources", async () => {
+    const unauthenticated = await app.inject({ method: "GET", url: "/v1/agents" });
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(unauthenticated.json()).toEqual({
+      error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" },
+    });
+
+    const missing = await app.inject({
+      method: "POST",
+      url: "/v1/runs/missing/approve",
+      headers: { authorization: "Bearer test-key" },
+      payload: { approved: true },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+  });
+});

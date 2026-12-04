@@ -122,6 +122,80 @@ describe("local worker durability", () => {
     expect(spans).toContain("worker.job");
   });
 
+  it("rejects a stale claim before it can commit", async () => {
+    const { runId, jobId } = await seedRun();
+    const stale = new LocalRunExecutor({
+      db,
+      config,
+      modelFactory: () => createScriptedModelAdapter([{ content: "stale result" }]),
+    });
+    await db.query(
+      `update outbox_jobs
+       set status = 'running', attempts = 2, lease_owner = 'worker-b',
+           lease_expires_at = now() + interval '30 seconds'
+       where id = $1`,
+      [jobId],
+    );
+    await expect(
+      stale.executeRun(runId, undefined, {
+        claim: { jobId, workerId: "worker-a", attempt: 1 },
+      }),
+    ).rejects.toThrow(/no longer owns/);
+    const run = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+    expect(run?.status).toBe("accepted");
+  });
+
+  it("aborts a running job when cancellation is recorded by another process", async () => {
+    const { runId, jobId } = await seedRun();
+    const executor = new LocalRunExecutor({
+      db,
+      config,
+      modelFactory: () => createScriptedModelAdapter([{ content: "slow", delayMs: 1_500 }]),
+    });
+    const worker = new LocalWorker(db, executor, "cancel-worker");
+    const running = worker.runOnce();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [runId]);
+    await db.query(
+      `update outbox_jobs
+       set status = 'cancelled', lease_owner = null, lease_expires_at = null, updated_at = now()
+       where id = $1`,
+      [jobId],
+    );
+    expect(await running).toBe(true);
+    const run = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+    expect(run?.status).toBe("cancelled");
+    const job = await db.one<{ status: string }>(`select status from outbox_jobs where id = $1`, [jobId]);
+    expect(job?.status).toBe("cancelled");
+  });
+
+  it("does not let a worker whose lease was reassigned commit", async () => {
+    const { runId, jobId } = await seedRun();
+    const executor = new LocalRunExecutor({
+      db,
+      config,
+      modelFactory: () => createScriptedModelAdapter([{ content: "reassigned", delayMs: 1_500 }]),
+    });
+    const worker = new LocalWorker(db, executor, "worker-a");
+    const running = worker.runOnce();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await db.query(
+      `update outbox_jobs
+       set lease_owner = 'worker-b', attempts = 2,
+           lease_expires_at = now() + interval '30 seconds', updated_at = now()
+       where id = $1`,
+      [jobId],
+    );
+    expect(await running).toBe(true);
+    const run = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+    expect(run?.status).not.toBe("completed");
+    const job = await db.one<{ status: string; lease_owner: string }>(
+      `select status, lease_owner from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job).toMatchObject({ status: "running", lease_owner: "worker-b" });
+  });
+
   it("gracefully drains the active job on shutdown", async () => {
     const { runId, jobId } = await seedRun();
     let finished = false;
@@ -175,6 +249,26 @@ describe("local worker durability", () => {
       [runId],
     );
     expect(event?.data.reason).toBe("run_failed");
+  });
+
+  it("moves a terminal failure to the dead-letter state", async () => {
+    const { runId, jobId } = await seedRun();
+    await db.query(`update outbox_jobs set attempts = 2 where id = $1`, [jobId]);
+    const stub = {
+      async executeRun() {
+        throw new Error("poison job");
+      },
+    } as unknown as LocalRunExecutor;
+    const worker = new LocalWorker(db, stub, "dead-worker");
+    expect(await worker.runOnce()).toBe(true);
+    const job = await db.one<{ status: string }>(`select status from outbox_jobs where id = $1`, [jobId]);
+    expect(job?.status).toBe("dead");
+    const run = await db.one<{ status: string; error: { code: string } }>(
+      `select status, error from runs where id = $1`,
+      [runId],
+    );
+    expect(run?.status).toBe("failed");
+    expect(run?.error.code).toBe("DEAD_LETTER");
   });
 
   it("releases the claim when graceful shutdown times out", async () => {

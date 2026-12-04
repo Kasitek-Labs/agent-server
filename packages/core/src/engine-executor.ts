@@ -160,6 +160,7 @@ export class EngineWorker {
     private readonly executor: LocalRunExecutor,
     private readonly workerId: string,
     private readonly leaseWaitMs = 25_000,
+    private readonly adapterOptions: { crashAfterSteps?: number; crashError?: () => Error } = {},
   ) {}
 
   async runOnce(): Promise<boolean> {
@@ -169,7 +170,7 @@ export class EngineWorker {
     const input = execution.input as { runId?: string } | null;
     const runId = input?.runId ?? lease.execution_id;
     const session = new EngineRunSession(this.client, lease);
-    const adapter = new EngineExecutionAdapter(session);
+    const adapter = new EngineExecutionAdapter(session, this.adapterOptions);
     session.startHeartbeat();
     try {
       await this.executor.executeRun(runId, adapter);
@@ -184,6 +185,16 @@ export class EngineWorker {
         await session.complete((run?.output ?? { status: run?.status ?? "completed" }) as JsonValue);
       }
       return true;
+    } catch (error) {
+      if (this.adapterOptions.crashAfterSteps) {
+        await session.fail({
+          code: "WORKER_CRASH",
+          message: error instanceof Error ? error.message : String(error),
+          retryable: true,
+        });
+        return true;
+      }
+      throw error;
     } finally {
       session.stopHeartbeat();
     }
@@ -206,9 +217,11 @@ export async function resolveEngineApproval(
   approved: boolean,
   reason?: string,
 ): Promise<void> {
-  await createEngineClientForTenant(config, tenantId).resolveWait(
+  const client = createEngineClientForTenant(config, tenantId);
+  const execution = await client.get(runId);
+  await client.resolveWait(
     runId,
-    opId,
+    execution.wait?.id ?? opId,
     approved
       ? { resolution: "approved", data: { approved: true, ...(reason ? { reason } : {}) } }
       : { resolution: "denied", reason: reason ?? "Denied" },

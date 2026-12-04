@@ -7,6 +7,7 @@ export interface EngineSubmitter {
     runId: string,
     budget?: EngineBudget,
     workloadVersion?: string,
+    traceparent?: string,
   ): Promise<unknown>;
   submitChild?(
     parentExecutionId: string,
@@ -14,6 +15,7 @@ export interface EngineSubmitter {
     runId: string,
     budget?: EngineBudget,
     workloadVersion?: string,
+    traceparent?: string,
   ): Promise<unknown>;
   submitChildReserved?(
     parentExecutionId: string,
@@ -21,6 +23,7 @@ export interface EngineSubmitter {
     runId: string,
     budget: EngineBudget,
     workloadVersion?: string,
+    traceparent?: string,
   ): Promise<unknown>;
   registerContract?(
     workload: string,
@@ -173,6 +176,7 @@ export class EngineDispatcher {
           job.run_id,
           metadata.budget,
           metadata.workloadVersion,
+          metadata.traceparent,
         );
       }
       await this.db.query(
@@ -186,10 +190,10 @@ export class EngineDispatcher {
       if (!isRetryable(error) || job.attempts >= this.maxAttempts) {
         await this.db.query(
           `update outbox_jobs
-           set status = 'failed', lease_owner = null, lease_expires_at = null,
-               updated_at = now()
+           set status = 'dead', lease_owner = null, lease_expires_at = null,
+               last_error = $2, updated_at = now()
            where id = $1`,
-          [job.id],
+          [job.id, error instanceof Error ? error.message : String(error)],
         );
         await this.db.query(
           `update runs
@@ -226,9 +230,10 @@ export class EngineDispatcher {
   private async loadRunMetadata(runId: string): Promise<{
     budget?: EngineBudget;
     workloadVersion: string;
+    traceparent?: string;
   }> {
-    const row = await this.db.one<{ config: unknown; version: number }>(
-      `select av.config, av.version
+    const row = await this.db.one<{ config: unknown; version: number; traceparent: string | null }>(
+      `select av.config, av.version, r.input->>'traceparent' as traceparent
        from runs r
        join agent_versions av on av.id = r.agent_version_id
        where r.id = $1`,
@@ -251,6 +256,7 @@ export class EngineDispatcher {
     return {
       ...(budget ? { budget } : {}),
       workloadVersion: String(row?.version ?? 1),
+      ...(row?.traceparent ? { traceparent: row.traceparent } : {}),
     };
   }
 

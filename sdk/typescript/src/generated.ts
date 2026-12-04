@@ -150,40 +150,78 @@ export const openapiOperations = [
     "method": "GET",
     "path": "/ui",
     "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/ui/session",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/ui/session",
+    "description": null
+  },
+  {
+    "method": "DELETE",
+    "path": "/ui/session",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/approval-outbox",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/approval-outbox/{id}/replay",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/quotas",
+    "description": null
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/quotas",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/outbox",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/outbox/{id}/replay",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/outbox/reclaim",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/tenant",
+    "description": null
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/tenant",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/tenant/export",
+    "description": null
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/tenant/legal-hold",
+    "description": null
   }
 ] as const;
 
 export type OpenAPIOperation = (typeof openapiOperations)[number];
 export type OpenAPIPath = OpenAPIOperation["path"];
-
-export interface GeneratedClientOptions {
-  baseUrl: string;
-  apiKey: string;
-  fetchImpl?: typeof fetch;
-}
-
-export class GeneratedAgentServerClient {
-  private readonly baseUrl: string;
-  private readonly apiKey: string;
-  private readonly fetchImpl: typeof fetch;
-
-  constructor(options: GeneratedClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/$/, "");
-    this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetchImpl ?? fetch;
-  }
-
-  async call(operation: OpenAPIOperation, body?: unknown): Promise<unknown> {
-    const response = await this.fetchImpl(this.baseUrl + operation.path, {
-      method: operation.method,
-      headers: {
-        authorization: `Bearer ${this.apiKey}`,
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(`agent server ${response.status}`);
-    return payload;
-  }
-}

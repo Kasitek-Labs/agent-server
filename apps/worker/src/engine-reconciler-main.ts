@@ -11,7 +11,7 @@ if (!config.engine) {
   throw new Error("ENGINE_URL is required for engine execution mode");
 }
 
-const db = createDatabase(config.databaseUrl);
+const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 
 const reconciler = new EngineReconciler(db, (tenantId) =>

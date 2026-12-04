@@ -109,11 +109,12 @@ export class EngineHttpClient {
     runId: string,
     budget?: EngineBudget,
     workloadVersion = "1",
+    traceparent?: string,
   ): Promise<EngineExecution> {
     return this.post("/v1/executions", {
       execution_id: executionId,
       workload: { name: "agent-run", version: workloadVersion },
-      input: { runId },
+      input: { runId, ...(traceparent ? { traceparent } : {}) },
       idempotency_key: runId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
       ...(budget ? { budget } : {}),
@@ -126,11 +127,12 @@ export class EngineHttpClient {
     runId: string,
     budget?: EngineBudget,
     workloadVersion = "1",
+    traceparent?: string,
   ): Promise<EngineExecution> {
     return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children`, {
       execution_id: executionId,
       workload: { name: "agent-run", version: workloadVersion },
-      input: { runId },
+      input: { runId, ...(traceparent ? { traceparent } : {}) },
       idempotency_key: executionId,
       retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
       ...(budget ? { budget } : {}),
@@ -143,12 +145,13 @@ export class EngineHttpClient {
     runId: string,
     budget: EngineBudget,
     workloadVersion = "1",
+    traceparent?: string,
   ): Promise<EngineExecution> {
     return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children/reserved`, {
       command: {
         execution_id: executionId,
         workload: { name: "agent-run", version: workloadVersion },
-        input: { runId },
+        input: { runId, ...(traceparent ? { traceparent } : {}) },
         idempotency_key: executionId,
         retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
       },
@@ -322,7 +325,7 @@ export class EngineHttpClient {
   ): Promise<unknown> {
     return this.post(
       `/v1/workloads/${encodeURIComponent(workload)}/versions/${encodeURIComponent(version)}/contract`,
-      contract,
+      { steps: [], ...contract },
     );
   }
 

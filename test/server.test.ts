@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { existsSync } from "node:fs";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -461,6 +462,9 @@ describe("agent server", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("kasitek_runs_total{status=\"completed\"} 1");
     expect(response.body).toContain("kasitek_conversations 1");
+    expect(response.body).toContain("kasitek_queue_oldest_pending_seconds");
+    expect(response.body).toContain("kasitek_pending_approvals 0");
+
   });
 
   it("creates, uses, and revokes API keys", async () => {
@@ -777,6 +781,12 @@ describe("agent server", () => {
     await start([], { rateLimitPerMinute: 1 });
     const first = await request("GET", "/v1/agents");
     expect(first.status).toBe(200);
+    const header = await app.inject({
+      method: "GET",
+      url: "/v1/agents",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(header.headers["x-ratelimit-remaining"]).toBe("0");
     const second = await request("GET", "/v1/agents");
     expect(second.status).toBe(429);
     expect(second.body.error.code).toBe("RATE_LIMITED");
@@ -855,7 +865,8 @@ describe("agent server", () => {
         inputSchema: { type: "object", properties: { value: { type: "number" } } },
         config: {
           description: "Versioned HTTP tool",
-          url: `http://127.0.0.1.nip.io:${firstAddress.port}/tool`,
+          url: `http://127.0.0.1:${firstAddress.port}/tool`,
+          allowedHosts: ["127.0.0.1"],
           secretRef: secret.body.id,
           signingSecretRef: secret.body.id,
           retry: { maxAttempts: 2, backoffMs: 5 },
@@ -872,12 +883,14 @@ describe("agent server", () => {
       const conversation1 = await createConversation(agent.deploymentId);
       const run1 = await request("POST", `/v1/conversations/${conversation1}/messages`, { content: "v1" });
       expect(run1.body.status).toBe("completed");
+      process.env.TOOL_TEST_TOKEN = "tool-secret-rotated";
 
       const v2 = await request("POST", `/v1/tools/${tool.body.id}/versions`, {
         schema: { type: "object", properties: { value: { type: "number" } } },
         config: {
           description: "Versioned HTTP tool",
-          url: `http://127.0.0.1.nip.io:${secondAddress.port}/tool`,
+          url: `http://127.0.0.1:${secondAddress.port}/tool`,
+          allowedHosts: ["127.0.0.1"],
           secretRef: secret.body.id,
           signingSecretRef: secret.body.id,
           idempotencyHeader: "x-idem",
@@ -902,7 +915,11 @@ describe("agent server", () => {
       expect(details.body.versions).toHaveLength(2);
       expect(seen.filter((entry) => entry.url === "v1")).toHaveLength(2);
       expect(seen.filter((entry) => entry.url === "v2")).toHaveLength(1);
-      expect(seen.every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
+      expect(seen.filter((entry) => entry.url === "v1").every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
+      expect(seen.filter((entry) => entry.url === "v2").every((entry) => entry.auth === "Bearer tool-secret-rotated")).toBe(true);
+      const v1Signature = seen.find((entry) => entry.url === "v1")?.signature;
+      const v2Signature = seen.find((entry) => entry.url === "v2")?.signature;
+      expect(v1Signature).not.toBe(v2Signature);
       expect(seen.every((entry) => Boolean(entry.idem))).toBe(true);
       expect(seen.every((entry) => Boolean(entry.signature))).toBe(true);
     } finally {
@@ -1122,6 +1139,18 @@ describe("agent server", () => {
       await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
       const transcript = await page.textContent("#transcript");
       expect(transcript).toContain("ui result");
+      await page.click("#refresh");
+      await page.waitForFunction(
+        () => document.querySelector("#runEvents")?.textContent?.includes("run.completed"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#listDead");
+      await page.waitForFunction(
+        () => document.querySelector("#adminStatus")?.textContent?.includes("No dead jobs"),
+        null,
+        { timeout: 15000 },
+      );
     } finally {
       await browser.close();
     }
@@ -1487,6 +1516,190 @@ describe("agent server", () => {
     expect(conversation.status).toBe(200);
     expect(conversation.body.messages).toHaveLength(1);
     expect(conversation.body.messages[0].content).toBe("this will fail");
+  });
+
+  it("lists and replays failed approval outbox entries", async () => {
+    await start([{ content: "approval repair run" }]);
+    const { deploymentId } = await createAgent("approval-repair-agent", {
+      instructions: "Run.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
+    const outbox = await db.one<{ id: string }>(
+      `insert into approval_outbox(tenant_id, run_id, op_id, decision, status, attempts, last_error)
+       values ('tenant-a', $1, 'approval-op', $2::jsonb, 'failed', 4, 'engine down')
+       returning id`,
+      [run.body.runId, JSON.stringify({ approved: true })],
+    );
+    const listed = await request("GET", "/v1/approval-outbox?status=failed");
+    expect(listed.status).toBe(200);
+    expect(listed.body.entries.some((entry: { id: string }) => entry.id === outbox!.id)).toBe(true);
+    const replayed = await request("POST", `/v1/approval-outbox/${outbox!.id}/replay`, {});
+    expect(replayed.status).toBe(200);
+    expect(replayed.body.status).toBe("pending");
+    const row = await db.one<{ status: string; attempts: number; last_error: string | null }>(
+      `select status, attempts, last_error from approval_outbox where id = $1`,
+      [outbox!.id],
+    );
+    expect(row).toMatchObject({ status: "pending", attempts: 0, last_error: null });
+  });
+
+  it("enforces tenant quotas", async () => {
+    await start([]);
+    const quota = await request("PUT", "/v1/quotas", { maxAgents: 1, maxRuns: 1 });
+    expect(quota.status).toBe(200);
+    await createAgent("quota-agent", { instructions: "One.", model: { model: "scripted" } });
+    const denied = await request("POST", "/v1/agents", {
+      name: "quota-agent-2",
+      config: { instructions: "Two.", model: { model: "scripted" } },
+    });
+    expect(denied.status).toBe(429);
+    expect(denied.body.error).toMatchObject({ code: "QUOTA_EXCEEDED", resource: "agents", limit: 1 });
+  });
+
+  it("rejects requests when the concurrency guard is saturated", async () => {
+    await start([], { maxConcurrentRequests: 0 });
+    const response = await request("GET", "/v1/agents");
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe("SERVER_BUSY");
+  });
+
+  it("rejects oversized request bodies", async () => {
+    await start([]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/agents",
+      headers: { authorization: "Bearer test-key" },
+      payload: {
+        name: "oversized",
+        config: {
+          instructions: "x".repeat(1_100_000),
+          model: { model: "scripted" },
+        },
+      },
+    });
+    expect(response.statusCode).toBe(413);
+  });
+
+  it("closes a slow client after the configured request timeout", async () => {
+    await start([], { requestTimeoutMs: 100 });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const socket = createConnection({ port: address.port, host: "127.0.0.1" });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", () => resolve());
+      socket.once("error", reject);
+    });
+    socket.write("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    const closed = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 3_000);
+      socket.once("close", () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    socket.destroy();
+    expect(closed).toBe(true);
+  });
+
+  it("keeps rate limits isolated between tenants", async () => {
+    await start([], { rateLimitPerMinute: 1 });
+    expect((await request("GET", "/v1/agents")).status).toBe(200);
+    expect((await request("GET", "/v1/agents")).status).toBe(429);
+    expect((await request("GET", "/v1/agents", undefined, "test-key-b")).status).toBe(200);
+  });
+
+  it("lists, replays, and reclaims outbox jobs", async () => {
+    await start([{ content: "outbox repair" }]);
+    const { deploymentId } = await createAgent("outbox-repair-agent", {
+      instructions: "Run.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
+    const job = await db.one<{ id: string }>(
+      `insert into outbox_jobs(tenant_id, run_id, status, attempts, last_error)
+       values ('tenant-a', $1, 'dead', 3, 'poison')
+       returning id`,
+      [run.body.runId],
+    );
+    await db.query(`update runs set status = 'failed' where id = $1`, [run.body.runId]);
+    const listed = await request("GET", "/v1/outbox?status=dead");
+    expect(listed.status).toBe(200);
+    expect(listed.body.jobs.some((entry: { id: string }) => entry.id === job!.id)).toBe(true);
+    const replayed = await request("POST", `/v1/outbox/${job!.id}/replay`, {});
+    expect(replayed.status).toBe(200);
+    expect(replayed.body.status).toBe("pending");
+    const runAfter = await request("GET", `/v1/runs/${run.body.runId}`);
+    expect(runAfter.body.run.status).toBe("accepted");
+
+    const running = await db.one<{ id: string }>(
+      `insert into outbox_jobs(tenant_id, run_id, status, attempts, lease_owner, lease_expires_at)
+       values ('tenant-a', $1, 'running', 1, 'dead-worker', now() - interval '1 minute')
+       returning id`,
+      [run.body.runId],
+    );
+    const reclaimed = await request("POST", "/v1/outbox/reclaim", {});
+    expect(reclaimed.status).toBe(200);
+    expect(reclaimed.body.reclaimed).toBeGreaterThanOrEqual(1);
+    const row = await db.one<{ status: string }>(`select status from outbox_jobs where id = $1`, [running!.id]);
+    expect(row?.status).toBe("pending");
+  });
+
+  it("exports tenant data, honors legal hold, and deletes tenant data", async () => {
+    await start([{ content: "tenant data" }], { executionMode: "queue" });
+    const { deploymentId } = await createAgent("tenant-export-agent", {
+      instructions: "Run.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "active",
+    });
+    const exported = await request("GET", "/v1/tenant/export");
+    expect(exported.status).toBe(200);
+    expect(exported.body.data.agents).toHaveLength(1);
+    expect(exported.body.data.conversations).toHaveLength(1);
+
+    const hold = await request("PUT", "/v1/tenant/legal-hold", { enabled: true });
+    expect(hold.status).toBe(200);
+    const blockedByHold = await request("DELETE", "/v1/tenant");
+    expect(blockedByHold.status).toBe(409);
+    expect(blockedByHold.body.error.code).toBe("LEGAL_HOLD");
+    await request("PUT", "/v1/tenant/legal-hold", { enabled: false });
+
+    const blockedByRun = await request("DELETE", "/v1/tenant");
+    expect(blockedByRun.status).toBe(409);
+    expect(blockedByRun.body.error.code).toBe("ACTIVE_RUNS");
+
+    await request("POST", `/v1/runs/${accepted.body.runId}/cancel`, { reason: "done" });
+    const deleted = await request("DELETE", "/v1/tenant");
+    expect(deleted.status).toBe(200);
+    const after = await request("GET", "/v1/agents");
+    expect(after.status).toBe(401);
+  });
+
+  it("propagates W3C trace context into the run", async () => {
+    await start([{ content: "traced" }]);
+    const { deploymentId } = await createAgent("trace-agent", {
+      instructions: "Trace.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const traceId = "0123456789abcdef0123456789abcdef";
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/conversations/${conversationId}/messages`,
+      headers: {
+        authorization: "Bearer test-key",
+        traceparent: `00-${traceId}-0123456789abcdef-01`,
+      },
+      payload: { content: "trace this" },
+    });
+    const runId = response.json().runId as string;
+    const run = await request("GET", `/v1/runs/${runId}`);
+    expect(run.body.run.input.traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`));
   });
 
   it("enforces tenant isolation", async () => {

@@ -27,9 +27,19 @@ export interface ServerConfig {
     apiKey: string;
     baseUrl?: string;
     model: string;
+    timeoutMs?: number;
+    maxRetries?: number;
+    fallbackModel?: string;
+    circuitFailureThreshold?: number;
+    circuitCooldownMs?: number;
   };
   workerId: string;
   rateLimitPerMinute: number;
+  rateLimitStore: "memory" | "postgres";
+  maxConcurrentRequests: number;
+  maxRequestsPerSocket: number;
+  requestTimeoutMs: number;
+  dbPoolMax: number;
   engine?: EngineConnectionConfig;
   /** Per-tenant engine deployments; falls back to `engine` when absent. */
   engines?: Record<string, EngineConnectionConfig>;
@@ -49,11 +59,24 @@ const envSchema = z.object({
   EXECUTION_MODE: z.enum(["inline", "queue", "engine"]).default("inline"),
   OPENAI_API_KEY: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional(),
-  OPENAI_BASE_URL: z.string().url().optional(),
+  OPENAI_BASE_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
   OPENAI_MODEL: z.string().min(1).optional(),
+  MODEL_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  MODEL_MAX_RETRIES: z.coerce.number().int().nonnegative().default(1),
+  MODEL_FALLBACK: z.string().min(1).optional(),
+  MODEL_CIRCUIT_FAILURES: z.coerce.number().int().positive().default(5),
+  MODEL_CIRCUIT_COOLDOWN_MS: z.coerce.number().int().positive().default(30_000),
   KASIAI_MODEL: z.string().min(1).optional(),
   WORKER_ID: z.string().min(1).optional(),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().nonnegative().default(600),
+  RATE_LIMIT_STORE: z.enum(["memory", "postgres"]).default("memory"),
+  MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(200),
+  MAX_REQUESTS_PER_SOCKET: z.coerce.number().int().positive().default(1000),
+  REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  DB_POOL_MAX: z.coerce.number().int().positive().default(10),
   ENGINE_URL: z.string().url().optional(),
   ENGINE_TOKEN: z.string().optional(),
   ENGINE_TENANT_ID: z.string().min(1).optional(),
@@ -92,9 +115,19 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
       apiKey: parsed.OPENAI_API_KEY ?? parsed.OPENROUTER_API_KEY ?? "",
       ...(baseUrl ? { baseUrl } : {}),
       model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "openrouter/free",
+      timeoutMs: parsed.MODEL_TIMEOUT_MS,
+      maxRetries: parsed.MODEL_MAX_RETRIES,
+      ...(parsed.MODEL_FALLBACK ? { fallbackModel: parsed.MODEL_FALLBACK } : {}),
+      circuitFailureThreshold: parsed.MODEL_CIRCUIT_FAILURES,
+      circuitCooldownMs: parsed.MODEL_CIRCUIT_COOLDOWN_MS,
     },
     workerId: parsed.WORKER_ID ?? `worker-${process.pid}`,
     rateLimitPerMinute: parsed.RATE_LIMIT_PER_MINUTE,
+    rateLimitStore: parsed.RATE_LIMIT_STORE,
+    maxConcurrentRequests: parsed.MAX_CONCURRENT_REQUESTS,
+    maxRequestsPerSocket: parsed.MAX_REQUESTS_PER_SOCKET,
+    requestTimeoutMs: parsed.REQUEST_TIMEOUT_MS,
+    dbPoolMax: parsed.DB_POOL_MAX,
     ...(parsed.ENGINE_URL
       ? {
           engine: {

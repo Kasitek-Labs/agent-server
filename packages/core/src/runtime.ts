@@ -16,6 +16,7 @@ import {
 } from "kasitek-agent-runtime";
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
+import { createResilientModelProvider } from "./resilience.js";
 import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
 import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
@@ -27,10 +28,19 @@ export type ModelFactory = (
 
 export function createDefaultModelFactory(config: ServerConfig): ModelFactory {
   return () =>
-    createOpenAICompatibleFetchAdapter({
-      apiKey: config.model.apiKey,
-      ...(config.model.baseUrl ? { baseUrl: config.model.baseUrl } : {}),
-    });
+    createResilientModelProvider(
+      createOpenAICompatibleFetchAdapter({
+        apiKey: config.model.apiKey,
+        ...(config.model.baseUrl ? { baseUrl: config.model.baseUrl } : {}),
+      }),
+      {
+        timeoutMs: config.model.timeoutMs,
+        maxRetries: config.model.maxRetries,
+        ...(config.model.fallbackModel ? { fallbackModel: config.model.fallbackModel } : {}),
+        circuitFailureThreshold: config.model.circuitFailureThreshold,
+        circuitCooldownMs: config.model.circuitCooldownMs,
+      },
+    );
 }
 
 function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDefinition {
@@ -46,6 +56,10 @@ function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDe
       const key = ctx.idempotencyKey ?? `${ctx.runId}:${ctx.callId}`;
       const claim = await effectStore.begin(tool.name, key, args as JsonValue);
       if (claim.state === "completed") return claim.output;
+      const heartbeat = setInterval(() => {
+        void effectStore.renew(tool.name, key).catch(() => undefined);
+      }, 30_000);
+      (heartbeat as unknown as { unref?: () => void }).unref?.();
       try {
         const output = await invokeTool(tool, args, ctx);
         await effectStore.complete(tool.name, key, output);
@@ -53,6 +67,8 @@ function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDe
       } catch (error) {
         await effectStore.fail(tool.name, key, error instanceof Error ? error.message : String(error));
         throw error;
+      } finally {
+        clearInterval(heartbeat);
       }
     },
   };
@@ -70,7 +86,7 @@ async function invokeTool(
         throw new Error(`MCP tool "${tool.name}" must be resolved by the MCP adapter`);
       }
       if (!tool.url) throw new Error(`HTTP tool "${tool.name}" requires a url`);
-      const target = assertSafeToolUrl(tool.url);
+      const target = assertSafeToolUrl(tool.url, tool.allowedHosts);
       const body = JSON.stringify(args);
       const timestamp = String(Date.now());
       const signature = tool.signingSecret

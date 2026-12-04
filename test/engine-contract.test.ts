@@ -45,6 +45,9 @@ describe("engine worker contract", () => {
     try {
       await access(engineBinary);
     } catch {
+      if (process.env.ENGINE_BINARY_REQUIRED === "true") {
+        throw new Error(`engine binary is required: ${engineBinary}`);
+      }
       // Local contract test requires the built Rust engine.
       return;
     }
@@ -140,6 +143,9 @@ describe("engine worker contract", () => {
     try {
       await access(engineBinary);
     } catch {
+      if (process.env.ENGINE_BINARY_REQUIRED === "true") {
+        throw new Error(`engine binary is required: ${engineBinary}`);
+      }
       return;
     }
     const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-approval-"));
@@ -211,6 +217,9 @@ describe("engine worker contract", () => {
     try {
       await access(engineBinary);
     } catch {
+      if (process.env.ENGINE_BINARY_REQUIRED === "true") {
+        throw new Error(`engine binary is required: ${engineBinary}`);
+      }
       return;
     }
     const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-child-session-"));

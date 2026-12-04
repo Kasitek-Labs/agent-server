@@ -3,10 +3,10 @@ import { createDatabase, migrate } from "../../../packages/db/src/db.js";
 import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "./worker.js";
-import { createConsoleTracer } from "../../../packages/core/src/telemetry.js";
+import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
 
 const config = configFromEnv();
-const db = createDatabase(config.databaseUrl);
+const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 const executor = new LocalRunExecutor({
   db,
@@ -18,7 +18,7 @@ const worker = new LocalWorker(
   db,
   executor,
   config.workerId,
-  process.env.OTEL_TRACES === "console" ? createConsoleTracer("agent-worker") : undefined,
+  tracerFromEnv(),
 );
 const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());
