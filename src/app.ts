@@ -12,6 +12,7 @@ export interface AppDependencies {
   db: Database;
   config: ServerConfig;
   modelFactory: ModelFactory;
+  logger?: boolean;
 }
 
 interface AgentBody {
@@ -44,7 +45,7 @@ async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promis
 }
 
 export function buildApp(deps: AppDependencies): FastifyInstance {
-  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   (app as unknown as { db: Database }).db = deps.db;
   const executor = new LocalRunExecutor({
     db: deps.db,
@@ -94,6 +95,50 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       [auth.tenantId],
     );
     return { agents: rows };
+  });
+
+  app.get("/v1/agents/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const agent = await deps.db.one(
+      `select id, name, created_at, updated_at from agents where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!agent) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent not found" } };
+    }
+    const versions = await deps.db.query(
+      `select id, version, config_hash, published, created_at from agent_versions
+       where agent_id = $1 order by version desc`,
+      [id],
+    );
+    const deployments = await deps.db.query(
+      `select id, name, version_id, created_at from deployments
+       where tenant_id = $1 and agent_id = $2 order by created_at desc`,
+      [auth.tenantId, id],
+    );
+    return { agent, versions, deployments };
+  });
+
+  app.patch("/v1/agents/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { name?: string };
+    if (!body?.name?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_AGENT", message: "name is required" } };
+    }
+    const updated = await deps.db.one(
+      `update agents set name = $3, updated_at = now()
+       where id = $1 and tenant_id = $2 returning id, name, updated_at`,
+      [id, auth.tenantId, body.name.trim()],
+    );
+    if (!updated) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent not found" } };
+    }
+    return { agent: updated };
   });
 
   app.post("/v1/agents/:id/versions", async (request, reply) => {

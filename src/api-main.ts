@@ -21,6 +21,7 @@ const app = buildApp({
   db,
   config,
   modelFactory: createDefaultModelFactory(config),
+  logger: true,
 });
 
 const controller = new AbortController();
