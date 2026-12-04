@@ -244,6 +244,7 @@ export class LocalRunExecutor implements RunExecutor {
     const controller = new AbortController();
     this.controllers.set(runId, controller);
     await this.setRunStatus(runId, run.tenant_id, "running");
+    const pendingEvents: Promise<unknown>[] = [];
 
     try {
       const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
@@ -270,7 +271,7 @@ export class LocalRunExecutor implements RunExecutor {
       }
 
       const onEvent = (event: RunEvent) => {
-        void this.projectRunStatus(runId, run.tenant_id, event);
+        pendingEvents.push(this.projectRunStatus(runId, run.tenant_id, event));
         if (event.type.startsWith("session.")) {
           this.options.logger?.info(
             {
@@ -284,7 +285,9 @@ export class LocalRunExecutor implements RunExecutor {
         }
         const publicEvent = toPublicRunEvent(event);
         if (publicEvent && publicEvent.type !== "text.delta") {
-          void this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>);
+          pendingEvents.push(
+            this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>),
+          );
         }
       };
       const sessionPort =
@@ -336,6 +339,7 @@ export class LocalRunExecutor implements RunExecutor {
       );
       await this.appendEvent(run, "run.failed", { message });
     } finally {
+      await Promise.allSettled(pendingEvents);
       span?.end();
       this.controllers.delete(runId);
     }
