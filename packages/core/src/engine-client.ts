@@ -35,6 +35,13 @@ export interface EngineBudget {
   max_cost_micros?: number;
 }
 
+export interface EngineContract {
+  compatible_with?: string[];
+  steps?: Array<{ key: string; kind: string }>;
+  dynamic_keys?: boolean;
+  allowed_kinds?: string[];
+}
+
 export interface EngineEventRecord {
   sequence: number;
   type: string;
@@ -306,6 +313,17 @@ export class EngineHttpClient {
 
   async tick(): Promise<unknown> {
     return this.post("/v1/admin/tick", {});
+  }
+
+  async registerContract(
+    workload: string,
+    version: string,
+    contract: EngineContract,
+  ): Promise<unknown> {
+    return this.post(
+      `/v1/workloads/${encodeURIComponent(workload)}/versions/${encodeURIComponent(version)}/contract`,
+      contract,
+    );
   }
 
   async setBudget(id: string, budget: EngineBudget): Promise<EngineExecution> {

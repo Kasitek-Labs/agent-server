@@ -1,5 +1,5 @@
 import type { Database } from "../../db/src/db.js";
-import { EngineApiError, type EngineBudget } from "./engine-client.js";
+import { EngineApiError, type EngineBudget, type EngineContract } from "./engine-client.js";
 
 export interface EngineSubmitter {
   submit(
@@ -21,6 +21,11 @@ export interface EngineSubmitter {
     runId: string,
     budget: EngineBudget,
     workloadVersion?: string,
+  ): Promise<unknown>;
+  registerContract?(
+    workload: string,
+    version: string,
+    contract: EngineContract,
   ): Promise<unknown>;
 }
 
@@ -112,6 +117,21 @@ export class EngineDispatcher {
     try {
       const metadata = await this.loadRunMetadata(job.run_id);
       const submitter = this.submitterFor(job.tenant_id);
+      if (submitter.registerContract) {
+        await submitter.registerContract("agent-run", metadata.workloadVersion, {
+          dynamic_keys: true,
+          allowed_kinds: [
+            "model",
+            "tool",
+            "approval",
+            "steer",
+            "child-run",
+            "retrieval",
+            "compaction",
+            "output",
+          ],
+        });
+      }
       if (job.parent_run_id) {
         if (metadata.budget && submitter.submitChildReserved) {
           await submitter.submitChildReserved(
