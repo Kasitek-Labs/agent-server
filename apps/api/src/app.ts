@@ -1711,7 +1711,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const reason = body.reason ?? "Cancelled by client";
     const cancelled = await deps.db.tx(async (client) => {
       const updated = await client.query(
-        `update runs set status = 'cancelled', updated_at = now()
+        `update runs set status = 'cancelled', pending_approval = null, updated_at = now()
          where id = $1 and status not in ('completed', 'failed', 'cancelled', 'handoff')
          returning id`,
         [id],
