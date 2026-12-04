@@ -95,6 +95,8 @@ export interface RunRow {
   parent_run_id?: string | null;
   root_run_id?: string | null;
   depth?: number;
+  session_id?: string | null;
+  session_turn?: number | null;
   created_at: Date;
   updated_at: Date;
 }

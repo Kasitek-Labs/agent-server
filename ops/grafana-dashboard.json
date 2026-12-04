@@ -1,0 +1,78 @@
+{
+  "title": "Kasitek Agent Server",
+  "uid": "kasitek-agent-server",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "API requests and errors",
+      "targets": [
+        { "expr": "rate(kasitek_http_requests_total[5m])", "legendFormat": "requests" },
+        { "expr": "rate(kasitek_http_errors_total[5m])", "legendFormat": "errors" }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+    },
+    {
+      "type": "timeseries",
+      "title": "API p95 latency",
+      "targets": [
+        { "expr": "rate(kasitek_http_duration_ms_sum[5m]) / clamp_min(rate(kasitek_http_requests_total[5m]), 0.001)", "legendFormat": "mean ms" }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+    },
+    {
+      "type": "stat",
+      "title": "Queue depth",
+      "targets": [{ "expr": "kasitek_queue_depth" }],
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 8 }
+    },
+    {
+      "type": "stat",
+      "title": "Oldest pending (s)",
+      "targets": [{ "expr": "kasitek_queue_oldest_pending_seconds" }],
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 8 }
+    },
+    {
+      "type": "stat",
+      "title": "Dead jobs",
+      "targets": [{ "expr": "kasitek_dead_jobs" }],
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 8 }
+    },
+    {
+      "type": "stat",
+      "title": "Pending approvals",
+      "targets": [{ "expr": "kasitek_pending_approvals" }],
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 8 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Runs by status",
+      "targets": [{ "expr": "kasitek_runs_total", "legendFormat": "{{status}}" }],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Provider failures and retries",
+      "targets": [
+        { "expr": "rate(kasitek_provider_failures_total[5m])", "legendFormat": "failures" },
+        { "expr": "rate(kasitek_provider_retries_total[5m])", "legendFormat": "retries" },
+        { "expr": "rate(kasitek_provider_timeouts_total[5m])", "legendFormat": "timeouts" }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tool effects by status",
+      "targets": [{ "expr": "kasitek_tool_effects", "legendFormat": "{{status}}" }],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 22 }
+    },
+    {
+      "type": "timeseries",
+      "title": "SSE connections",
+      "targets": [{ "expr": "kasitek_sse_connections" }],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 22 }
+    }
+  ]
+}

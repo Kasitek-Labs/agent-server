@@ -104,6 +104,7 @@ class RecordingSubmitter implements EngineSubmitter {
     workloadVersion?: string;
   }> = [];
   results: Array<Error | undefined> = [];
+  childError?: Error;
 
   async submit(
     executionId: string,
@@ -136,6 +137,7 @@ class RecordingSubmitter implements EngineSubmitter {
       ...(budget ? { budget } : {}),
       ...(workloadVersion ? { workloadVersion } : {}),
     });
+    if (this.childError) throw this.childError;
     return { id: executionId };
   }
 
@@ -339,6 +341,32 @@ describe("engine dispatcher", () => {
         workloadVersion: "1",
       },
     ]);
+  });
+
+
+  it("submits a standalone run when the session parent is terminal", async () => {
+    const { runId, jobId } = await seedRun({ parentRunId: "parent-run" });
+    const submitter = new RecordingSubmitter();
+    submitter.childError = new EngineApiError(409, "parent is terminal");
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.childCalls).toEqual([
+      {
+        parentExecutionId: "parent-run",
+        executionId: runId,
+        runId,
+        workloadVersion: "1",
+      },
+    ]);
+    expect(submitter.calls).toEqual([{ executionId: runId, runId, workloadVersion: "1" }]);
+    const job = await db.one<{ status: string }>(
+      `select status from outbox_jobs where id = $1`,
+      [jobId],
+    );
+    expect(job?.status).toBe("done");
+    const run = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+    expect(run?.status).toBe("queued");
   });
 
 });

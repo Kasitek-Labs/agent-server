@@ -4,6 +4,7 @@ import {
   createMcpToolAdapter,
   toPublicRunEvent,
   type AgentDefinition,
+  type AgentMessage,
   type ApprovalDecision,
   type ExecutionAdapter,
   type RunEvent,
@@ -20,7 +21,7 @@ import {
   type ModelFactory,
 } from "./runtime.js";
 import { createEngineClient } from "./engine-executor.js";
-import { EngineTaskSessionPort } from "./engine-task-session.js";
+import { EngineSessionPort } from "./engine-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
 import {
@@ -33,7 +34,7 @@ import {
 import type { ServerTracer } from "./telemetry.js";
 import { redactSecrets } from "./security.js";
 import { PgToolEffectStore } from "./tool-effects.js";
-import { resolveSecretReference } from "./secrets.js";
+import { resolveStoredSecret } from "./secrets.js";
 import { ResilientModelProvider } from "./resilience.js";
 import { parseTraceparent } from "./telemetry.js";
 
@@ -116,12 +117,7 @@ async function resolveSecret(
   tenantId: string,
   secretRef: string,
 ): Promise<string | undefined> {
-  const ref = await db.one<{ provider: string; reference: string }>(
-    `select provider, reference from secret_refs where id = $1 and tenant_id = $2`,
-    [secretRef, tenantId],
-  );
-  if (!ref) throw new Error(`Unknown secret ref ${secretRef}`);
-  return resolveSecretReference(ref);
+  return resolveStoredSecret(db, tenantId, secretRef);
 }
 
 interface ToolRow {
@@ -272,6 +268,8 @@ export class LocalRunExecutor implements RunExecutor {
         agentId: run.agent_id,
         tenantId: run.tenant_id,
         executionAdapter: executionAdapter?.id ?? "local",
+        ...(run.session_id ? { sessionId: run.session_id } : {}),
+        ...(claim ? { attempt: claim.attempt } : {}),
         ...(executionAdapter ? { engineExecutionId: run.id } : {}),
       },
       spanContext,
@@ -364,7 +362,11 @@ export class LocalRunExecutor implements RunExecutor {
       };
       const sessionPort =
         executionAdapter && this.options.config.executionMode === "engine" && this.options.config.engine
-          ? new EngineTaskSessionPort(this.options.db, createEngineClient(this.options.config))
+          ? new EngineSessionPort(this.options.db, createEngineClient(this.options.config), {
+              tenantId: run.tenant_id,
+              conversationId: run.conversation_id,
+              principalId: run.principal_id,
+            })
           : createSessionPort({
               model,
               agents: targetDefinitions,
@@ -394,11 +396,22 @@ export class LocalRunExecutor implements RunExecutor {
         model,
         executionAdapter: executionAdapter ?? createLocalExecutionAdapter(),
       });
-      const outcome = await runtime.run(agent, { ...(run.input as RunInput), runId: run.id }, {
-        identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
-        signal: controller.signal,
-        onEvent,
-      });
+      const sessionTurn = run.session_id
+        ? await this.sessionInput(run, sessionStore)
+        : undefined;
+      const outcome = await runtime.run(
+        agent,
+        {
+          ...(run.input as RunInput),
+          ...(sessionTurn ? { messages: sessionTurn.messages } : {}),
+          runId: run.id,
+        },
+        {
+          identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
+          signal: controller.signal,
+          onEvent,
+        },
+      );
       span?.setAttribute("run.status", outcome.status);
       if (
         outcome.status === "Failed" &&
@@ -408,6 +421,9 @@ export class LocalRunExecutor implements RunExecutor {
         throw new WorkerCrashError(outcome.error.message);
       }
       await this.commitOutcome(run, outcome, claim);
+      if (run.session_id) {
+        await this.commitSessionTurn(run, sessionStore, outcome);
+      }
       this.options.logger?.info({ runId: run.id, status: outcome.status }, "run.finished");
     } catch (error) {
       if (isWorkerCrashError(error)) {
@@ -531,6 +547,73 @@ export class LocalRunExecutor implements RunExecutor {
        values ($1, $2, $3, $4, $5::jsonb)`,
       [run.tenant_id, run.id, run.conversation_id, type, JSON.stringify(safe)],
     );
+  }
+
+  private async sessionInput(
+    run: RunRow,
+    store: PgAgentSessionStore,
+  ): Promise<{ messages: Array<{ id: string; role: "user" | "assistant"; content: string }> } | undefined> {
+    if (!run.session_id) return undefined;
+    const descriptor = await store.get(run.session_id);
+    if (!descriptor) throw new Error(`Unknown session ${run.session_id}`);
+    const history = await store.listMessages(run.session_id);
+    const messages = history
+      .filter((entry) => ["task", "message", "result"].includes(entry.type))
+      .map((entry) => ({
+        id: entry.id,
+        role:
+          entry.from.agentId === descriptor.agentId && entry.from.kind === "agent"
+            ? ("assistant" as const)
+            : ("user" as const),
+        content: entry.content,
+      }));
+    if (messages.length === 0) return undefined;
+    return { messages };
+  }
+
+  private async commitSessionTurn(
+    run: RunRow,
+    store: PgAgentSessionStore,
+    outcome: RunOutcome,
+  ): Promise<void> {
+    if (!run.session_id) return;
+    const descriptor = await store.get(run.session_id);
+    if (!descriptor) return;
+    if (outcome.status === "Completed") {
+      const reply: AgentMessage = {
+        id: `session:${run.session_id}:turn:${run.session_turn ?? 1}:assistant`,
+        sessionId: run.session_id,
+        from: {
+          sessionId: run.session_id,
+          agentId: descriptor.agentId,
+          kind: "agent",
+        },
+        to: { sessionId: run.session_id, agentId: "parent", kind: "agent" },
+        type: "result",
+        content: outcome.output,
+        createdAtMs: Date.now(),
+      };
+      await store.appendMessage(run.session_id, reply);
+      descriptor.status = "idle";
+      descriptor.metrics = {
+        inputTokens: outcome.counters.inputTokens,
+        outputTokens: outcome.counters.outputTokens,
+        totalTokens: outcome.counters.totalTokens,
+        costUsd: outcome.counters.costUsd,
+        durationMs: Date.now() - descriptor.createdAtMs,
+        messages: (await store.listMessages(run.session_id)).length,
+      };
+    } else if (outcome.status === "Failed") {
+      descriptor.status = "failed";
+    } else if (outcome.status === "Waiting") {
+      descriptor.status = "waiting";
+    } else if (outcome.status === "Paused") {
+      descriptor.status = "paused";
+    } else if (outcome.status === "Cancelled") {
+      descriptor.status = "cancelled";
+    }
+    descriptor.updatedAtMs = Date.now();
+    await store.update(descriptor);
   }
 
   private async commitOutcome(

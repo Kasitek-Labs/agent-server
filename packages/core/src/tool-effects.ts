@@ -26,6 +26,8 @@ export const toolEffectMetrics = {
   replays: 0,
   staleReclaims: 0,
   failures: 0,
+  latencyMsTotal: 0,
+  latencySamples: 0,
 };
 
 /**
@@ -40,6 +42,7 @@ export class PgToolEffectStore implements ToolEffectStore {
   private readonly owner: string;
   private readonly leaseMs: number;
   private readonly maxWaitMs: number;
+  private readonly startedAt = new Map<string, number>();
 
   constructor(
     private readonly db: Database,
@@ -53,6 +56,22 @@ export class PgToolEffectStore implements ToolEffectStore {
 
   private leaseSeconds(): string {
     return String(Math.max(1, Math.ceil(this.leaseMs / 1000)));
+  }
+
+  private effectKey(scope: string, key: string): string {
+    return `${scope}\u0000${key}`;
+  }
+
+  private markStart(scope: string, key: string): void {
+    this.startedAt.set(this.effectKey(scope, key), Date.now());
+  }
+
+  private recordLatency(scope: string, key: string): void {
+    const started = this.startedAt.get(this.effectKey(scope, key));
+    if (started === undefined) return;
+    toolEffectMetrics.latencyMsTotal += Date.now() - started;
+    toolEffectMetrics.latencySamples += 1;
+    this.startedAt.delete(this.effectKey(scope, key));
   }
 
   async begin(scope: string, key: string, input: JsonValue): Promise<ToolEffectClaim> {
@@ -73,6 +92,7 @@ export class PgToolEffectStore implements ToolEffectStore {
     );
     if (inserted) {
       toolEffectMetrics.claims += 1;
+      this.markStart(scope, key);
       return { state: "new" };
     }
 
@@ -99,6 +119,7 @@ export class PgToolEffectStore implements ToolEffectStore {
         );
         if (claimed) {
           toolEffectMetrics.claims += 1;
+          this.markStart(scope, key);
           return { state: "new" };
         }
       }
@@ -120,6 +141,7 @@ export class PgToolEffectStore implements ToolEffectStore {
         if (claimed) {
           toolEffectMetrics.staleReclaims += 1;
           toolEffectMetrics.claims += 1;
+          this.markStart(scope, key);
           return { state: "new" };
         }
       }
@@ -139,6 +161,7 @@ export class PgToolEffectStore implements ToolEffectStore {
   }
 
   async complete(scope: string, key: string, output: JsonValue): Promise<void> {
+    this.recordLatency(scope, key);
     await this.db.query(
       `update tool_effects
        set status = 'completed', output = $4::jsonb, error = null,
@@ -151,6 +174,7 @@ export class PgToolEffectStore implements ToolEffectStore {
 
   async fail(scope: string, key: string, message: string): Promise<void> {
     toolEffectMetrics.failures += 1;
+    this.recordLatency(scope, key);
     await this.db.query(
       `update tool_effects
        set status = 'failed', error = $4::jsonb,

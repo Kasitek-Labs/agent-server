@@ -77,6 +77,8 @@ export function createConsoleTracer(prefix = "otel"): ServerTracer {
 }
 
 export interface OtlpTracerOptions {
+  /** Head-based sample ratio, 0..1. Defaults to 1. */
+  sampleRatio?: number;
   endpoint: string;
   serviceName?: string;
   headers?: Record<string, string>;
@@ -110,12 +112,14 @@ export class OtlpHttpTracer implements ServerTracer {
   private readonly fetchImpl: typeof fetch;
   private queue: FinishedSpan[] = [];
   private flushing: Promise<void> | undefined;
+  private readonly sampleRatio: number;
 
   constructor(options: OtlpTracerOptions) {
     this.endpoint = options.endpoint.replace(/\/$/, "");
     this.serviceName = options.serviceName ?? "kasitek-agent-server";
     this.headers = options.headers ?? {};
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sampleRatio = Math.min(1, Math.max(0, options.sampleRatio ?? 1));
   }
 
   startSpan(
@@ -126,6 +130,7 @@ export class OtlpHttpTracer implements ServerTracer {
     const traceId = context?.traceId ?? createTraceId();
     const spanId = createSpanId();
     const startTime = Date.now();
+    const sampled = this.shouldSample(traceId);
     return {
       traceId,
       spanId,
@@ -133,6 +138,7 @@ export class OtlpHttpTracer implements ServerTracer {
         attributes[key] = value;
       },
       end: () => {
+        if (!sampled) return;
         this.queue.push({
           name,
           traceId,
@@ -145,6 +151,13 @@ export class OtlpHttpTracer implements ServerTracer {
         void this.flush();
       },
     };
+  }
+
+  private shouldSample(traceId: string): boolean {
+    if (this.sampleRatio >= 1) return true;
+    if (this.sampleRatio <= 0) return false;
+    const bucket = Number.parseInt(traceId.slice(0, 8), 16) / 0xffffffff;
+    return bucket < this.sampleRatio;
   }
 
   private async flush(): Promise<void> {
@@ -213,10 +226,18 @@ export function tracerFromEnv(
           return index > 0 ? [entry.slice(0, index), entry.slice(index + 1)] : [entry, ""];
         }),
     );
+    const sampler = env.OTEL_TRACES_SAMPLER ?? "always_on";
+    const sampleRatio =
+      sampler === "always_off"
+        ? 0
+        : sampler === "traceidratio"
+          ? Math.min(1, Math.max(0, Number(env.OTEL_TRACES_SAMPLER_ARG ?? "1") || 0))
+          : 1;
     return new OtlpHttpTracer({
       endpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT,
       serviceName: env.OTEL_SERVICE_NAME ?? "agent-server",
       headers,
+      sampleRatio,
     });
   }
   return undefined;

@@ -136,4 +136,4 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
           ENGINE_BINARY_REQUIRED: "true"
-        run: pnpm test test/engine-api-e2e.test.ts test/engine-contract.test.ts test/engine-run-executor.test.ts test/run-session.test.ts
+        run: pnpm test test/engine-api-e2e.test.ts test/engine-contract.test.ts test/engine-run-executor.test.ts test/run-session.test.ts test/engine-interactive-session.test.ts test/engine-child-e2e.test.ts

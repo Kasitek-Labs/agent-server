@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { existsSync } from "node:fs";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -882,6 +883,7 @@ describe("agent server", () => {
       const conversation1 = await createConversation(agent.deploymentId);
       const run1 = await request("POST", `/v1/conversations/${conversation1}/messages`, { content: "v1" });
       expect(run1.body.status).toBe("completed");
+      process.env.TOOL_TEST_TOKEN = "tool-secret-rotated";
 
       const v2 = await request("POST", `/v1/tools/${tool.body.id}/versions`, {
         schema: { type: "object", properties: { value: { type: "number" } } },
@@ -913,7 +915,11 @@ describe("agent server", () => {
       expect(details.body.versions).toHaveLength(2);
       expect(seen.filter((entry) => entry.url === "v1")).toHaveLength(2);
       expect(seen.filter((entry) => entry.url === "v2")).toHaveLength(1);
-      expect(seen.every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
+      expect(seen.filter((entry) => entry.url === "v1").every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
+      expect(seen.filter((entry) => entry.url === "v2").every((entry) => entry.auth === "Bearer tool-secret-rotated")).toBe(true);
+      const v1Signature = seen.find((entry) => entry.url === "v1")?.signature;
+      const v2Signature = seen.find((entry) => entry.url === "v2")?.signature;
+      expect(v1Signature).not.toBe(v2Signature);
       expect(seen.every((entry) => Boolean(entry.idem))).toBe(true);
       expect(seen.every((entry) => Boolean(entry.signature))).toBe(true);
     } finally {
@@ -1557,6 +1563,44 @@ describe("agent server", () => {
     const response = await request("GET", "/v1/agents");
     expect(response.status).toBe(503);
     expect(response.body.error.code).toBe("SERVER_BUSY");
+  });
+
+  it("rejects oversized request bodies", async () => {
+    await start([]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/agents",
+      headers: { authorization: "Bearer test-key" },
+      payload: {
+        name: "oversized",
+        config: {
+          instructions: "x".repeat(1_100_000),
+          model: { model: "scripted" },
+        },
+      },
+    });
+    expect(response.statusCode).toBe(413);
+  });
+
+  it("closes a slow client after the configured request timeout", async () => {
+    await start([], { requestTimeoutMs: 100 });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const socket = createConnection({ port: address.port, host: "127.0.0.1" });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", () => resolve());
+      socket.once("error", reject);
+    });
+    socket.write("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    const closed = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 3_000);
+      socket.once("close", () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    socket.destroy();
+    expect(closed).toBe(true);
   });
 
   it("keeps rate limits isolated between tenants", async () => {

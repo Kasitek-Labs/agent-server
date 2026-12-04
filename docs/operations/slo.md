@@ -30,6 +30,12 @@
 | Approval resolution | p95 < 30 s from decision |
 | SSE reconnect | replay gap = 0 events |
 
+## Dashboards
+
+Import `ops/grafana-dashboard.json` for API latency/errors, queue depth and age,
+dead jobs, approvals, runs by status, provider failures, tool effects, and SSE
+connections. Alert rules live in `ops/prometheus-alerts.yml`.
+
 ## Alert rules
 
 - `kasitek_queue_oldest_pending_seconds > 300` for 10m.
@@ -46,6 +52,13 @@
 
 ## Traces
 
-Set `OTEL_TRACES=otlp` and `OTEL_EXPORTER_OTLP_ENDPOINT`. The API creates a
-`traceparent`, writes it into the run input, and the worker/runtime continue the
-same trace. Engine submissions carry the traceparent in the execution input.
+Set `OTEL_TRACES=otlp` and `OTEL_EXPORTER_OTLP_ENDPOINT`. Optional settings:
+
+- `OTEL_EXPORTER_OTLP_HEADERS` — comma-separated `key=value` exporter headers.
+- `OTEL_SERVICE_NAME` — resource service name.
+- `OTEL_TRACES_SAMPLER` — `always_on` (default), `always_off`, or `traceidratio`.
+- `OTEL_TRACES_SAMPLER_ARG` — ratio for `traceidratio`, `0..1`.
+
+The API creates a `traceparent`, writes it into the run input, and the
+worker/runtime continue the same trace. Engine submissions carry the traceparent
+in the execution input.

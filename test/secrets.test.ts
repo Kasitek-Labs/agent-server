@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveSecretReference } from "../packages/core/src/secrets.js";
+import { redactSecrets } from "../packages/core/src/security.js";
 
 let directory: string;
 
@@ -61,6 +62,20 @@ describe("secret providers", () => {
     expect(value).toBe("vault-value");
     expect(requested).toBe("http://vault:8200/v1/secret/data/tools/stripe");
     expect(token).toBe("vault-token");
+  });
+
+  it("redacts secret-shaped values and references", () => {
+    const redacted = redactSecrets(
+      JSON.stringify({
+        apiKey: "sk-super-secret-value",
+        authToken: "Bearer abc.def.ghi",
+        password: "hunter2",
+        reference: "secret/data/stripe",
+      }),
+    );
+    expect(redacted).not.toContain("sk-super-secret-value");
+    expect(redacted).not.toContain("abc.def.ghi");
+    expect(redacted).not.toContain("hunter2");
   });
 
   it("rejects unsupported providers", async () => {

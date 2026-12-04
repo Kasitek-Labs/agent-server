@@ -47,4 +47,29 @@ describe("telemetry", () => {
       value: { stringValue: "agent-server-test" },
     });
   });
+
+  it("honors the configured head sample ratio", async () => {
+    let exported = 0;
+    const fetchImpl = async () => {
+      exported += 1;
+      return new Response("", { status: 200 });
+    };
+    const off = new OtlpHttpTracer({
+      endpoint: "http://collector:4318",
+      sampleRatio: 0,
+      fetchImpl,
+    });
+    off.startSpan("off.span", {}).end();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(exported).toBe(0);
+
+    const on = new OtlpHttpTracer({
+      endpoint: "http://collector:4318",
+      sampleRatio: 1,
+      fetchImpl,
+    });
+    on.startSpan("on.span", {}).end();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(exported).toBe(1);
+  });
 });

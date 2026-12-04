@@ -122,6 +122,7 @@ export class EngineDispatcher {
       const submitter = this.submitterFor(job.tenant_id);
       if (submitter.registerContract) {
         await submitter.registerContract("agent-run", metadata.workloadVersion, {
+          steps: [],
           dynamic_keys: true,
           allowed_kinds: [
             "model",
@@ -136,20 +137,33 @@ export class EngineDispatcher {
         });
       }
       if (job.parent_run_id) {
-        if (metadata.budget && submitter.submitChildReserved) {
-          await submitter.submitChildReserved(
-            job.parent_run_id,
-            job.run_id,
-            job.run_id,
-            metadata.budget,
-            metadata.workloadVersion,
-          );
-        } else {
-          if (!submitter.submitChild) {
-            throw new Error("engine submitter does not support child runs");
+        try {
+          if (metadata.budget && submitter.submitChildReserved) {
+            await submitter.submitChildReserved(
+              job.parent_run_id,
+              job.run_id,
+              job.run_id,
+              metadata.budget,
+              metadata.workloadVersion,
+            );
+          } else {
+            if (!submitter.submitChild) {
+              throw new Error("engine submitter does not support child runs");
+            }
+            await submitter.submitChild(
+              job.parent_run_id,
+              job.run_id,
+              job.run_id,
+              metadata.budget,
+              metadata.workloadVersion,
+            );
           }
-          await submitter.submitChild(
-            job.parent_run_id,
+        } catch (error) {
+          // Interactive session turns keep their server-side parent lineage
+          // after the parent execution completes. Submit those turns
+          // standalone instead of failing the outbox job.
+          if (!isTerminalParentConflict(error)) throw error;
+          await submitter.submit(
             job.run_id,
             job.run_id,
             metadata.budget,
@@ -273,6 +287,14 @@ export class EngineDispatcher {
       );
     }
   }
+}
+
+function isTerminalParentConflict(error: unknown): boolean {
+  return (
+    error instanceof EngineApiError &&
+    error.status === 409 &&
+    error.body.includes("parent is terminal")
+  );
 }
 
 function isRetryable(error: unknown): boolean {

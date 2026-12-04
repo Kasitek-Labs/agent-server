@@ -21,6 +21,26 @@ export async function cancelDescendantSessions(
      returning session_id`,
     [run.tenant_id, run.conversation_id],
   );
+  if (sessions.length > 0) {
+    const ids = sessions.map((session) => session.session_id);
+    await db.query(
+      `update runs set status = 'cancelled', error = $3::jsonb, updated_at = now()
+       where tenant_id = $1 and session_id = any($2::text[])
+         and status not in ('completed', 'failed', 'cancelled')`,
+      [
+        run.tenant_id,
+        ids,
+        JSON.stringify({ code: "SESSION_CANCELLED", message: reason }),
+      ],
+    );
+    await db.query(
+      `update outbox_jobs set status = 'done', updated_at = now()
+       where tenant_id = $1
+         and run_id in (select id from runs where session_id = any($2::text[]))
+         and status in ('pending', 'running')`,
+      [run.tenant_id, ids],
+    );
+  }
   for (const session of sessions) {
     await db.query(
       `insert into run_events(tenant_id, run_id, conversation_id, type, data)

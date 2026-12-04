@@ -25,6 +25,18 @@ describe("rate limiters", () => {
     expect(limiter.check("key", 1, 60_000, 61_001).allowed).toBe(true);
   });
 
+  it("caps the database pool and queues excess work", async () => {
+    const small = createDatabase(databaseUrl!, 1);
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => small.query(`select pg_sleep(0.02)`)),
+      );
+      expect(results).toHaveLength(5);
+    } finally {
+      await small.pool.end();
+    }
+  });
+
   it("shares a Postgres-backed window across limiter instances", async () => {
     const key = `test:${randomUUID()}`;
     const first = new PgRateLimiter(db);
