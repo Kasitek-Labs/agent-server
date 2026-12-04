@@ -25,10 +25,6 @@ Start with system context and component architecture, then the execution flow an
 - [Application integration](integration/application-integration.md)
 - [Example integration: KasiTek Platform](integration/kasitek.md)
 
-## Plans
-
-- [Engine production readiness](plans/engine-production-readiness.md)
-
 ## Verification
 
 - [Verification](verification/test-strategy.md)
