@@ -1,8 +1,8 @@
-import { configFromEnv } from "./config.js";
-import { createDatabase, migrate } from "./db.js";
-import { createDefaultModelFactory } from "./runtime.js";
-import { LocalRunExecutor } from "./executor.js";
-import { createEngineClient, EngineWorker } from "./engine-executor.js";
+import { configFromEnv } from "../../../packages/core/src/config.js";
+import { createDatabase, migrate } from "../../../packages/db/src/db.js";
+import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import { createEngineClient, EngineWorker } from "../../../packages/core/src/engine-executor.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);

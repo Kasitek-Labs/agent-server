@@ -14,7 +14,7 @@ import {
   type RunOutcome,
   type RunState,
 } from "kasitek-agent-runtime";
-import type { Database } from "./db.js";
+import type { Database } from "../../db/src/db.js";
 import type { ServerConfig } from "./config.js";
 import { PgAgentSessionStore, PgConversationStore } from "./session-store.js";
 import {
@@ -22,7 +22,7 @@ import {
   createSessionPort,
   type ModelFactory,
 } from "./runtime.js";
-import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
+import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
 import type { RunExecutor } from "./run-executor.js";
 import type { ServerTracer } from "./telemetry.js";

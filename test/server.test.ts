@@ -1,19 +1,21 @@
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import {
   createScriptedModelAdapter,
   type ModelProviderPort,
 } from "kasitek-agent-runtime";
-import { buildApp } from "../src/app.js";
-import { createDatabase, migrate, resetDatabase, type Database } from "../src/db.js";
-import { seedIdentity } from "../src/auth.js";
-import { LocalWorker } from "../src/worker.js";
-import { LocalRunExecutor } from "../src/executor.js";
-import type { ServerConfig } from "../src/config.js";
-import type { AgentVersionConfig, ToolConfig } from "../src/types.js";
-import type { ServerTracer } from "../src/telemetry.js";
+import { buildApp } from "../apps/api/src/app.js";
+import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
+import { seedIdentity } from "../packages/core/src/auth.js";
+import { LocalWorker } from "../apps/worker/src/worker.js";
+import { LocalRunExecutor } from "../packages/core/src/executor.js";
+import type { ServerConfig } from "../packages/core/src/config.js";
+import type { AgentVersionConfig, ToolConfig } from "../packages/contracts/src/types.js";
+import type { ServerTracer } from "../packages/core/src/telemetry.js";
 import { AgentServerClient } from "../sdk/typescript/src/index.js";
+import { chromium } from "playwright";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for server tests");
@@ -829,6 +831,67 @@ describe("agent server", () => {
       request("POST", `/v1/agents/${created.body.id}/versions`, { config, expectedVersion: 1 }),
     ]);
     expect([first.status, second.status].sort()).toEqual([200, 409]);
+  });
+
+  it("tracks live SSE connections in metrics", async () => {
+    await start([{ content: "sse metric" }]);
+    const { deploymentId } = await createAgent("sse-metric-agent", {
+      instructions: "Stream.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "stream" });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const controller = new AbortController();
+    const stream = await fetch(`http://127.0.0.1:${address.port}/v1/runs/${run.body.runId}/events/stream`, {
+      headers: { authorization: "Bearer test-key" },
+      signal: controller.signal,
+    });
+    expect(stream.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const first = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(first.body).toContain("kasitek_sse_connections 1");
+    controller.abort();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const second = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(second.body).toContain("kasitek_sse_connections 0");
+  });
+
+  it("runs the UI flow in a real browser", async () => {
+    await start([{ content: "ui result" }]);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await page.fill("#apiKey", "test-key");
+      await page.click("#saveKey");
+      await page.fill("#agentName", "ui-agent");
+      await page.fill("#instructions", "UI agent.");
+      await page.click("#createAgent");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 15000 });
+      await page.click("#newConversation");
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("conversation"), null, { timeout: 15000 });
+      await page.fill("#message", "hello ui");
+      await page.click("#send");
+      await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
+      const transcript = await page.textContent("#transcript");
+      expect(transcript).toContain("ui result");
+    } finally {
+      await browser.close();
+    }
   });
 
   it("enforces tenant isolation", async () => {

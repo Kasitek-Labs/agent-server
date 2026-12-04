@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import type { AgentVersionConfig } from "./types.js";
+import type { AgentVersionConfig } from "../../contracts/src/types.js";
 
 export async function bindToolsWithClient(
   client: PoolClient,

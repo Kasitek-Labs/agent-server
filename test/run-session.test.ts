@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EngineRunSession, type EngineRunSessionClient } from "../src/engine-run-session.js";
-import type { EngineLease, EngineStepRecord } from "../src/engine-client.js";
+import { EngineRunSession, type EngineRunSessionClient } from "../packages/core/src/engine-run-session.js";
+import type { EngineLease, EngineStepRecord } from "../packages/core/src/engine-client.js";
 
 const lease: EngineLease = {
   execution_id: "exec-1",

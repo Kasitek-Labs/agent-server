@@ -11,9 +11,9 @@ import {
   type AgentDefinition,
   type ToolDefinition,
 } from "kasitek-agent-runtime";
-import { EngineHttpClient, EngineApiError } from "../src/engine-client.js";
-import { EngineExecutionAdapter } from "../src/engine-executor.js";
-import { EngineRunSession } from "../src/engine-run-session.js";
+import { EngineHttpClient, EngineApiError } from "../packages/core/src/engine-client.js";
+import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
+import { EngineRunSession } from "../packages/core/src/engine-run-session.js";
 
 const engineBinary = join(process.cwd(), "..", "kasitek-execution-engine", "target", "debug", "kasitek-engine-server");
 const token = "contract-token";
