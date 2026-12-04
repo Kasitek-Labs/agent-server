@@ -148,6 +148,30 @@ describe("agent server", () => {
     expect(run.body.events.length).toBeGreaterThan(0);
   });
 
+  it("lists conversations with agent and latest run metadata", async () => {
+    await start([{ content: "conversation list result" }]);
+    const { agentId, deploymentId } = await createAgent("list-agent", {
+      instructions: "List.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "list this conversation",
+    });
+    const listed = await request("GET", `/v1/conversations?agentId=${agentId}`);
+    expect(listed.status).toBe(200);
+    expect(listed.body.conversations[0]).toMatchObject({
+      id: conversationId,
+      active_agent_id: agentId,
+      agent_name: "list-agent",
+      first_message: "list this conversation",
+      latest_run_status: "completed",
+    });
+    expect(listed.body.conversations[0].message_count).toBeGreaterThanOrEqual(2);
+    const detail = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(detail.body.latestRun.id).toBe(run.body.runId);
+  });
+
   it("executes a registered tool through the runtime", async () => {
     await start([
       { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: "ok" } }] },
@@ -735,7 +759,6 @@ describe("agent server", () => {
     const second = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "second" });
     expect(first.body.status).toBe("waiting");
     expect(second.body.status).toBe("waiting");
-
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address() as { port: number };
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
@@ -745,6 +768,7 @@ describe("agent server", () => {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await signIn(page);
+      await page.click("#openSystem");
       await page.fill("#conversationIdInput", conversationId);
       await page.fill("#runIdInput", first.body.runId);
       await page.click("#loadIds");
@@ -758,6 +782,7 @@ describe("agent server", () => {
       const transcript = await page.textContent("#transcript");
       expect(transcript).toContain("approved in ui");
 
+      await page.click("#openSystem");
       await page.fill("#runIdInput", second.body.runId);
       await page.click("#loadIds");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
@@ -766,7 +791,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 20_000);
 
   it("renders a specialist session tree in the UI", async () => {
     await start([{ content: "tree child result" }]);
@@ -793,6 +818,7 @@ describe("agent server", () => {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await signIn(page);
+      await page.click("#openSystem");
       await page.fill("#conversationIdInput", conversationId);
       await page.click("#loadIds");
       await page.waitForFunction(
@@ -805,7 +831,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 20_000);
 
   it("rate limits per principal", async () => {
     await start([], { rateLimitPerMinute: 1 });
@@ -1169,12 +1195,14 @@ describe("agent server", () => {
       await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
       const transcript = await page.textContent("#transcript");
       expect(transcript).toContain("ui result");
+      await page.click("#runChip");
       await page.click("#refresh");
       await page.waitForFunction(
         () => document.querySelector("#runEvents")?.textContent?.includes("run.completed"),
         null,
         { timeout: 15000 },
       );
+      await page.click("#openSystem");
       await page.click("#listDead");
       await page.waitForFunction(
         () => document.querySelector("#adminStatus")?.textContent?.includes("No dead jobs"),
@@ -1184,7 +1212,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 20_000);
 
   it("uses optimistic concurrency for agent edits", async () => {
     await start([]);

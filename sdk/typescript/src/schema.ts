@@ -308,9 +308,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        post: {
+        get: {
             parameters: {
                 query?: never;
                 header?: never;
@@ -319,7 +317,30 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description conversation */
+                /** @description Tenant conversations with agent and latest run metadata */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            responses: {
+                /** @description Conversation created */
                 200: {
                     headers: {
                         [name: string]: unknown;

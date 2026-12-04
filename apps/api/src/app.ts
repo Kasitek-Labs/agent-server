@@ -598,8 +598,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const rows = await deps.db.query(
       `select a.id, a.name, a.created_at,
-        (select max(version) from agent_versions av where av.agent_id = a.id) as latest_version
-       from agents a where a.tenant_id = $1 order by a.created_at desc`,
+        v.version as latest_version, v.id as latest_version_id,
+        v.config->'model'->>'model' as model,
+        d.id as deployment_id
+       from agents a
+       left join lateral (
+         select av.id, av.version, av.config from agent_versions av
+         where av.agent_id = a.id order by av.version desc limit 1
+       ) v on true
+       left join lateral (
+         select dep.id from deployments dep
+         where dep.agent_id = a.id order by dep.created_at desc limit 1
+       ) d on true
+       where a.tenant_id = $1 order by a.created_at desc`,
       [auth.tenantId],
     );
     return { agents: rows };
@@ -617,7 +628,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "NOT_FOUND", message: "agent not found" } };
     }
     const versions = await deps.db.query(
-      `select id, version, config_hash, published, created_at from agent_versions
+      `select id, version, config, config_hash, published, created_at from agent_versions
        where agent_id = $1 order by version desc`,
       [id],
     );
@@ -1637,6 +1648,35 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     };
   });
 
+  app.get("/v1/conversations", async (request) => {
+    const auth = request.auth!;
+    const query = request.query as { limit?: string; agentId?: string };
+    const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 200);
+    const conversations = await deps.db.query(
+      `select c.id, c.active_agent_id, c.deployment_id, c.created_at, c.updated_at,
+         a.name as agent_name,
+         m.content as last_message, m.created_at as last_message_at,
+         (select content from messages first_msg
+            where first_msg.conversation_id = c.id and first_msg.role = 'user'
+            order by first_msg.sequence asc limit 1) as first_message,
+         (select status from runs latest_run
+            where latest_run.conversation_id = c.id
+            order by latest_run.created_at desc limit 1) as latest_run_status,
+         (select count(*) from messages msg where msg.conversation_id = c.id)::int as message_count
+       from conversations c
+       join agents a on a.id = c.active_agent_id
+       left join lateral (
+         select content, created_at from messages
+         where conversation_id = c.id order by sequence desc limit 1
+       ) m on true
+       where c.tenant_id = $1 and ($2::text is null or c.active_agent_id = $2)
+       order by coalesce(m.created_at, c.created_at) desc
+       limit $3`,
+      [auth.tenantId, query.agentId ?? null, limit],
+    );
+    return { conversations };
+  });
+
   app.get("/v1/conversations/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
@@ -1659,7 +1699,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
        order by sequence desc limit $3`,
       [id, query.before ? Number(query.before) : null, limit],
     );
-    return { conversation, messages: messages.reverse() };
+    const latestRun = await deps.db.one(
+      `select id, status, error, pending_approval, created_at, updated_at
+       from runs where conversation_id = $1 and tenant_id = $2
+       order by created_at desc limit 1`,
+      [id, auth.tenantId],
+    );
+    return { conversation, messages: messages.reverse(), latestRun: latestRun ?? null };
   });
 
   app.get("/v1/conversations/:id/tree", async (request, reply) => {

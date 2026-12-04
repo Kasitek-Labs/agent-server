@@ -8,7 +8,21 @@ export default tseslint.config(
   {
     files: ["ui/app.js"],
     languageOptions: {
-      globals: { document: "readonly", fetch: "readonly", setTimeout: "readonly" },
+      globals: {
+        document: "readonly",
+        fetch: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly",
+        window: "readonly",
+        URL: "readonly",
+        URLSearchParams: "readonly",
+        location: "readonly",
+        history: "readonly",
+        structuredClone: "readonly",
+        console: "readonly",
+      },
     },
   },
   {

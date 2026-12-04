@@ -52,6 +52,11 @@ export const openapiOperations = [
     "description": null
   },
   {
+    "method": "GET",
+    "path": "/v1/conversations",
+    "description": null
+  },
+  {
     "method": "POST",
     "path": "/v1/conversations",
     "description": null
