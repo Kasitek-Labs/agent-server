@@ -34,10 +34,11 @@ in several places.
 | Approval decision | Engine wait | Committed |
 | Runtime message IDs | `crypto.randomUUID()` | **Open** |
 | Runtime `createdAtMs`/`updatedAtMs` | `Date.now()` | **Open** |
+| Server approval IDs | Run + operation ID | Derived (fixed) |
 | Handoff ID | `crypto.randomUUID()` | **Open** |
 | Question/answer IDs | `crypto.randomUUID()` | **Open** |
 | Non-task session IDs | `crypto.randomUUID()` | **Open** |
-| Server message/approval IDs | `crypto.randomUUID()` | **Open** |
+| Server user/assistant message IDs | Run ID | Derived (fixed) |
 | Tool-effect keys | Run + call ID | Stable if call ID is journaled |
 
 ## Consequences
