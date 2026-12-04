@@ -23,7 +23,8 @@
     "cleanup": "tsx apps/api/src/cleanup-main.ts",
     "generate:sdk": "node scripts/generate-sdk.mjs",
     "lint": "eslint .",
-    "backup:check": "./scripts/backup-restore-check.sh"
+    "backup:check": "./scripts/backup-restore-check.sh",
+    "generate:openapi": "node scripts/generate-openapi.mjs"
   },
   "dependencies": {
     "fastify": "^5.2.0",
