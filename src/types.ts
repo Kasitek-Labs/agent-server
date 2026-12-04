@@ -18,6 +18,10 @@ export interface ToolConfig {
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
   timeoutMs?: number;
+  secretRef?: string;
+  authToken?: string;
+  retry?: { maxAttempts?: number; backoffMs?: number };
+  idempotencyHeader?: string;
   mcp?: JsonObject;
 }
 

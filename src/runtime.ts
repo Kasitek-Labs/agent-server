@@ -45,16 +45,38 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
       }
       if (!tool.url) throw new Error(`HTTP tool "${tool.name}" requires a url`);
       const target = assertSafeToolUrl(tool.url);
-      const response = await fetch(target, {
-        method: tool.method ?? "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(args),
-        signal: ctx.signal,
-      });
-      if (!response.ok) {
-        throw new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
+      const maxAttempts = Math.max(1, tool.retry?.maxAttempts ?? 1);
+      const backoffMs = tool.retry?.backoffMs ?? 100;
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(new Error("tool timeout")), tool.timeoutMs ?? 30_000);
+        const signal = AbortSignal.any([ctx.signal, controller.signal]);
+        try {
+          const response = await fetch(target, {
+            method: tool.method ?? "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(tool.authToken ? { authorization: `Bearer ${tool.authToken}` } : {}),
+              [tool.idempotencyHeader ?? "idempotency-key"]: ctx.idempotencyKey ?? `${ctx.runId}:${ctx.callId}`,
+            },
+            body: JSON.stringify(args),
+            signal,
+          });
+          if (response.ok) {
+            return wrapUntrustedToolOutput(tool.name, (await response.json()) as JsonValue);
+          }
+          lastError = new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
+          if (response.status < 500 && response.status !== 429) throw lastError;
+        } catch (error) {
+          lastError = error;
+          if (ctx.signal.aborted || attempt === maxAttempts) throw error;
+        } finally {
+          clearTimeout(timeout);
+        }
+        if (attempt < maxAttempts) await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
-      return wrapUntrustedToolOutput(tool.name, (await response.json()) as JsonValue);
+      throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
     },
   };
   return base;
