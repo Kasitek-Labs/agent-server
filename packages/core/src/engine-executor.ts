@@ -190,6 +190,7 @@ export class EngineWorker {
   }
 
   async start(signal: AbortSignal, intervalMs = 500): Promise<void> {
+    await this.client.register(this.workerId).catch(() => undefined);
     while (!signal.aborted) {
       const worked = await this.runOnce().catch(() => false);
       if (!worked) await new Promise((resolve) => setTimeout(resolve, intervalMs));

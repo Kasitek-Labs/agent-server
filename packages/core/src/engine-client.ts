@@ -219,6 +219,27 @@ export class EngineHttpClient {
     });
   }
 
+  async register(
+    workerId: string,
+    capabilities: string[] = ["run-session", "long-poll", "batch-journal"],
+  ): Promise<{ protocol_version: number }> {
+    return this.workerPost("/v1/worker/register", workerId, {
+      worker_id: workerId,
+      capabilities,
+    });
+  }
+
+  async runSessionCommitSteps(
+    lease: EngineLease,
+    steps: Array<{ key: string; kind: string; input: JsonValue; output: JsonValue }>,
+  ): Promise<EngineStepRecord[]> {
+    return this.workerPost(
+      `/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/steps/batch`,
+      lease.worker_id,
+      { lease, steps },
+    );
+  }
+
   async runSessionHeartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
     return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/heartbeat`, lease.worker_id, { lease, lease_ms: leaseMs });
   }
