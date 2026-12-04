@@ -16,6 +16,8 @@ export interface EngineDispatcherOptions {
   leaseMs?: number;
 }
 
+export type EngineSubmitterFactory = (tenantId: string) => EngineSubmitter;
+
 /**
  * Claims pending outbox rows and submits their runs to the execution engine.
  *
@@ -32,7 +34,7 @@ export class EngineDispatcher {
 
   constructor(
     private readonly db: Database,
-    private readonly submitter: EngineSubmitter,
+    private readonly submitter: EngineSubmitter | EngineSubmitterFactory,
     private readonly dispatcherId: string,
     options: EngineDispatcherOptions = {},
   ) {
@@ -72,6 +74,7 @@ export class EngineDispatcher {
       run_id: string;
       attempts: number;
       parent_run_id: string | null;
+      tenant_id: string;
     }>(
       `with ready as (
          select id from outbox_jobs
@@ -85,7 +88,9 @@ export class EngineDispatcher {
            lease_owner = $1, lease_expires_at = now() + ($2::text || ' milliseconds')::interval
        from ready
        where j.id = ready.id
-       returning j.id, j.run_id, j.attempts, (select parent_run_id from runs where id = j.run_id) as parent_run_id`,
+       returning j.id, j.run_id, j.attempts,
+         (select parent_run_id from runs where id = j.run_id) as parent_run_id,
+         (select tenant_id from runs where id = j.run_id) as tenant_id`,
       [this.dispatcherId, this.leaseMs],
     );
     if (!job) return false;
@@ -93,13 +98,14 @@ export class EngineDispatcher {
 
     try {
       const budget = await this.loadBudget(job.run_id);
+      const submitter = this.submitterFor(job.tenant_id);
       if (job.parent_run_id) {
-        if (!this.submitter.submitChild) {
+        if (!submitter.submitChild) {
           throw new Error("engine submitter does not support child runs");
         }
-        await this.submitter.submitChild(job.parent_run_id, job.run_id, job.run_id, budget);
+        await submitter.submitChild(job.parent_run_id, job.run_id, job.run_id, budget);
       } else {
-        await this.submitter.submit(job.run_id, job.run_id, budget);
+        await submitter.submit(job.run_id, job.run_id, budget);
       }
       await this.db.query(
         `update outbox_jobs
@@ -141,6 +147,12 @@ export class EngineDispatcher {
       );
       return true;
     }
+  }
+
+  private submitterFor(tenantId: string): EngineSubmitter {
+    return typeof this.submitter === "function"
+      ? this.submitter(tenantId)
+      : this.submitter;
   }
 
   private async loadBudget(runId: string): Promise<EngineBudget | undefined> {

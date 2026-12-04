@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+export interface EngineConnectionConfig {
+  baseUrl: string;
+  token: string;
+  tenantId?: string;
+  workerSecret?: string;
+}
+
 export interface ServerConfig {
   port: number;
   databaseUrl: string;
@@ -16,12 +23,9 @@ export interface ServerConfig {
   };
   workerId: string;
   rateLimitPerMinute: number;
-  engine?: {
-    baseUrl: string;
-    token: string;
-    tenantId?: string;
-    workerSecret?: string;
-  };
+  engine?: EngineConnectionConfig;
+  /** Per-tenant engine deployments; falls back to `engine` when absent. */
+  engines?: Record<string, EngineConnectionConfig>;
 }
 
 const envSchema = z.object({
@@ -44,6 +48,7 @@ const envSchema = z.object({
   ENGINE_TOKEN: z.string().optional(),
   ENGINE_TENANT_ID: z.string().min(1).optional(),
   ENGINE_WORKER_SECRET: z.string().optional(),
+  ENGINE_TENANTS_JSON: z.string().optional(),
 });
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -51,6 +56,15 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   const baseUrl =
     parsed.OPENAI_BASE_URL ??
     (parsed.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined);
+  const engineSchema = z.object({
+    baseUrl: z.string().url(),
+    token: z.string().default(""),
+    tenantId: z.string().optional(),
+    workerSecret: z.string().optional(),
+  });
+  const engines = parsed.ENGINE_TENANTS_JSON
+    ? z.record(engineSchema).parse(JSON.parse(parsed.ENGINE_TENANTS_JSON))
+    : undefined;
   return {
     port: parsed.PORT,
     databaseUrl: parsed.DATABASE_URL,
@@ -77,5 +91,13 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
           },
         }
       : {}),
+    ...(engines ? { engines } : {}),
   };
+}
+
+export function engineConnectionFor(
+  config: ServerConfig,
+  tenantId: string,
+): EngineConnectionConfig | undefined {
+  return config.engines?.[tenantId] ?? config.engine;
 }

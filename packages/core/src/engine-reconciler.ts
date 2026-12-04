@@ -9,6 +9,8 @@ export interface EngineReconcilerOptions {
   batchSize?: number;
 }
 
+export type EngineExecutionReaderFactory = (tenantId: string) => EngineExecutionReader;
+
 /**
  * Repairs server run projections from durable engine status.
  *
@@ -21,7 +23,7 @@ export class EngineReconciler {
 
   constructor(
     private readonly db: Database,
-    private readonly client: EngineExecutionReader,
+    private readonly client: EngineExecutionReader | EngineExecutionReaderFactory,
     options: EngineReconcilerOptions = {},
   ) {
     this.batchSize = options.batchSize ?? 50;
@@ -32,8 +34,9 @@ export class EngineReconciler {
       id: string;
       status: string;
       outbox_status: string | null;
+      tenant_id: string;
     }>(
-      `select r.id, r.status, o.status as outbox_status
+      `select r.id, r.status, r.tenant_id, o.status as outbox_status
        from runs r
        left join outbox_jobs o on o.run_id = r.id
        where r.status in ('queued', 'running', 'retrying')
@@ -46,7 +49,7 @@ export class EngineReconciler {
     for (const row of rows) {
       let execution: { status: string } | undefined;
       try {
-        execution = await this.client.get(row.id);
+        execution = await this.readerFor(row.tenant_id).get(row.id);
       } catch (error) {
         if (error instanceof EngineApiError && error.status === 404) {
           if (row.outbox_status === "done" || row.outbox_status === "failed") {
@@ -79,6 +82,10 @@ export class EngineReconciler {
       }
     }
     return repaired;
+  }
+
+  private readerFor(tenantId: string): EngineExecutionReader {
+    return typeof this.client === "function" ? this.client(tenantId) : this.client;
   }
 
   async start(signal: AbortSignal, intervalMs = 5_000): Promise<void> {

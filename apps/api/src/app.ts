@@ -1102,7 +1102,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         reply.code(409);
         return { error: { code: "NO_PENDING_APPROVAL", message: "run has no pending approval" } };
       }
-      await resolveEngineApproval(deps.config, id, pending.opId, body.approved, body.reason);
+      await resolveEngineApproval(deps.config, auth.tenantId, id, pending.opId, body.approved, body.reason);
       return { runId: id, status: "resuming" };
     }
     await executor.resumeRun(id, decision);

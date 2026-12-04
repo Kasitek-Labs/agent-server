@@ -1,6 +1,6 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createEngineClient } from "../../../packages/core/src/engine-executor.js";
+import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineEventProjector } from "../../../packages/core/src/engine-event-projector.js";
 
 const config = configFromEnv();
@@ -14,7 +14,9 @@ if (!config.engine) {
 const db = createDatabase(config.databaseUrl);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 
-const projector = new EngineEventProjector(db, createEngineClient(config));
+const projector = new EngineEventProjector(db, (tenantId) =>
+  createEngineClientForTenant(config, tenantId),
+);
 const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());

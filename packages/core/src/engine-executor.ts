@@ -1,5 +1,5 @@
 import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "kasitek-agent-runtime";
-import type { ServerConfig } from "./config.js";
+import { engineConnectionFor, type ServerConfig } from "./config.js";
 import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";
 import type { RunExecutor } from "./run-executor.js";
@@ -7,12 +7,20 @@ import { EngineHttpClient, type JsonValue } from "./engine-client.js";
 import { EngineRunSession } from "./engine-run-session.js";
 
 export function createEngineClient(config: ServerConfig): EngineHttpClient {
-  if (!config.engine) throw new Error("ENGINE_URL is required for engine execution mode");
+  return createEngineClientForTenant(config, config.tenantId);
+}
+
+export function createEngineClientForTenant(
+  config: ServerConfig,
+  tenantId: string,
+): EngineHttpClient {
+  const engine = engineConnectionFor(config, tenantId);
+  if (!engine) throw new Error("ENGINE_URL is required for engine execution mode");
   return new EngineHttpClient({
-    baseUrl: config.engine.baseUrl,
-    token: config.engine.token,
-    ...(config.engine.tenantId ? { tenantId: config.engine.tenantId } : {}),
-    ...(config.engine.workerSecret ? { workerSecret: config.engine.workerSecret } : {}),
+    baseUrl: engine.baseUrl,
+    token: engine.token,
+    tenantId: engine.tenantId ?? "default",
+    ...(engine.workerSecret ? { workerSecret: engine.workerSecret } : {}),
   });
 }
 
@@ -190,12 +198,13 @@ export class EngineWorker {
 
 export async function resolveEngineApproval(
   config: ServerConfig,
+  tenantId: string,
   runId: string,
   opId: string,
   approved: boolean,
   reason?: string,
 ): Promise<void> {
-  await createEngineClient(config).resolveWait(
+  await createEngineClientForTenant(config, tenantId).resolveWait(
     runId,
     opId,
     approved
