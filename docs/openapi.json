@@ -563,6 +563,16 @@
           }
         }
       }
+    },
+    "/ui": {
+      "get": {
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Minimal HTML UI"
+          }
+        }
+      }
     }
   }
 }
