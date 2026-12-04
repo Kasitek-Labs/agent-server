@@ -115,6 +115,40 @@ export class EngineHttpClient {
     return this.workerPost("/v1/worker/lease", workerId, { worker_id: workerId, lease_ms: leaseMs });
   }
 
+  async runSessionLease(workerId: string, leaseMs: number): Promise<EngineLease | null> {
+    return this.workerPost("/v1/worker/run-sessions/lease", workerId, { worker_id: workerId, lease_ms: leaseMs });
+  }
+
+  async runSessionHeartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
+    return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/heartbeat`, lease.worker_id, { lease, lease_ms: leaseMs });
+  }
+
+  async runSessionCommitStep(
+    lease: EngineLease,
+    key: string,
+    kind: string,
+    input: JsonValue,
+    output: JsonValue,
+  ): Promise<EngineStepRecord> {
+    return this.workerPost(
+      `/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/steps`,
+      lease.worker_id,
+      { lease, key, kind, input, output },
+    );
+  }
+
+  async runSessionComplete(lease: EngineLease, output: JsonValue): Promise<EngineExecution> {
+    return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/complete`, lease.worker_id, { lease, output });
+  }
+
+  async runSessionFail(lease: EngineLease, error: { code: string; message: string; retryable: boolean }): Promise<EngineExecution> {
+    return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/fail`, lease.worker_id, { lease, error });
+  }
+
+  async runSessionSuspend(lease: EngineLease, opId: string, wait: JsonValue): Promise<unknown> {
+    return this.workerPost(`/v1/worker/run-sessions/${encodeURIComponent(lease.execution_id)}/suspend`, lease.worker_id, { lease, op_id: opId, wait });
+  }
+
   async heartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease> {
     return this.workerPost("/v1/worker/heartbeat", lease.worker_id, { lease, lease_ms: leaseMs });
   }
