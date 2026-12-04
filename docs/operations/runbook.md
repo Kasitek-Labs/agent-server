@@ -125,3 +125,18 @@ pnpm replay:outbox <outbox-job-id>
 This resets the job to pending, clears the failed run error, and returns the run to
 queued. Submission is idempotent by run ID, so replaying an already-accepted run is
 safe.
+
+
+## Engine backup and restore
+
+Back up the server PostgreSQL database and each tenant engine database separately.
+For an engine restore:
+
+1. Stop dispatcher and worker processes.
+2. Restore the engine database and the server database to compatible points.
+3. Start the reconciler and event projector.
+4. Requeue unmatched queued runs from the outbox, or mark them failed.
+5. Verify `/ready`, engine `/health`, and one synthetic run.
+
+Alert rules live in `ops/prometheus-alerts.yml`; wire them into the deployment's
+Prometheus/Alertmanager.
