@@ -35,9 +35,25 @@ interface ToolBody {
   config?: Record<string, unknown>;
 }
 
+const toolSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().min(1),
+  inputSchema: z.record(z.unknown()),
+  kind: z.enum(["echo", "http", "mcp", "custom"]).optional(),
+  url: z.string().url().optional(),
+  requiredGrants: z.array(z.string()).optional(),
+  requiresApproval: z.boolean().optional(),
+  timeoutMs: z.number().positive().optional(),
+  secretRef: z.string().optional(),
+}).passthrough();
+
 const agentConfigSchema = z.object({
   instructions: z.string().min(1),
   model: z.object({ model: z.string().min(1) }).passthrough(),
+  tools: z.array(toolSchema).optional(),
+  toolIds: z.array(z.string()).optional(),
+  handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
+  delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
 }).passthrough();
 
 function hashConfig(config: unknown): string {

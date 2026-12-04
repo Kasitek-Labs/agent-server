@@ -130,6 +130,12 @@ export async function migrate(db: Database): Promise<void> {
       created_at timestamptz not null default now(),
       unique(tool_id, version)
     );
+    create table if not exists tool_secret_refs (
+      tool_id text not null references tools(id) on delete cascade,
+      secret_ref_id text not null references secret_refs(id) on delete cascade,
+      purpose text not null default 'auth',
+      primary key (tool_id, secret_ref_id, purpose)
+    );
     create table if not exists agent_version_tools (
       version_id text not null references agent_versions(id) on delete cascade,
       tool_id text not null references tools(id) on delete cascade,
