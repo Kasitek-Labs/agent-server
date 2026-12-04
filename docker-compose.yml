@@ -21,9 +21,22 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       SERVER_API_KEY: dev-key
-      EXECUTION_MODE: inline
+      EXECUTION_MODE: queue
       PORT: "3100"
     ports: ["3100:3100"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ..
+      dockerfile: kasitek-agent-server/Dockerfile
+    command: ["node", "dist/worker-main.js"]
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
+      EXECUTION_MODE: queue
+      WORKER_ID: worker-1
     depends_on:
       postgres:
         condition: service_healthy

@@ -24,6 +24,7 @@ import {
 } from "./runtime.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
+import type { RunExecutor } from "./run-executor.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -132,7 +133,7 @@ async function loadTools(db: Database, tenantId: string, config: AgentVersionCon
   return inline;
 }
 
-export class LocalRunExecutor {
+export class LocalRunExecutor implements RunExecutor {
   private readonly controllers = new Map<string, AbortController>();
 
   constructor(private readonly options: ExecutorOptions) {}
