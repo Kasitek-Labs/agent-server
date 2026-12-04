@@ -7,6 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   createAgentRuntime,
   createScriptedModelAdapter,
+  createSessionTaskTool,
+  InMemoryAgentSessionStore,
   TerminalRunError,
   type AgentDefinition,
   type ToolDefinition,
@@ -14,6 +16,7 @@ import {
 import { EngineHttpClient, EngineApiError } from "../packages/core/src/engine-client.js";
 import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
 import { EngineRunSession } from "../packages/core/src/engine-run-session.js";
+import { createSessionPort } from "../packages/core/src/runtime.js";
 
 const engineBinary = join(process.cwd(), "..", "kasitek-execution-engine", "target", "debug", "kasitek-engine-server");
 const token = "contract-token";
@@ -203,4 +206,87 @@ describe("engine worker contract", () => {
     expect(toolCalls).toBe(1);
     await client.runSessionComplete(secondLease!, { status: "completed" });
   }, 30_000);
+
+  it("journals delegated task-session steps in the parent engine execution", async () => {
+    try {
+      await access(engineBinary);
+    } catch {
+      return;
+    }
+    const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-child-session-"));
+    const port = 23_000 + Math.floor(Math.random() * 10_000);
+    const address = `127.0.0.1:${port}`;
+    const server = spawn(engineBinary, [], {
+      env: {
+        ...(() => { const { DATABASE_URL: _db, ...base } = process.env; return base; })(),
+        ENGINE_ADDR: address,
+        ENGINE_DB: join(directory, "engine.sqlite"),
+        ENGINE_AUTH_TOKEN: token,
+        ENGINE_TENANT_ID: tenant,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    cleanup.push(async () => {
+      server.kill("SIGTERM");
+      await rm(directory, { recursive: true, force: true });
+    });
+    await waitForHealth(`http://${address}`);
+
+    const client = new EngineHttpClient({ baseUrl: `http://${address}`, token, tenantId: tenant });
+    await client.submit("exec-child-session", "run-child-session");
+    const lease = await client.runSessionLease("worker-1", 60_000);
+    expect(lease).not.toBeNull();
+    const adapter = new EngineExecutionAdapter(new EngineRunSession(client, lease!));
+
+    const childAgent: AgentDefinition = {
+      id: "child",
+      instructions: "Complete the delegated task.",
+      model: { model: "scripted", maxOutputTokens: 256 },
+      context: { contextWindow: 10_000 },
+    };
+    const childModel = createScriptedModelAdapter([{ content: "child result" }]);
+    const sessionPort = createSessionPort({
+      model: childModel,
+      agents: { child: childAgent },
+      store: new InMemoryAgentSessionStore(),
+      tenantId: tenant,
+      principalId: "contract-principal",
+      grants: [],
+      executionAdapter: adapter,
+    });
+    const delegateTool = createSessionTaskTool({
+      port: sessionPort,
+      agentId: "child",
+      agent: childAgent,
+      name: "delegate_task",
+    });
+    const parentAgent: AgentDefinition = {
+      id: "parent",
+      instructions: "Delegate once, then answer.",
+      model: { model: "scripted", maxOutputTokens: 256 },
+      context: { contextWindow: 10_000 },
+      tools: [delegateTool],
+    };
+    const parentModel = createScriptedModelAdapter([
+      { toolCalls: [{ callId: "c-child", name: "delegate_task", arguments: { message: "do it" } }] },
+      { content: "parent done" },
+    ]);
+    const runtime = createAgentRuntime({ model: parentModel, executionAdapter: adapter });
+    const outcome = await runtime.run(
+      parentAgent,
+      { runId: "run-child-session", prompt: "delegate" },
+      { identity: { tenantId: tenant, principalId: "contract-principal", grants: [] } },
+    );
+    expect(outcome.status).toBe("Completed");
+
+    const execution = await client.get("exec-child-session");
+    const steps = (execution as unknown as { steps: Record<string, unknown> }).steps;
+    const keys = Object.keys(steps);
+    const modelKeys = keys.filter((key) => key.endsWith(":model"));
+    expect(modelKeys.length).toBeGreaterThanOrEqual(3);
+    expect(keys.some((key) => key.includes("run-child-session"))).toBe(true);
+    expect(keys.some((key) => !key.includes("run-child-session") && key.endsWith(":model"))).toBe(true);
+    await client.runSessionComplete(lease!, { status: "completed" });
+  }, 30_000);
+
 });

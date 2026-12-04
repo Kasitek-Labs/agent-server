@@ -294,6 +294,7 @@ export class LocalRunExecutor implements RunExecutor {
         grants,
         ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
         onEvent,
+        ...(executionAdapter ? { executionAdapter } : {}),
       });
 
       const agent = buildAgentDefinition(
