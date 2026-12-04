@@ -79,6 +79,7 @@ export class EngineHttpClient {
       workload: { name: "agent-run", version: "1" },
       input: { runId },
       idempotency_key: runId,
+      retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
     });
   }
 
@@ -118,6 +119,10 @@ export class EngineHttpClient {
 
   async suspend(lease: EngineLease, opId: string, wait: JsonValue): Promise<unknown> {
     return this.post("/v1/worker/suspend", { lease, op_id: opId, wait });
+  }
+
+  async tick(): Promise<unknown> {
+    return this.post("/v1/admin/tick", {});
   }
 
   async resolveWait(id: string, waitId: string, resolution: JsonValue): Promise<EngineExecution> {

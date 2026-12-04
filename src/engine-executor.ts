@@ -17,9 +17,14 @@ export async function submitEngineRun(config: ServerConfig, runId: string): Prom
   await createEngineClient(config).submit(runId, runId);
 }
 
-class EngineExecutionAdapter implements ExecutionAdapter {
+export class EngineExecutionAdapter implements ExecutionAdapter {
   readonly id = "kasitek-engine";
-  constructor(private readonly client: EngineHttpClient, private readonly lease: EngineLease) {}
+  private committed = 0;
+  constructor(
+    private readonly client: EngineHttpClient,
+    private readonly lease: EngineLease,
+    private readonly options: { crashAfterSteps?: number; crashError?: () => Error } = {},
+  ) {}
 
   async executeStep<T>(context: ExecutionStepContext, fn: () => Promise<T>): Promise<T> {
     const existing = await this.client.getStep(this.lease.execution_id, context.opId);
@@ -32,6 +37,10 @@ class EngineExecutionAdapter implements ExecutionAdapter {
       { runId: context.runId, turn: context.turn },
       result as JsonValue,
     );
+    this.committed += 1;
+    if (this.options.crashAfterSteps === this.committed) {
+      throw this.options.crashError?.() ?? new Error("simulated worker crash");
+    }
     return result;
   }
 
