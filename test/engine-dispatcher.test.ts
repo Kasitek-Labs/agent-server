@@ -22,7 +22,7 @@ afterAll(async () => {
   if (db) await db.pool.end();
 });
 
-async function seedRun(options: { limits?: Record<string, unknown> } = {}): Promise<{ runId: string; jobId: string }> {
+async function seedRun(options: { limits?: Record<string, unknown>; parentRunId?: string } = {}): Promise<{ runId: string; jobId: string }> {
   const agentId = randomUUID();
   const versionId = randomUUID();
   const deploymentId = randomUUID();
@@ -57,9 +57,17 @@ async function seedRun(options: { limits?: Record<string, unknown> } = {}): Prom
     [conversationId, deploymentId, agentId],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input)
-     values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'queued', $5::jsonb)`,
-    [runId, conversationId, agentId, versionId, JSON.stringify({ prompt: "work" })],
+    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, parent_run_id, root_run_id, depth)
+     values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'queued', $5::jsonb, $6, $6, $7)`,
+    [
+      runId,
+      conversationId,
+      agentId,
+      versionId,
+      JSON.stringify({ prompt: "work" }),
+      options.parentRunId ?? null,
+      options.parentRunId ? 1 : 0,
+    ],
   );
   const job = await db.one<{ id: string }>(
     `insert into outbox_jobs(tenant_id, run_id) values ('tenant-a', $1) returning id`,
@@ -74,6 +82,12 @@ class RecordingSubmitter implements EngineSubmitter {
     runId: string;
     budget?: { max_tokens?: number; max_cost_micros?: number };
   }> = [];
+  readonly childCalls: Array<{
+    parentExecutionId: string;
+    executionId: string;
+    runId: string;
+    budget?: { max_tokens?: number; max_cost_micros?: number };
+  }> = [];
   results: Array<Error | undefined> = [];
 
   async submit(
@@ -84,6 +98,21 @@ class RecordingSubmitter implements EngineSubmitter {
     this.calls.push({ executionId, runId, ...(budget ? { budget } : {}) });
     const result = this.results.shift();
     if (result) throw result;
+    return { id: executionId };
+  }
+
+  async submitChild(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget?: { max_tokens?: number; max_cost_micros?: number },
+  ): Promise<unknown> {
+    this.childCalls.push({
+      parentExecutionId,
+      executionId,
+      runId,
+      ...(budget ? { budget } : {}),
+    });
     return { id: executionId };
   }
 }
@@ -188,6 +217,19 @@ describe("engine dispatcher", () => {
       max_tokens: 1000,
       max_cost_micros: 2_500_000,
     });
+  });
+
+
+  it("dispatches a child run through the parent execution", async () => {
+    const { runId } = await seedRun({ parentRunId: "parent-run" });
+    const submitter = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(db, submitter, "dispatcher-1");
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(submitter.calls).toHaveLength(0);
+    expect(submitter.childCalls).toEqual([
+      { parentExecutionId: "parent-run", executionId: runId, runId },
+    ]);
   });
 
 });
