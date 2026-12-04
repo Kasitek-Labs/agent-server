@@ -2,12 +2,18 @@ import type { Database } from "../../db/src/db.js";
 import { EngineApiError, type EngineBudget } from "./engine-client.js";
 
 export interface EngineSubmitter {
-  submit(executionId: string, runId: string, budget?: EngineBudget): Promise<unknown>;
+  submit(
+    executionId: string,
+    runId: string,
+    budget?: EngineBudget,
+    workloadVersion?: string,
+  ): Promise<unknown>;
   submitChild?(
     parentExecutionId: string,
     executionId: string,
     runId: string,
     budget?: EngineBudget,
+    workloadVersion?: string,
   ): Promise<unknown>;
 }
 
@@ -97,15 +103,26 @@ export class EngineDispatcher {
     this.activeJobId = job.id;
 
     try {
-      const budget = await this.loadBudget(job.run_id);
+      const metadata = await this.loadRunMetadata(job.run_id);
       const submitter = this.submitterFor(job.tenant_id);
       if (job.parent_run_id) {
         if (!submitter.submitChild) {
           throw new Error("engine submitter does not support child runs");
         }
-        await submitter.submitChild(job.parent_run_id, job.run_id, job.run_id, budget);
+        await submitter.submitChild(
+          job.parent_run_id,
+          job.run_id,
+          job.run_id,
+          metadata.budget,
+          metadata.workloadVersion,
+        );
       } else {
-        await submitter.submit(job.run_id, job.run_id, budget);
+        await submitter.submit(
+          job.run_id,
+          job.run_id,
+          metadata.budget,
+          metadata.workloadVersion,
+        );
       }
       await this.db.query(
         `update outbox_jobs
@@ -155,26 +172,34 @@ export class EngineDispatcher {
       : this.submitter;
   }
 
-  private async loadBudget(runId: string): Promise<EngineBudget | undefined> {
-    const row = await this.db.one<{ config: unknown }>(
-      `select av.config
+  private async loadRunMetadata(runId: string): Promise<{
+    budget?: EngineBudget;
+    workloadVersion: string;
+  }> {
+    const row = await this.db.one<{ config: unknown; version: number }>(
+      `select av.config, av.version
        from runs r
        join agent_versions av on av.id = r.agent_version_id
        where r.id = $1`,
       [runId],
     );
     const limits = (row?.config as { limits?: Record<string, unknown> } | undefined)?.limits;
-    if (!limits) return undefined;
     const maxTokens =
-      typeof limits.maxTotalTokens === "number" ? limits.maxTotalTokens : undefined;
+      typeof limits?.maxTotalTokens === "number" ? limits.maxTotalTokens : undefined;
     const maxCostMicros =
-      typeof limits.maxCostUsd === "number"
+      typeof limits?.maxCostUsd === "number"
         ? Math.max(0, Math.round(limits.maxCostUsd * 1_000_000))
         : undefined;
-    if (maxTokens === undefined && maxCostMicros === undefined) return undefined;
+    const budget =
+      maxTokens !== undefined || maxCostMicros !== undefined
+        ? {
+            ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+            ...(maxCostMicros !== undefined ? { max_cost_micros: maxCostMicros } : {}),
+          }
+        : undefined;
     return {
-      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
-      ...(maxCostMicros !== undefined ? { max_cost_micros: maxCostMicros } : {}),
+      ...(budget ? { budget } : {}),
+      workloadVersion: String(row?.version ?? 1),
     };
   }
 
