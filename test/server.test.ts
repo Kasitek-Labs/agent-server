@@ -395,6 +395,24 @@ describe("agent server", () => {
     expect(run.body.run.status).toBe("completed");
   });
 
+  it("exposes run metrics for the tenant", async () => {
+    await start([{ content: "metric run" }]);
+    const { deploymentId } = await createAgent("metrics-agent", {
+      instructions: "Metrics.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "count me" });
+    const response = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("kasitek_runs_total{status=\"completed\"} 1");
+    expect(response.body).toContain("kasitek_conversations 1");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {

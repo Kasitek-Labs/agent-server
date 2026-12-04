@@ -61,6 +61,10 @@ export class EngineWorker {
     const input = execution.input as { runId?: string } | null;
     const runId = input?.runId ?? lease.execution_id;
     const adapter = new EngineExecutionAdapter(this.client, lease);
+    const heartbeat = setInterval(() => {
+      void this.client.heartbeat(lease, 30_000).catch(() => undefined);
+    }, 10_000);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
     try {
       await this.executor.executeRun(runId, adapter);
       const run = await this.db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
@@ -72,7 +76,7 @@ export class EngineWorker {
       }
       return true;
     } finally {
-      // no heartbeat in this minimal adapter; the engine lease is short-lived.
+      clearInterval(heartbeat);
     }
   }
 

@@ -54,6 +54,32 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.get("/health", async () => ({ status: "ok" }));
+  app.get("/metrics", async (request, reply) => {
+    const auth = await authenticate(deps.db, request.headers.authorization);
+    if (!auth) {
+      reply.code(401);
+      return { error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" } };
+    }
+    const runs = await deps.db.query<{ status: string; count: string }>(
+      `select status, count(*)::text as count from runs where tenant_id = $1 group by status`,
+      [auth.tenantId],
+    );
+    const [queue, conversations, sessions] = await Promise.all([
+      deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from sessions where tenant_id = $1`, [auth.tenantId]),
+    ]);
+    const lines = [
+      "# HELP kasitek_runs_total Runs by status",
+      "# TYPE kasitek_runs_total gauge",
+      ...runs.map((row) => `kasitek_runs_total{status="${row.status}"} ${row.count}`),
+      `kasitek_queue_depth ${queue?.count ?? "0"}`,
+      `kasitek_conversations ${conversations?.count ?? "0"}`,
+      `kasitek_sessions ${sessions?.count ?? "0"}`,
+    ];
+    reply.type("text/plain; version=0.0.4");
+    return lines.join("\n") + "\n";
+  });
   app.get("/ready", async () => {
     await deps.db.one("select 1 as ok");
     return { status: "ready" };
