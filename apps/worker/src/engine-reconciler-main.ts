@@ -1,6 +1,6 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createEngineClient } from "../../../packages/core/src/engine-executor.js";
+import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineReconciler } from "../../../packages/core/src/engine-reconciler.js";
 
 const config = configFromEnv();
@@ -14,7 +14,9 @@ if (!config.engine) {
 const db = createDatabase(config.databaseUrl);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 
-const reconciler = new EngineReconciler(db, createEngineClient(config));
+const reconciler = new EngineReconciler(db, (tenantId) =>
+  createEngineClientForTenant(config, tenantId),
+);
 const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());

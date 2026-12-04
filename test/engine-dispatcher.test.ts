@@ -232,4 +232,20 @@ describe("engine dispatcher", () => {
     ]);
   });
 
+
+  it("routes a run to its tenant-specific engine submitter", async () => {
+    const { runId } = await seedRun();
+    const tenantA = new RecordingSubmitter();
+    const tenantB = new RecordingSubmitter();
+    const dispatcher = new EngineDispatcher(
+      db,
+      (tenantId) => (tenantId === "tenant-a" ? tenantA : tenantB),
+      "dispatcher-1",
+    );
+
+    expect(await dispatcher.runOnce()).toBe(true);
+    expect(tenantA.calls[0]?.runId).toBe(runId);
+    expect(tenantB.calls).toHaveLength(0);
+  });
+
 });
