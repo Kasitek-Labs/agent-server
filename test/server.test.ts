@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import {
   createScriptedModelAdapter,
@@ -12,11 +12,13 @@ import { LocalWorker } from "../src/worker.js";
 import { LocalRunExecutor } from "../src/executor.js";
 import type { ServerConfig } from "../src/config.js";
 import type { AgentVersionConfig, ToolConfig } from "../src/types.js";
+import type { ServerTracer } from "../src/telemetry.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for server tests");
 
 let db: Database;
+let sharedDb: Database | undefined;
 let app: FastifyInstance;
 
 const config = (overrides: Partial<ServerConfig> = {}): ServerConfig => ({
@@ -38,14 +40,18 @@ function modelFactory(model: ModelProviderPort) {
 async function start(
   turns: Parameters<typeof createScriptedModelAdapter>[0],
   overrides: Partial<ServerConfig> = {},
+  tracer?: ServerTracer,
 ) {
-  db = createDatabase(databaseUrl);
-  await migrate(db);
+  if (!sharedDb) {
+    sharedDb = createDatabase(databaseUrl);
+    await migrate(sharedDb);
+  }
+  db = sharedDb;
   await resetDatabase(db);
   await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key" });
   await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b" });
   const model = createScriptedModelAdapter(turns);
-  app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model) });
+  app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model), ...(tracer ? { tracer } : {}) });
   await app.ready();
   return { model };
 }
@@ -95,10 +101,11 @@ afterEach(async () => {
     await app.close();
     app = undefined as never;
   }
-  if (db) {
-    await db.pool.end();
-    db = undefined as never;
-  }
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+afterAll(async () => {
+  if (sharedDb) await sharedDb.pool.end();
 });
 
 describe("agent server", () => {
@@ -534,6 +541,45 @@ describe("agent server", () => {
     expect(response.headers["content-type"]).toContain("text/html");
     expect(response.body).toContain("KasiTek Agent Server");
     expect(response.body).toContain("New conversation");
+  });
+
+  it("rate limits per principal", async () => {
+    await start([], { rateLimitPerMinute: 1 });
+    const first = await request("GET", "/v1/agents");
+    expect(first.status).toBe(200);
+    const second = await request("GET", "/v1/agents");
+    expect(second.status).toBe(429);
+    expect(second.body.error.code).toBe("RATE_LIMITED");
+  });
+
+  it("writes tenant-scoped audit records", async () => {
+    await start([{ content: "ok" }]);
+    await createAgent("audited-agent", { instructions: "Audit.", model: { model: "scripted" } });
+    const entries = await request("GET", "/v1/audit");
+    expect(entries.status).toBe(200);
+    expect(entries.body.entries.some((entry: { action: string }) => entry.action === "agent.create")).toBe(true);
+  });
+
+  it("emits an OpenTelemetry-compatible run span", async () => {
+    const spans: Array<{ name: string; attributes: Record<string, string | number | boolean> }> = [];
+    const tracer: ServerTracer = {
+      startSpan(name, attributes = {}) {
+        const span = { name, attributes };
+        spans.push(span);
+        return { setAttribute(key, value) { span.attributes[key] = value; }, end() {} };
+      },
+    };
+    await start([{ content: "traced" }], {}, tracer);
+    const { deploymentId } = await createAgent("traced-agent", {
+      instructions: "Trace.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "trace me" });
+    const runSpan = spans.find((span) => span.name === "agent.run");
+    expect(runSpan).toBeDefined();
+    expect(runSpan?.attributes.runId).toBeTruthy();
+    expect(runSpan?.attributes["run.status"]).toBe("Completed");
   });
 
   it("enforces tenant isolation", async () => {

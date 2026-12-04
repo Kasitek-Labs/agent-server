@@ -13,6 +13,7 @@ import {
   type ToolDefinition,
 } from "kasitek-agent-runtime";
 import type { ServerConfig } from "./config.js";
+import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "./types.js";
 
 export type ModelFactory = (
@@ -37,13 +38,14 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
     ...(tool.requiresApproval !== undefined ? { requiresApproval: tool.requiresApproval } : {}),
     ...(tool.timeoutMs !== undefined ? { timeoutMs: tool.timeoutMs } : {}),
     async execute(args, ctx): Promise<JsonValue> {
-      if (tool.execute) return tool.execute(args, ctx);
+      if (tool.execute) return wrapUntrustedToolOutput(tool.name, await tool.execute(args, ctx));
       if (tool.kind === "echo") return args as JsonValue;
       if (tool.kind === "mcp") {
         throw new Error(`MCP tool "${tool.name}" must be resolved by the MCP adapter`);
       }
       if (!tool.url) throw new Error(`HTTP tool "${tool.name}" requires a url`);
-      const response = await fetch(tool.url, {
+      const target = assertSafeToolUrl(tool.url);
+      const response = await fetch(target, {
         method: tool.method ?? "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(args),
@@ -52,7 +54,7 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
       if (!response.ok) {
         throw new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
       }
-      return (await response.json()) as JsonValue;
+      return wrapUntrustedToolOutput(tool.name, (await response.json()) as JsonValue);
     },
   };
   return base;

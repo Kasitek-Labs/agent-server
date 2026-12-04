@@ -25,11 +25,15 @@ import {
 import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
 import type { RunExecutor } from "./run-executor.js";
+import type { ServerTracer } from "./telemetry.js";
+import { redactSecrets } from "./security.js";
 
 interface ExecutorOptions {
   db: Database;
   config: ServerConfig;
   modelFactory: ModelFactory;
+  tracer?: ServerTracer;
+  logger?: { info(obj: Record<string, unknown>, message?: string): void };
 }
 
 interface LoadedAgent {
@@ -161,6 +165,16 @@ export class LocalRunExecutor implements RunExecutor {
       [run.principal_id],
     );
     const grants = principal?.grants ?? [];
+    const span = this.options.tracer?.startSpan("agent.run", {
+      runId: run.id,
+      conversationId: run.conversation_id,
+      agentId: run.agent_id,
+      tenantId: run.tenant_id,
+    });
+    this.options.logger?.info(
+      { runId: run.id, conversationId: run.conversation_id, agentId: run.agent_id },
+      "run.started",
+    );
     const controller = new AbortController();
     this.controllers.set(runId, controller);
     await this.setRunStatus(runId, run.tenant_id, "running");
@@ -183,6 +197,17 @@ export class LocalRunExecutor implements RunExecutor {
 
       const onEvent = (event: RunEvent) => {
         void this.projectRunStatus(runId, run.tenant_id, event);
+        if (event.type.startsWith("session.")) {
+          this.options.logger?.info(
+            {
+              runId: run.id,
+              conversationId: run.conversation_id,
+              eventType: event.type,
+              sessionId: "sessionId" in event ? event.sessionId : undefined,
+            },
+            "session.event",
+          );
+        }
         const publicEvent = toPublicRunEvent(event);
         if (publicEvent && publicEvent.type !== "text.delta") {
           void this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>);
@@ -220,15 +245,19 @@ export class LocalRunExecutor implements RunExecutor {
         signal: controller.signal,
         onEvent,
       });
+      span?.setAttribute("run.status", outcome.status);
       await this.commitOutcome(run, outcome);
+      this.options.logger?.info({ runId: run.id, status: outcome.status }, "run.finished");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      span?.setAttribute("run.status", "failed");
       await db.query(
         `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
         [runId, JSON.stringify({ code: "EXECUTION_FAILED", message })],
       );
       await this.appendEvent(run, "run.failed", { message });
     } finally {
+      span?.end();
       this.controllers.delete(runId);
     }
   }
@@ -280,10 +309,11 @@ export class LocalRunExecutor implements RunExecutor {
   }
 
   private async appendEvent(run: RunRow, type: string, data: Record<string, unknown>): Promise<void> {
+    const safe = JSON.parse(redactSecrets(JSON.stringify(data))) as Record<string, unknown>;
     await this.options.db.query(
       `insert into run_events(tenant_id, run_id, conversation_id, type, data)
        values ($1, $2, $3, $4, $5::jsonb)`,
-      [run.tenant_id, run.id, run.conversation_id, type, JSON.stringify(data)],
+      [run.tenant_id, run.id, run.conversation_id, type, JSON.stringify(safe)],
     );
   }
 

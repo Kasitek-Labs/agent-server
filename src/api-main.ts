@@ -5,6 +5,7 @@ import { buildApp } from "./app.js";
 import { createDefaultModelFactory } from "./runtime.js";
 import { LocalRunExecutor } from "./executor.js";
 import { LocalWorker } from "./worker.js";
+import { createConsoleTracer } from "./telemetry.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl);
@@ -22,6 +23,7 @@ const app = buildApp({
   config,
   modelFactory: createDefaultModelFactory(config),
   logger: true,
+  ...(process.env.OTEL_TRACES === "console" ? { tracer: createConsoleTracer("agent-server") } : {}),
 });
 
 const controller = new AbortController();

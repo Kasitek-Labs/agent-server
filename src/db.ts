@@ -89,6 +89,17 @@ export async function migrate(db: Database): Promise<void> {
       name text not null,
       created_at timestamptz not null default now()
     );
+    create table if not exists audit_log (
+      id bigserial primary key,
+      tenant_id text not null references tenants(id) on delete cascade,
+      principal_id text not null,
+      action text not null,
+      resource_type text not null,
+      resource_id text,
+      metadata jsonb not null default '{}',
+      created_at timestamptz not null default now()
+    );
+    create index if not exists audit_log_tenant on audit_log(tenant_id, id);
     create table if not exists secret_refs (
       id text primary key,
       tenant_id text not null references tenants(id) on delete cascade,
