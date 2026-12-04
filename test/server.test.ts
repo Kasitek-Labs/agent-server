@@ -457,6 +457,76 @@ describe("agent server", () => {
     expect(run.body.run.status).toBe("cancelled");
   });
 
+  it("controls a persistent specialist session", async () => {
+    await start([
+      { content: "first specialist reply" },
+      { content: "second specialist reply" },
+    ]);
+    const host = await createAgent("session-host", {
+      instructions: "Host.",
+      model: { model: "scripted" },
+    });
+    const specialist = await createAgent("specialist", {
+      instructions: "Specialize.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(host.deploymentId);
+    const created = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+      agentId: specialist.agentId,
+      message: "first task",
+    });
+    expect(created.status).toBe(200);
+    const sessionId = created.body.sessionId as string;
+
+    const waitFor = async (needle: string) => {
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        const current = await request("GET", `/v1/sessions/${sessionId}`);
+        if (current.body.messages.some((message: { content: string }) => message.content === needle)) {
+          return current.body;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`timed out waiting for ${needle}`);
+    };
+
+    const first = await waitFor("first specialist reply");
+    expect(first.session.status).toBe("completed");
+    const follow = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "second task",
+    });
+    expect(follow.status).toBe(200);
+    const second = await waitFor("second specialist reply");
+    expect(second.messages.some((message: { content: string }) => message.content === "second specialist reply")).toBe(true);
+    const closed = await request("POST", `/v1/sessions/${sessionId}/close`);
+    expect(closed.body.status).toBe("closed");
+    const afterClose = await request("GET", `/v1/sessions/${sessionId}`);
+    expect(afterClose.body.session.status).toBe("closed");
+  });
+
+  it("cancels a running specialist session", async () => {
+    await start([{ content: "slow", delayMs: 500 }]);
+    const host = await createAgent("cancel-host", {
+      instructions: "Host.",
+      model: { model: "scripted" },
+    });
+    const specialist = await createAgent("cancel-specialist", {
+      instructions: "Slow.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(host.deploymentId);
+    const created = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+      agentId: specialist.agentId,
+      message: "slow task",
+    });
+    const sessionId = created.body.sessionId as string;
+    const cancelled = await request("POST", `/v1/sessions/${sessionId}/cancel`, {
+      reason: "test cancel",
+    });
+    expect(cancelled.body.status).toBe("cancelled");
+    const current = await request("GET", `/v1/sessions/${sessionId}`);
+    expect(current.body.session.status).toBe("cancelled");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {

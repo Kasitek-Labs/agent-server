@@ -5,7 +5,9 @@ import type { AgentVersionConfig, RunRow, ToolConfig } from "./types.js";
 import type { Database } from "./db.js";
 import type { ServerConfig } from "./config.js";
 import { authenticate, hashApiKey } from "./auth.js";
-import type { ModelFactory } from "./runtime.js";
+import { buildAgentDefinition, createSessionPort, type ModelFactory } from "./runtime.js";
+import { PgAgentSessionStore } from "./session-store.js";
+import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "./executor.js";
 import { submitEngineRun, resolveEngineApproval } from "./engine-executor.js";
 
@@ -48,6 +50,51 @@ async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promis
     return;
   }
   request.auth = auth;
+}
+
+async function sessionHandle(
+  deps: AppDependencies,
+  auth: { tenantId: string; principalId: string; grants: readonly string[] },
+  sessionId: string,
+) {
+  const row = await deps.db.one<{ descriptor: AgentSessionDescriptor; conversation_id: string | null }>(
+    `select descriptor, conversation_id from sessions where session_id = $1 and tenant_id = $2`,
+    [sessionId, auth.tenantId],
+  );
+  if (!row) return undefined;
+  const version = await deps.db.one<{ config: AgentVersionConfig }>(
+    `select av.config from agent_versions av join agents a on a.id = av.agent_id
+     where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
+     order by av.version desc limit 1`,
+    [auth.tenantId, row.descriptor.agentId],
+  );
+  if (!version) return undefined;
+  const model = await deps.modelFactory(version.config, auth.tenantId);
+  const store = new PgAgentSessionStore(deps.db, auth.tenantId, row.conversation_id ?? undefined);
+  const agent = buildAgentDefinition(row.descriptor.agentId, version.config, version.config.tools ?? []);
+  const port = createSessionPort({
+    model,
+    agents: { [row.descriptor.agentId]: agent },
+    store,
+    tenantId: auth.tenantId,
+    principalId: auth.principalId,
+    grants: auth.grants,
+    ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+  });
+  const handle = await port.attach(sessionId);
+  return { handle, store, descriptor: row.descriptor, conversationId: row.conversation_id };
+}
+
+function sessionMessage(sessionId: string, agentId: string, content: string, type: AgentMessage["type"] = "message"): AgentMessage {
+  return {
+    id: crypto.randomUUID(),
+    sessionId,
+    from: { sessionId, agentId: "parent", kind: "agent" },
+    to: { sessionId, agentId, kind: "agent" },
+    type,
+    content,
+    createdAtMs: Date.now(),
+  };
 }
 
 export function buildApp(deps: AppDependencies): FastifyInstance {
@@ -349,6 +396,176 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [auth.tenantId],
       ),
     };
+  });
+
+  app.post("/v1/conversations/:id/sessions", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { agentId?: string; message?: string };
+    if (!body?.agentId || !body.message?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_SESSION", message: "agentId and message are required" } };
+    }
+    const conversation = await deps.db.one(`select id from conversations where id = $1 and tenant_id = $2`, [id, auth.tenantId]);
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    const version = await deps.db.one<{ config: AgentVersionConfig }>(
+      `select av.config from agent_versions av join agents a on a.id = av.agent_id
+       where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
+       order by av.version desc limit 1`,
+      [auth.tenantId, body.agentId],
+    );
+    if (!version) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent version not found" } };
+    }
+    const model = await deps.modelFactory(version.config, auth.tenantId);
+    const agent = buildAgentDefinition(body.agentId, version.config, version.config.tools ?? []);
+    const store = new PgAgentSessionStore(deps.db, auth.tenantId, id);
+    const port = createSessionPort({
+      model,
+      agents: { [body.agentId]: agent },
+      store,
+      tenantId: auth.tenantId,
+      principalId: auth.principalId,
+      grants: auth.grants,
+      ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+    });
+    const handle = await port.spawn({
+      agentId: body.agentId,
+      agent,
+      mode: "session",
+      task: sessionMessage(id, body.agentId, "Specialist session started.", "task"),
+      context: version.config.context ?? { mode: "summary" },
+    });
+    await handle.send(sessionMessage(id, body.agentId, body.message.trim()));
+    return { sessionId: handle.descriptor.sessionId, status: handle.descriptor.status };
+  });
+
+  app.get("/v1/sessions/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const row = await deps.db.one<{ descriptor: AgentSessionDescriptor; conversation_id: string | null }>(
+      `select descriptor, conversation_id from sessions where session_id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!row) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    const messages = await new PgAgentSessionStore(deps.db, auth.tenantId).listMessages(id);
+    return { session: row.descriptor, conversationId: row.conversation_id, messages };
+  });
+
+  app.post("/v1/sessions/:id/messages", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { content?: string };
+    if (!body?.content?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
+    }
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    await loaded.handle.send(sessionMessage(loaded.conversationId ?? id, loaded.descriptor.agentId, body.content.trim()));
+    return { sessionId: id, status: loaded.handle.descriptor.status };
+  });
+
+  app.post("/v1/sessions/:id/steer", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { content?: string };
+    if (!body?.content?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
+    }
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    await loaded.handle.steer(body.content.trim());
+    return { sessionId: id, status: loaded.handle.descriptor.status };
+  });
+
+  app.post("/v1/sessions/:id/ask", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { question?: string; timeoutMs?: number };
+    if (!body?.question?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_QUESTION", message: "question is required" } };
+    }
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    const response = await loaded.handle.ask(body.question.trim(), body.timeoutMs ?? 30_000);
+    return { sessionId: id, message: response };
+  });
+
+  app.post("/v1/sessions/:id/wait", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { for?: "message" | "completion"; timeoutMs?: number };
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    const result = await loaded.handle.wait({
+      ...(body.for ? { for: body.for } : {}),
+      ...(body.timeoutMs ? { timeoutMs: body.timeoutMs } : {}),
+    });
+    return { sessionId: id, result };
+  });
+
+  app.post("/v1/sessions/:id/resume", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { approved?: boolean; reason?: string };
+    if (typeof body?.approved !== "boolean") {
+      reply.code(400);
+      return { error: { code: "INVALID_DECISION", message: "approved must be boolean" } };
+    }
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    await loaded.handle.resume({ approved: body.approved, ...(body.reason ? { reason: body.reason } : {}) });
+    return { sessionId: id, status: loaded.handle.descriptor.status };
+  });
+
+  app.post("/v1/sessions/:id/close", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    await loaded.handle.close();
+    return { sessionId: id, status: "closed" };
+  });
+
+  app.post("/v1/sessions/:id/cancel", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = (request.body ?? {}) as { reason?: string };
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    if (!loaded) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "session not found" } };
+    }
+    await loaded.handle.cancel(body.reason ?? "Cancelled by client");
+    return { sessionId: id, status: "cancelled" };
   });
 
   app.post("/v1/conversations", async (request, reply) => {
