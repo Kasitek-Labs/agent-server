@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { EngineRunExecutor } from "../packages/core/src/engine-executor.js";
+
+describe("EngineRunExecutor", () => {
+  it("submits, resumes an approval wait, and cancels", async () => {
+    const calls: Array<{ op: string; args: unknown[] }> = [];
+    const client = {
+      async submit(...args: unknown[]) { calls.push({ op: "submit", args }); return {}; },
+      async cancel(...args: unknown[]) { calls.push({ op: "cancel", args }); return {}; },
+      async resolveWait(...args: unknown[]) { calls.push({ op: "resolveWait", args }); return {}; },
+    };
+    const db = {
+      async one() { return { pending_approval: { opId: "approval-op-1" } }; },
+    };
+    const executor = new EngineRunExecutor(client, db);
+    await executor.executeRun("run-1");
+    await executor.resumeRun("run-1", { approved: true, reason: "ok" });
+    executor.cancelRun("run-1", "stop");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls.map((call) => call.op)).toEqual(["submit", "resolveWait", "cancel"]);
+    expect(calls[1]?.args[0]).toBe("run-1");
+    expect(calls[1]?.args[1]).toBe("approval-op-1");
+    expect((calls[1]?.args[2] as { resolution: string }).resolution).toBe("approved");
+  });
+
+  it("rejects resume when no approval is pending", async () => {
+    const client = {
+      async submit() { return {}; },
+      async cancel() { return {}; },
+      async resolveWait() { return {}; },
+    };
+    const db = { async one() { return { pending_approval: null }; } };
+    const executor = new EngineRunExecutor(client, db);
+    await expect(executor.resumeRun("run-1", { approved: true })).rejects.toThrow(/no pending approval/);
+  });
+});

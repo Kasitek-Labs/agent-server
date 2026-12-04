@@ -16,15 +16,41 @@ export function createEngineClient(config: ServerConfig): EngineHttpClient {
   });
 }
 
+interface EngineRunExecutorClient {
+  submit(executionId: string, runId: string): Promise<unknown>;
+  cancel(id: string, reason: string): Promise<unknown>;
+  resolveWait(id: string, waitId: string, resolution: JsonValue): Promise<unknown>;
+}
+
+interface ApprovalLookup {
+  one<T extends object>(text: string, values?: unknown[]): Promise<T | undefined>;
+}
+
 export class EngineRunExecutor implements RunExecutor {
-  constructor(private readonly client: EngineHttpClient) {}
+  constructor(
+    private readonly client: EngineRunExecutorClient,
+    private readonly db?: ApprovalLookup,
+  ) {}
 
   async executeRun(runId: string): Promise<void> {
     await this.client.submit(runId, runId);
   }
 
-  async resumeRun(): Promise<void> {
-    throw new Error("Engine approvals are resumed with resolveEngineApproval");
+  async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
+    if (!this.db) throw new Error("EngineRunExecutor resume requires a database");
+    const run = await this.db.one<{ pending_approval: { opId?: string } | null }>(
+      `select pending_approval from runs where id = $1`,
+      [runId],
+    );
+    const opId = run?.pending_approval?.opId;
+    if (!opId) throw new Error(`Run ${runId} has no pending approval`);
+    await this.client.resolveWait(
+      runId,
+      opId,
+      decision.approved
+        ? { resolution: "approved", data: decision as unknown as JsonValue }
+        : { resolution: "denied", reason: decision.reason ?? "Denied" },
+    );
   }
 
   cancelRun(runId: string, reason: string): void {
@@ -32,8 +58,12 @@ export class EngineRunExecutor implements RunExecutor {
   }
 }
 
-export async function submitEngineRun(config: ServerConfig, runId: string): Promise<void> {
-  await new EngineRunExecutor(createEngineClient(config)).executeRun(runId);
+export async function submitEngineRun(
+  config: ServerConfig,
+  runId: string,
+  db?: Database,
+): Promise<void> {
+  await new EngineRunExecutor(createEngineClient(config), db).executeRun(runId);
 }
 
 export class EngineExecutionAdapter implements ExecutionAdapter {
