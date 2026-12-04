@@ -115,3 +115,13 @@ Alert on:
 Each tenant engine deployment has its own database and retention boundary. Purge
 terminal executions with the engine admin purge endpoint, then purge the matching
 server run rows/events by tenant. Never delete rows needed by an in-flight run.
+
+## Replaying a failed engine submission
+
+```bash
+pnpm replay:outbox <outbox-job-id>
+```
+
+This resets the job to pending, clears the failed run error, and returns the run to
+queued. Submission is idempotent by run ID, so replaying an already-accepted run is
+safe.
