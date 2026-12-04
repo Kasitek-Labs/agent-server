@@ -18,6 +18,7 @@ export interface ServerConfig {
     baseUrl: string;
     token: string;
     tenantId?: string;
+    workerSecret?: string;
   };
 }
 
@@ -46,6 +47,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
             baseUrl: env.ENGINE_URL,
             token: env.ENGINE_TOKEN ?? "",
             ...(env.ENGINE_TENANT_ID ? { tenantId: env.ENGINE_TENANT_ID } : {}),
+            ...(env.ENGINE_WORKER_SECRET ? { workerSecret: env.ENGINE_WORKER_SECRET } : {}),
           },
         }
       : {}),

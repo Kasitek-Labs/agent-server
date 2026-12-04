@@ -18,12 +18,22 @@ export class LocalWorker {
          limit 1
        )
        update outbox_jobs j
-       set status = 'running', attempts = j.attempts + 1, updated_at = now()
+       set status = 'running', attempts = j.attempts + 1, updated_at = now(),
+           lease_owner = $1, lease_expires_at = now() + interval '30 seconds'
        from ready
        where j.id = ready.id
        returning j.id, j.run_id, j.attempts`,
+      [this.workerId],
     );
     if (!job) return false;
+    const heartbeat = setInterval(() => {
+      void this.db.query(
+        `update outbox_jobs set lease_expires_at = now() + interval '30 seconds', updated_at = now()
+         where id = $1 and status = 'running' and lease_owner = $2`,
+        [job.id, this.workerId],
+      ).catch(() => undefined);
+    }, 10_000);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
     try {
       await this.executor.executeRun(job.run_id);
       const run = await this.db.one<{ status: string }>(`select status from runs where id = $1`, [job.run_id]);
@@ -34,22 +44,25 @@ export class LocalWorker {
         );
         await this.db.query(
           `update outbox_jobs
-           set status = 'pending', available_at = now() + ($2 || ' seconds')::interval, updated_at = now()
+           set status = 'pending', lease_owner = null, lease_expires_at = null,
+             available_at = now() + ($2 || ' seconds')::interval, updated_at = now()
            where id = $1`,
           [job.id, job.attempts],
         );
       } else {
         await this.db.query(
-          `update outbox_jobs set status = 'done', updated_at = now() where id = $1`,
+          `update outbox_jobs set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now() where id = $1`,
           [job.id],
         );
       }
     } catch (error) {
       await this.db.query(
-        `update outbox_jobs set status = 'failed', updated_at = now() where id = $1`,
+        `update outbox_jobs set status = 'failed', lease_owner = null, lease_expires_at = null, updated_at = now() where id = $1`,
         [job.id],
       );
       throw error;
+    } finally {
+      clearInterval(heartbeat);
     }
     return true;
   }

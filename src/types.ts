@@ -20,6 +20,8 @@ export interface ToolConfig {
   timeoutMs?: number;
   secretRef?: string;
   authToken?: string;
+  signingSecretRef?: string;
+  signingSecret?: string;
   retry?: { maxAttempts?: number; backoffMs?: number };
   idempotencyHeader?: string;
   mcp?: JsonObject;

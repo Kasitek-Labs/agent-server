@@ -134,6 +134,7 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
     requiresApproval?: boolean | ((args: unknown, identity: unknown) => boolean);
     timeoutMs?: number;
     secretRef?: string;
+    signingSecretRef?: string;
     retry?: { maxAttempts?: number; backoffMs?: number };
     idempotencyHeader?: string;
     mcp?: ToolConfig["mcp"];
@@ -153,6 +154,7 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
         : {}),
     ...(extra.timeoutMs !== undefined ? { timeoutMs: extra.timeoutMs } : policy.timeoutMs !== undefined ? { timeoutMs: policy.timeoutMs } : {}),
     ...(extra.secretRef ? { secretRef: extra.secretRef, authToken: await resolveSecret(db, tenantId, extra.secretRef) } : {}),
+    ...(extra.signingSecretRef ? { signingSecretRef: extra.signingSecretRef, signingSecret: await resolveSecret(db, tenantId, extra.signingSecretRef) } : {}),
     ...(extra.retry ? { retry: extra.retry } : {}),
     ...(extra.idempotencyHeader ? { idempotencyHeader: extra.idempotencyHeader } : {}),
     ...(row.kind === "mcp" ? { mcp: extra.mcp } : {}),

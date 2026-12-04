@@ -13,6 +13,7 @@ import { LocalRunExecutor } from "../src/executor.js";
 import type { ServerConfig } from "../src/config.js";
 import type { AgentVersionConfig, ToolConfig } from "../src/types.js";
 import type { ServerTracer } from "../src/telemetry.js";
+import { AgentServerClient } from "../sdk/typescript/src/index.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for server tests");
@@ -48,9 +49,9 @@ async function start(
   }
   db = sharedDb;
   await resetDatabase(db);
-  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key", grants: ["tools:echo"] });
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key", grants: ["tools:echo"], role: "admin" });
   await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-no-grant", apiKey: "no-grant-key" });
-  await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b" });
+  await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b", role: "admin" });
   const model = createScriptedModelAdapter(turns);
   app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model), ...(tracer ? { tracer } : {}) });
   await app.ready();
@@ -584,11 +585,11 @@ describe("agent server", () => {
   });
 
   it("pins tool versions and applies auth, retry, and idempotency", async () => {
-    const seen: Array<{ auth?: string; idem?: string; url: string }> = [];
+    const seen: Array<{ auth?: string; idem?: string; signature?: string; url: string }> = [];
     let firstCalls = 0;
     const first = createServer((req, res) => {
       firstCalls += 1;
-      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, url: "v1" });
+      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, signature: req.headers["x-signature"] as string, url: "v1" });
       if (firstCalls === 1) {
         res.statusCode = 500;
         res.end("retry");
@@ -598,7 +599,7 @@ describe("agent server", () => {
       res.end(JSON.stringify({ version: 1 }));
     });
     const second = createServer((req, res) => {
-      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, url: "v2" });
+      seen.push({ auth: req.headers.authorization, idem: req.headers["x-idem"] as string, signature: req.headers["x-signature"] as string, url: "v2" });
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ version: 2 }));
     });
@@ -627,6 +628,7 @@ describe("agent server", () => {
           description: "Versioned HTTP tool",
           url: `http://127.0.0.1.nip.io:${firstAddress.port}/tool`,
           secretRef: secret.body.id,
+          signingSecretRef: secret.body.id,
           retry: { maxAttempts: 2, backoffMs: 5 },
           timeoutMs: 1000,
           idempotencyHeader: "x-idem",
@@ -648,6 +650,7 @@ describe("agent server", () => {
           description: "Versioned HTTP tool",
           url: `http://127.0.0.1.nip.io:${secondAddress.port}/tool`,
           secretRef: secret.body.id,
+          signingSecretRef: secret.body.id,
           idempotencyHeader: "x-idem",
         },
       });
@@ -672,6 +675,7 @@ describe("agent server", () => {
       expect(seen.filter((entry) => entry.url === "v2")).toHaveLength(1);
       expect(seen.every((entry) => entry.auth === "Bearer tool-secret")).toBe(true);
       expect(seen.every((entry) => Boolean(entry.idem))).toBe(true);
+      expect(seen.every((entry) => Boolean(entry.signature))).toBe(true);
     } finally {
       delete process.env.TOOL_TEST_TOKEN;
       await new Promise<void>((resolve) => first.close(() => resolve()));
@@ -754,6 +758,77 @@ describe("agent server", () => {
     const conversationId = await createConversation(agent.deploymentId);
     const allowed = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "allowed" });
     expect(allowed.body.status).toBe("completed");
+  });
+
+  it("satisfies the TypeScript client SDK contract", async () => {
+    await start([{ content: "sdk result" }]);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const client = new AgentServerClient({
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      apiKey: "test-key",
+    });
+    const created = await client.createAgent("sdk-agent", {
+      instructions: "SDK.",
+      model: { model: "scripted" },
+    });
+    const deployed = await client.deploy(created.id as string, {});
+    const conversation = await client.createConversation(deployed.id as string);
+    const run = await client.sendMessage(conversation.id as string, "sdk hello");
+    expect(run.status).toBe("completed");
+    const conversationResult = await client.getConversation(conversation.id as string);
+    expect((conversationResult as { messages: Array<{ content: string }> }).messages.at(-1)?.content).toBe("sdk result");
+  });
+
+  it("separates admin-only routes from normal callers", async () => {
+    await start([]);
+    const denied = await request("GET", "/v1/api-keys", undefined, "no-grant-key");
+    expect(denied.status).toBe(403);
+    const allowed = await request("GET", "/v1/api-keys");
+    expect(allowed.status).toBe(200);
+  });
+
+  it("rejects cancellation of a terminal run", async () => {
+    await start([{ content: "terminal" }]);
+    const { deploymentId } = await createAgent("terminal-agent", {
+      instructions: "Finish.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "finish" });
+    const cancelled = await request("POST", `/v1/runs/${run.body.runId}/cancel`, {});
+    expect(cancelled.status).toBe(409);
+    expect(cancelled.body.error.code).toBe("RUN_TERMINAL");
+  });
+
+  it("rejects cross-tenant agent-version tool attachment", async () => {
+    await start([{ content: "safe" }]);
+    const tool = await request("POST", "/v1/tools", {
+      name: "tenant-a-tool",
+      kind: "echo",
+      inputSchema: { type: "object" },
+      config: { description: "A tool" },
+    });
+    const agent = await request("POST", "/v1/agents", {
+      name: "tenant-b-agent",
+      config: { instructions: "No.", model: { model: "scripted" }, toolIds: [tool.body.id] },
+    }, "test-key-b");
+    expect(agent.status).toBe(200);
+    expect(agent.body.error.code).toBe("INVALID_TOOL_REFERENCE");
+  });
+
+  it("rejects concurrent version publishes with optimistic concurrency", async () => {
+    await start([]);
+    const created = await request("POST", "/v1/agents", {
+      name: "concurrent-agent",
+      config: { instructions: "One.", model: { model: "scripted" } },
+    });
+    const config = { instructions: "Two.", model: { model: "scripted" } };
+    const [first, second] = await Promise.all([
+      request("POST", `/v1/agents/${created.body.id}/versions`, { config, expectedVersion: 1 }),
+      request("POST", `/v1/agents/${created.body.id}/versions`, { config, expectedVersion: 1 }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
   });
 
   it("enforces tenant isolation", async () => {

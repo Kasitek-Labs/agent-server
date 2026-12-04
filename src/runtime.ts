@@ -12,6 +12,7 @@ import {
   type RunEvent,
   type ToolDefinition,
 } from "kasitek-agent-runtime";
+import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "./types.js";
@@ -45,6 +46,13 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
       }
       if (!tool.url) throw new Error(`HTTP tool "${tool.name}" requires a url`);
       const target = assertSafeToolUrl(tool.url);
+      const body = JSON.stringify(args);
+      const timestamp = String(Date.now());
+      const signature = tool.signingSecret
+        ? createHmac("sha256", tool.signingSecret)
+            .update(`${timestamp}\n${tool.method ?? "POST"}\n${target}\n${body}`)
+            .digest("hex")
+        : undefined;
       const maxAttempts = Math.max(1, tool.retry?.maxAttempts ?? 1);
       const backoffMs = tool.retry?.backoffMs ?? 100;
       let lastError: unknown;
@@ -59,8 +67,13 @@ function toolDefinition(tool: ToolConfig): ToolDefinition {
               "content-type": "application/json",
               ...(tool.authToken ? { authorization: `Bearer ${tool.authToken}` } : {}),
               [tool.idempotencyHeader ?? "idempotency-key"]: ctx.idempotencyKey ?? `${ctx.runId}:${ctx.callId}`,
+              "x-run-id": ctx.runId,
+              "x-tenant-id": String(ctx.identity.tenantId ?? ""),
+              "x-tool-call-id": ctx.callId,
+              "x-timestamp": timestamp,
+              ...(signature ? { "x-signature": signature } : {}),
             },
-            body: JSON.stringify(args),
+            body,
             signal,
           });
           if (response.ok) {

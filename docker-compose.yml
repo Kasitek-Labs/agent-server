@@ -5,7 +5,6 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: kasitek_agent_server
-    ports: ["5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -37,6 +36,7 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       EXECUTION_MODE: queue
       WORKER_ID: worker-1
+      MIGRATE_ON_START: "false"
     depends_on:
       postgres:
         condition: service_healthy
