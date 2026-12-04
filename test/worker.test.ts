@@ -94,7 +94,14 @@ describe("local worker durability", () => {
     );
     await db.query(`update runs set status = 'running' where id = $1`, [runId]);
 
-    const worker = new LocalWorker(db, realExecutor(), "recovery-worker");
+    const spans: string[] = [];
+    const tracer = {
+      startSpan(name: string) {
+        spans.push(name);
+        return { setAttribute() {}, end() {} };
+      },
+    };
+    const worker = new LocalWorker(db, realExecutor(), "recovery-worker", tracer);
     expect(await worker.reclaimExpiredLeases()).toBe(1);
     const reclaimed = await db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
     expect(reclaimed?.status).toBe("retrying");
@@ -112,6 +119,7 @@ describe("local worker durability", () => {
     );
     expect(job?.status).toBe("done");
     expect(job?.lease_owner).toBeNull();
+    expect(spans).toContain("worker.job");
   });
 
   it("gracefully drains the active job on shutdown", async () => {

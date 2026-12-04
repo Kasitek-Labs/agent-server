@@ -129,6 +129,7 @@ describe("engine worker contract", () => {
 
     const execution = await client.get("exec-contract");
     expect(execution.status).toBe("completed");
+    expect(execution.input).toEqual({ runId: "run-contract" });
     expect(Object.keys((execution as unknown as { steps: Record<string, unknown> }).steps).length).toBeGreaterThanOrEqual(2);
   }, 30_000);
 
