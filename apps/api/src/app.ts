@@ -17,6 +17,13 @@ import type { ServerSpan, ServerTracer } from "../../../packages/core/src/teleme
 import { PgToolEffectStore } from "../../../packages/core/src/tool-effects.js";
 import { bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
 import { cancelDescendantSessions } from "../../../packages/core/src/cancellation.js";
+import {
+  UiSessionService,
+  parseCookies,
+  safeTokenEqual,
+  serializeSessionCookie,
+  sessionCookieName,
+} from "../../../packages/core/src/ui-auth.js";
 
 export interface AppDependencies {
   db: Database;
@@ -72,6 +79,47 @@ const agentConfigSchema = z.object({
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
   delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
 }).passthrough();
+
+function applyUiSecurityHeaders(reply: FastifyReply): void {
+  reply.header("cache-control", "no-store");
+  reply.header(
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  reply.header("x-content-type-options", "nosniff");
+  reply.header("referrer-policy", "no-referrer");
+  reply.header("x-frame-options", "DENY");
+  reply.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
+}
+
+async function readUiAsset(name: string): Promise<string> {
+  const candidates = [
+    new URL(`../../../ui/${name}`, import.meta.url),
+    new URL(`../../../../ui/${name}`, import.meta.url),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return await readFile(candidate, "utf8");
+    } catch {
+      // try the dist-relative path
+    }
+  }
+  throw new Error(`UI asset not found: ${name}`);
+}
+
+function uiError(reply: FastifyReply, status: number, code: string, message: string): { error: { code: string; message: string } } {
+  reply.code(status);
+  return { error: { code, message } };
+}
+
+function parseApiKeyExpiry(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const expiry = new Date(value);
+  if (Number.isNaN(expiry.getTime()) || expiry.getTime() <= Date.now()) {
+    throw new Error("expiresAt must be a future ISO timestamp");
+  }
+  return expiry;
+}
 
 function hashConfig(config: unknown): string {
   return createHash("sha256").update(JSON.stringify(config)).digest("hex");
@@ -154,6 +202,13 @@ function sessionMessage(sessionId: string, agentId: string, content: string, typ
 }
 
 export function buildApp(deps: AppDependencies): FastifyInstance {
+  const configuredUiSecret = deps.config.ui?.sessionSecret;
+  if (
+    process.env.NODE_ENV === "production" &&
+    (!configuredUiSecret || configuredUiSecret === "dev-ui-session-secret-change-me")
+  ) {
+    throw new Error("UI_SESSION_SECRET (32+ characters) is required in production");
+  }
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ error: redactSecrets(error instanceof Error ? error.message : String(error)) }, "request failed");
@@ -170,6 +225,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     logger: app.log,
   });
   const limiter = new FixedWindowRateLimiter();
+  const uiLoginLimiter = new FixedWindowRateLimiter();
   const metrics = { requests: 0, errors: 0, durationMs: 0, sseConnections: 0 };
   const requestSpans = new WeakMap<object, ServerSpan>();
   app.addHook("onRequest", async (request) => {
@@ -191,23 +247,127 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
   });
 
+  const uiSessions = new UiSessionService(deps.db, {
+    secret: configuredUiSecret ?? "dev-ui-session-secret-change-me",
+    ttlSeconds: deps.config.ui?.sessionTtlSeconds ?? 28_800,
+  });
+  const uiSecureCookies = deps.config.ui?.secureCookies ?? false;
+  const uiSessionCleanup = setInterval(() => {
+    void uiSessions.cleanupExpired().catch(() => undefined);
+  }, 3_600_000);
+  (uiSessionCleanup as unknown as { unref?: () => void }).unref?.();
+  app.addHook("onClose", async () => clearInterval(uiSessionCleanup));
+
   app.get("/ui", async (_request, reply) => {
-    const candidates = [
-      new URL("../../../ui/index.html", import.meta.url),
-      new URL("../../../../ui/index.html", import.meta.url),
-    ];
-    let html = "";
-    for (const candidate of candidates) {
-      try {
-        html = await readFile(candidate, "utf8");
-        break;
-      } catch {
-        // try the dist-relative path
+    applyUiSecurityHeaders(reply);
+    reply.type("text/html; charset=utf-8");
+    return readUiAsset("index.html");
+  });
+  app.get("/ui/app.js", async (_request, reply) => {
+    applyUiSecurityHeaders(reply);
+    reply.type("application/javascript; charset=utf-8");
+    return readUiAsset("app.js");
+  });
+  app.get("/ui/styles.css", async (_request, reply) => {
+    applyUiSecurityHeaders(reply);
+    reply.type("text/css; charset=utf-8");
+    return readUiAsset("styles.css");
+  });
+
+  app.post("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const loginLimit = uiLoginLimiter.check(`ui-login:${request.ip}`, 10, 60_000);
+    if (!loginLimit.allowed) {
+      reply.header("retry-after", String(loginLimit.retryAfterSeconds));
+      return uiError(reply, 429, "RATE_LIMITED", "Too many sign-in attempts");
+    }
+    const body = (request.body ?? {}) as { apiKey?: string };
+    const apiKey = body.apiKey?.trim();
+    if (!apiKey) return uiError(reply, 400, "INVALID_SESSION", "apiKey is required");
+    const auth = await authenticate(deps.db, `Bearer ${apiKey}`);
+    if (!auth) return uiError(reply, 401, "UNAUTHORIZED", "A valid API key is required");
+    const session = await uiSessions.create(apiKey, auth);
+    await uiSessions.cleanupExpired();
+    await audit(deps.db, auth, "ui.login", "ui_session", session.token.slice(0, 8));
+    reply.header(
+      "set-cookie",
+      serializeSessionCookie(session.token, {
+        maxAgeSeconds: deps.config.ui?.sessionTtlSeconds ?? 28_800,
+        secure: uiSecureCookies,
+      }),
+    );
+    return {
+      authenticated: true,
+      tenantId: auth.tenantId,
+      principalId: auth.principalId,
+      role: auth.role,
+      csrfToken: session.csrfToken,
+      expiresAt: session.expiresAt.toISOString(),
+    };
+  });
+
+  app.get("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const token = parseCookies(request.headers.cookie)[sessionCookieName()];
+    const session = token ? await uiSessions.verify(token) : undefined;
+    if (!session) return uiError(reply, 401, "UNAUTHORIZED", "No active UI session");
+    return {
+      authenticated: true,
+      tenantId: session.tenantId,
+      principalId: session.principalId,
+      role: session.role,
+      csrfToken: session.csrfToken,
+      expiresAt: session.expiresAt.toISOString(),
+    };
+  });
+
+  app.delete("/ui/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const token = parseCookies(request.headers.cookie)[sessionCookieName()];
+    const session = token ? await uiSessions.verify(token) : undefined;
+    if (session) {
+      const csrfToken = request.headers["x-csrf-token"];
+      if (typeof csrfToken !== "string" || !safeTokenEqual(csrfToken, session.csrfToken)) {
+        return uiError(reply, 403, "CSRF_FAILED", "A valid CSRF token is required");
+      }
+      await uiSessions.destroy(token!);
+      await audit(deps.db, session, "ui.logout", "ui_session", session.id);
+    }
+    reply.header("set-cookie", serializeSessionCookie("", { maxAgeSeconds: 0, secure: uiSecureCookies }));
+    reply.code(204);
+    return "";
+  });
+
+  app.all("/ui/api/*", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const token = parseCookies(request.headers.cookie)[sessionCookieName()];
+    const session = token ? await uiSessions.verify(token) : undefined;
+    if (!session) return uiError(reply, 401, "UNAUTHORIZED", "No active UI session");
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      const csrfToken = request.headers["x-csrf-token"];
+      if (typeof csrfToken !== "string" || !safeTokenEqual(csrfToken, session.csrfToken)) {
+        return uiError(reply, 403, "CSRF_FAILED", "A valid CSRF token is required");
       }
     }
-    if (!html) throw new Error("UI file not found");
-    reply.type("text/html; charset=utf-8");
-    return html;
+    const target = request.url.slice("/ui/api".length);
+    if (!target.startsWith("/v1/")) return uiError(reply, 404, "NOT_FOUND", "Unsupported UI API path");
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${session.apiKey}`,
+    };
+    const contentType = request.headers["content-type"];
+    if (typeof contentType === "string") headers["content-type"] = contentType;
+    const accept = request.headers.accept;
+    if (typeof accept === "string") headers.accept = accept;
+    const injected = await app.inject({
+      method: request.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS",
+      url: target,
+      headers,
+      ...(request.body !== undefined && request.body !== null ? { payload: request.body as object } : {}),
+    });
+    reply.code(injected.statusCode);
+    const responseType = injected.headers["content-type"];
+    if (typeof responseType === "string") reply.type(responseType);
+    return injected.body;
   });
   app.get("/health", async () => ({ status: "ok" }));
   app.get("/metrics", async (request, reply) => {
@@ -542,15 +702,30 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(403);
       return { error: { code: "FORBIDDEN", message: "admin role required" } };
     }
-    const body = (request.body ?? {}) as { label?: string };
+    const body = (request.body ?? {}) as { label?: string; expiresAt?: string };
+    let expiresAt: Date | undefined;
+    try {
+      expiresAt = parseApiKeyExpiry(body.expiresAt);
+    } catch (error) {
+      return uiError(reply, 400, "INVALID_EXPIRY", error instanceof Error ? error.message : String(error));
+    }
     const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
     const hash = hashApiKey(raw);
     await deps.db.query(
-      `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
-      [hash, auth.tenantId, auth.principalId, body.label ?? "api-key"],
+      `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
+       values ($1, $2, $3, $4, $5)`,
+      [hash, auth.tenantId, auth.principalId, body.label ?? "api-key", expiresAt ?? null],
     );
-    await audit(deps.db, auth, "api_key.create", "api_key", hash, { label: body.label ?? "api-key" });
-    return { key: raw, hash, label: body.label ?? "api-key" };
+    await audit(deps.db, auth, "api_key.create", "api_key", hash, {
+      label: body.label ?? "api-key",
+      expiresAt: expiresAt?.toISOString() ?? null,
+    });
+    return {
+      key: raw,
+      hash,
+      label: body.label ?? "api-key",
+      expiresAt: expiresAt?.toISOString() ?? null,
+    };
   });
 
   app.get("/v1/api-keys", async (request, reply) => {
@@ -561,8 +736,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     return {
       keys: await deps.db.query(
-        `select key_hash, label, created_at, revoked_at from api_keys
-         where tenant_id = $1 order by created_at desc`,
+        `select key_hash, label, created_at, revoked_at, expires_at, last_used_at
+         from api_keys where tenant_id = $1 order by created_at desc`,
         [auth.tenantId],
       ),
     };
@@ -575,8 +750,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "FORBIDDEN", message: "admin role required" } };
     }
     const { hash } = request.params as { hash: string };
-    const existing = await deps.db.one<{ principal_id: string; label: string | null }>(
-      `select principal_id, label from api_keys where key_hash = $1 and tenant_id = $2 and revoked_at is null`,
+    const existing = await deps.db.one<{ principal_id: string; label: string | null; expires_at: Date | null }>(
+      `select principal_id, label, expires_at from api_keys
+       where key_hash = $1 and tenant_id = $2 and revoked_at is null`,
       [hash, auth.tenantId],
     );
     if (!existing) {
@@ -588,11 +764,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await deps.db.tx(async (client) => {
       await client.query(`update api_keys set revoked_at = now() where key_hash = $1`, [hash]);
       await client.query(
-        `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
-        [newHash, auth.tenantId, existing.principal_id, existing.label ?? "rotated"],
+        `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
+         values ($1, $2, $3, $4, $5)`,
+        [newHash, auth.tenantId, existing.principal_id, existing.label ?? "rotated", existing.expires_at],
       );
     });
-    return { key: raw, hash: newHash, rotatedFrom: hash };
+    return {
+      key: raw,
+      hash: newHash,
+      rotatedFrom: hash,
+      expiresAt: existing.expires_at?.toISOString() ?? null,
+    };
   });
 
   app.delete("/v1/api-keys/:hash", async (request, reply) => {

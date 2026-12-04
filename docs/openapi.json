@@ -573,6 +573,55 @@
           }
         }
       }
+    },
+    "/ui/session": {
+      "get": {
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Current UI session"
+          },
+          "401": {
+            "description": "No active session"
+          }
+        }
+      },
+      "post": {
+        "security": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "apiKey"
+                ],
+                "properties": {
+                  "apiKey": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "UI session created"
+          },
+          "401": {
+            "description": "Invalid API key"
+          }
+        }
+      },
+      "delete": {
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "UI session cleared"
+          }
+        }
+      }
     }
   }
 }

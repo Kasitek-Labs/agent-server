@@ -8,7 +8,7 @@ import {
 } from "kasitek-agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
-import { seedIdentity } from "../packages/core/src/auth.js";
+import { hashApiKey, seedIdentity } from "../packages/core/src/auth.js";
 import { LocalWorker } from "../apps/worker/src/worker.js";
 import { LocalRunExecutor } from "../packages/core/src/executor.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
@@ -91,6 +91,16 @@ async function createConversation(deploymentId: string, key = "test-key") {
   const created = await request("POST", "/v1/conversations", { deploymentId }, key);
   expect(created.status).toBe(200);
   return created.body.id as string;
+}
+
+async function signIn(page: import("playwright").Page): Promise<void> {
+  await page.fill("#apiKey", "test-key");
+  await page.click("#saveKey");
+  await page.waitForFunction(
+    () => document.querySelector("#status")?.textContent?.includes("signed in"),
+    null,
+    { timeout: 15000 },
+  );
 }
 
 const echoTool: ToolConfig = {
@@ -572,6 +582,100 @@ describe("agent server", () => {
     expect(response.headers["content-type"]).toContain("text/html");
     expect(response.body).toContain("KasiTek Agent Server");
     expect(response.body).toContain("New conversation");
+    expect(response.body).not.toContain("localStorage");
+    expect(response.headers["content-security-policy"]).toContain("default-src 'self'");
+    const script = await app.inject({ method: "GET", url: "/ui/app.js" });
+    expect(script.statusCode).toBe(200);
+    expect(script.headers["content-type"]).toContain("javascript");
+    const css = await app.inject({ method: "GET", url: "/ui/styles.css" });
+    expect(css.statusCode).toBe(200);
+    expect(css.headers["content-type"]).toContain("text/css");
+  });
+
+  it("uses an HttpOnly UI session with CSRF-protected proxying", async () => {
+    await start([]);
+    const login = await app.inject({
+      method: "POST",
+      url: "/ui/session",
+      payload: { apiKey: "test-key" },
+    });
+    expect(login.statusCode).toBe(200);
+    const setCookie = Array.isArray(login.headers["set-cookie"])
+      ? login.headers["set-cookie"][0]!
+      : login.headers["set-cookie"]!;
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    expect(login.body).not.toContain("test-key");
+    const cookie = setCookie.split(";")[0]!;
+    const csrfToken = login.json().csrfToken as string;
+    expect(csrfToken).toBeTruthy();
+
+    const denied = await app.inject({
+      method: "GET",
+      url: "/ui/api/v1/agents",
+    });
+    expect(denied.statusCode).toBe(401);
+
+    const noCsrf = await app.inject({
+      method: "POST",
+      url: "/ui/api/v1/agents",
+      headers: { cookie },
+      payload: { name: "blocked", config: { instructions: "No.", model: { model: "scripted" } } },
+    });
+    expect(noCsrf.statusCode).toBe(403);
+    expect(noCsrf.json().error.code).toBe("CSRF_FAILED");
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/ui/api/v1/agents",
+      headers: { cookie, "x-csrf-token": csrfToken },
+      payload: { name: "via-bff", config: { instructions: "BFF.", model: { model: "scripted" } } },
+    });
+    expect(created.statusCode).toBe(200);
+    const listed = await app.inject({
+      method: "GET",
+      url: "/ui/api/v1/agents",
+      headers: { cookie },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().agents).toHaveLength(1);
+
+    const logout = await app.inject({
+      method: "DELETE",
+      url: "/ui/session",
+      headers: { cookie, "x-csrf-token": csrfToken },
+    });
+    expect(logout.statusCode).toBe(204);
+    const after = await app.inject({
+      method: "GET",
+      url: "/ui/api/v1/agents",
+      headers: { cookie },
+    });
+    expect(after.statusCode).toBe(401);
+  });
+
+  it("rejects expired API keys and records last use", async () => {
+    await start([]);
+    const expiredKey = "sk_expired";
+    await db.query(
+      `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
+       values ($1, 'tenant-a', 'principal-a', 'expired', now() - interval '1 minute')`,
+      [hashApiKey(expiredKey)],
+    );
+    const expired = await request("GET", "/v1/agents", undefined, expiredKey);
+    expect(expired.status).toBe(401);
+
+    const created = await request("POST", "/v1/api-keys", {
+      label: "temporary",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(created.status).toBe(200);
+    const used = await request("GET", "/v1/agents", undefined, created.body.key);
+    expect(used.status).toBe(200);
+    const keys = await request("GET", "/v1/api-keys");
+    const row = keys.body.keys.find((key: { key_hash: string }) => key.key_hash === created.body.hash);
+    expect(row.expires_at).toBeTruthy();
+    expect(row.last_used_at).toBeTruthy();
   });
 
   it("approves and cancels runs through the UI", async () => {
@@ -606,8 +710,7 @@ describe("agent server", () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
-      await page.fill("#apiKey", "test-key");
-      await page.click("#saveKey");
+      await signIn(page);
       await page.fill("#conversationIdInput", conversationId);
       await page.fill("#runIdInput", first.body.runId);
       await page.click("#loadIds");
@@ -655,8 +758,7 @@ describe("agent server", () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
-      await page.fill("#apiKey", "test-key");
-      await page.click("#saveKey");
+      await signIn(page);
       await page.fill("#conversationIdInput", conversationId);
       await page.click("#loadIds");
       await page.waitForFunction(
@@ -808,7 +910,7 @@ describe("agent server", () => {
       await new Promise<void>((resolve) => first.close(() => resolve()));
       await new Promise<void>((resolve) => second.close(() => resolve()));
     }
-  });
+  }, 30_000);
 
   it("migrates an existing schema idempotently", async () => {
     await start([]);
@@ -1003,8 +1105,12 @@ describe("agent server", () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
-      await page.fill("#apiKey", "test-key");
-      await page.click("#saveKey");
+      await signIn(page);
+      expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
+      const cookies = await page.context().cookies();
+      const sessionCookie = cookies.find((cookie) => cookie.name === "kasitek_ui_session");
+      expect(sessionCookie?.httpOnly).toBe(true);
+      expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
       await page.fill("#instructions", "UI agent.");
       await page.click("#createAgent");

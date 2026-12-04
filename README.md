@@ -49,7 +49,12 @@ ENGINE_TENANTS_JSON='{"tenant-a":{"baseUrl":"https://engine-a","token":"...","te
 
 Tenants without an entry fall back to `ENGINE_URL`/`ENGINE_TOKEN`.
 
-Open `http://localhost:3100/ui` for the minimal management UI.
+Open `http://localhost:3100/ui` for the operator UI. The UI does not store
+the API key in the browser: it exchanges the key for an HttpOnly, SameSite
+session cookie and proxies requests through `/ui/api/*`. Set
+`UI_SESSION_SECRET` (32+ characters) in production; `UI_SECURE_COOKIES`
+defaults to true in production. Do not put a long-lived API key in a browser
+when exposing the UI beyond localhost/VPN.
 
 ## API
 
