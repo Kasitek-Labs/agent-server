@@ -2,11 +2,11 @@ import type { EngineHttpClient, EngineLease, EngineStepRecord, JsonValue } from 
 
 export interface EngineRunSessionClient {
   getStep(id: string, key: string): Promise<EngineStepRecord | null>;
-  commitStep(lease: EngineLease, key: string, kind: string, input: JsonValue, output: JsonValue): Promise<EngineStepRecord>;
-  heartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease>;
-  complete(lease: EngineLease, output: JsonValue): Promise<unknown>;
-  fail(lease: EngineLease, error: { code: string; message: string; retryable: boolean }): Promise<unknown>;
-  suspend(lease: EngineLease, opId: string, wait: JsonValue): Promise<unknown>;
+  runSessionCommitStep(lease: EngineLease, key: string, kind: string, input: JsonValue, output: JsonValue): Promise<EngineStepRecord>;
+  runSessionHeartbeat(lease: EngineLease, leaseMs: number): Promise<EngineLease>;
+  runSessionComplete(lease: EngineLease, output: JsonValue): Promise<unknown>;
+  runSessionFail(lease: EngineLease, error: { code: string; message: string; retryable: boolean }): Promise<unknown>;
+  runSessionSuspend(lease: EngineLease, opId: string, wait: JsonValue): Promise<unknown>;
 }
 
 /**
@@ -34,14 +34,14 @@ export class EngineRunSession {
     const existing = await this.client.getStep(this.executionId, opId);
     if (existing) return existing.output as T;
     const output = await fn();
-    await this.client.commitStep(this.lease, opId, kind, input, output as JsonValue);
+    await this.client.runSessionCommitStep(this.lease, opId, kind, input, output as JsonValue);
     return output;
   }
 
   startHeartbeat(): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.client.heartbeat(this.lease, this.heartbeatMs).catch(() => undefined);
+      void this.client.runSessionHeartbeat(this.lease, this.heartbeatMs).catch(() => undefined);
     }, this.heartbeatMs);
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
@@ -54,15 +54,15 @@ export class EngineRunSession {
   }
 
   async suspend(opId: string, wait: JsonValue): Promise<unknown> {
-    return this.client.suspend(this.lease, opId, wait);
+    return this.client.runSessionSuspend(this.lease, opId, wait);
   }
 
   async complete(output: JsonValue): Promise<unknown> {
-    return this.client.complete(this.lease, output);
+    return this.client.runSessionComplete(this.lease, output);
   }
 
   async fail(error: { code: string; message: string; retryable: boolean }): Promise<unknown> {
-    return this.client.fail(this.lease, error);
+    return this.client.runSessionFail(this.lease, error);
   }
 }
 

@@ -20,15 +20,15 @@ class FakeClient implements EngineRunSessionClient {
   async getStep(_id: string, key: string) {
     return this.steps.get(key) ?? null;
   }
-  async commitStep(_lease: EngineLease, key: string, kind: string, input: unknown, output: unknown) {
+  async runSessionCommitStep(_lease: EngineLease, key: string, kind: string, input: unknown, output: unknown) {
     const record = { key, kind, input: input as never, output: output as never, committed_at: Date.now() };
     this.steps.set(key, record);
     return record;
   }
-  async heartbeat() { this.heartbeats += 1; return lease; }
-  async complete() { this.completed += 1; return {}; }
-  async fail() { this.failed += 1; return {}; }
-  async suspend(_lease: EngineLease, opId: string) { this.suspended.push(opId); return {}; }
+  async runSessionHeartbeat() { this.heartbeats += 1; return lease; }
+  async runSessionComplete() { this.completed += 1; return {}; }
+  async runSessionFail() { this.failed += 1; return {}; }
+  async runSessionSuspend(_lease: EngineLease, opId: string) { this.suspended.push(opId); return {}; }
 }
 
 describe("EngineRunSession", () => {
