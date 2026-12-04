@@ -5,6 +5,7 @@ import {
   createSessionTaskTool,
   type AgentDefinition,
   type AgentSessionPort,
+  type AgentSessionPolicy,
   type AgentSessionStore,
   type JsonValue,
   type ModelProviderPort,
@@ -95,6 +96,7 @@ export function createSessionPort(input: {
   tenantId: string;
   principalId: string;
   grants?: readonly string[];
+  policy?: AgentSessionPolicy;
   onEvent?: (event: RunEvent) => void;
 }): AgentSessionPort {
   return createLocalAgentSessionPort({
@@ -103,6 +105,7 @@ export function createSessionPort(input: {
     identity: { tenantId: input.tenantId, principalId: input.principalId, grants: input.grants ?? [] },
     agents: input.agents,
     ...(input.store ? { store: input.store } : {}),
+    ...(input.policy ? { policy: input.policy } : {}),
     ...(input.onEvent ? { onEvent: input.onEvent } : {}),
   });
 }

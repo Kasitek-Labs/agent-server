@@ -37,6 +37,18 @@ export interface AgentVersionConfig {
   handoffs?: readonly HandoffTarget[];
   delegates?: readonly DelegateConfig[];
   limits?: JsonObject;
+  sessionPolicy?: {
+    maxDepth?: number;
+    maxFanOut?: number;
+    maxConcurrentSessions?: number;
+    maxHandoffs?: number;
+    maxMessageBytes?: number;
+    maxMailbox?: number;
+    reserveRatio?: number;
+    reserveCapTokens?: number;
+    delivery?: "next-turn" | "interrupt" | "manual";
+    allowedAgentIds?: string[];
+  };
   context?: ContextFork;
   metadata?: JsonObject;
 }

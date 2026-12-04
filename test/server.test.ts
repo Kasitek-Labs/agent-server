@@ -245,10 +245,12 @@ describe("agent server", () => {
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address() as { port: number };
+    const persisted = await request("GET", `/v1/runs/${response.body.runId}/events`);
+    const firstId = persisted.body.events[0].id as string;
     const controller = new AbortController();
     const stream = await fetch(
       `http://127.0.0.1:${address.port}/v1/runs/${response.body.runId}/events/stream`,
-      { headers: { authorization: "Bearer test-key" }, signal: controller.signal },
+      { headers: { authorization: "Bearer test-key", "last-event-id": firstId }, signal: controller.signal },
     );
     expect(stream.status).toBe(200);
     const reader = stream.body!.getReader();
@@ -260,7 +262,7 @@ describe("agent server", () => {
       text += decoder.decode(chunk.value);
     }
     controller.abort();
-    expect(text).toContain("event: run.started");
+    expect(text).not.toContain(`id: ${firstId}\n`);
     expect(text).toContain("event: run.completed");
   });
 

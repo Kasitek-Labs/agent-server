@@ -290,6 +290,29 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     };
   });
 
+  app.post("/v1/api-keys/:hash/rotate", async (request, reply) => {
+    const auth = request.auth!;
+    const { hash } = request.params as { hash: string };
+    const existing = await deps.db.one<{ principal_id: string; label: string | null }>(
+      `select principal_id, label from api_keys where key_hash = $1 and tenant_id = $2 and revoked_at is null`,
+      [hash, auth.tenantId],
+    );
+    if (!existing) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "api key not found" } };
+    }
+    const raw = `sk_${crypto.randomUUID().replace(/-/g, "")}`;
+    const newHash = hashApiKey(raw);
+    await deps.db.tx(async (client) => {
+      await client.query(`update api_keys set revoked_at = now() where key_hash = $1`, [hash]);
+      await client.query(
+        `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
+        [newHash, auth.tenantId, existing.principal_id, existing.label ?? "rotated"],
+      );
+    });
+    return { key: raw, hash: newHash, rotatedFrom: hash };
+  });
+
   app.delete("/v1/api-keys/:hash", async (request, reply) => {
     const auth = request.auth!;
     const { hash } = request.params as { hash: string };

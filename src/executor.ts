@@ -195,6 +195,7 @@ export class LocalRunExecutor implements RunExecutor {
         tenantId: run.tenant_id,
         principalId: run.principal_id,
         grants,
+        ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
         onEvent,
       });
 
