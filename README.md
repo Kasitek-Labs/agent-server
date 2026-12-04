@@ -33,6 +33,22 @@ EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev
 EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-worker
 ```
 
+Engine mode uses a dispatcher (outbox → engine), a reconciler (engine → server status),
+an event projector (engine SSE → server audit), and worker processes. Keep at least two
+worker slots for delegated child tasks:
+
+```bash
+ENGINE_WORKER_CONCURRENCY=4 ...
+```
+
+Per-tenant engine deployments can be mapped explicitly:
+
+```bash
+ENGINE_TENANTS_JSON='{"tenant-a":{"baseUrl":"https://engine-a","token":"...","tenantId":"engine-a"}}'
+```
+
+Tenants without an entry fall back to `ENGINE_URL`/`ENGINE_TOKEN`.
+
 Open `http://localhost:3100/ui` for the minimal management UI.
 
 ## API
