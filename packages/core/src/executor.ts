@@ -19,6 +19,8 @@ import {
   createSessionPort,
   type ModelFactory,
 } from "./runtime.js";
+import { createEngineClient } from "./engine-executor.js";
+import { EngineTaskSessionPort } from "./engine-task-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
 import { ConversationRouter } from "kasitek-agent-runtime";
 import type { RunExecutor } from "./run-executor.js";
@@ -285,17 +287,20 @@ export class LocalRunExecutor implements RunExecutor {
           void this.appendEvent(run, publicEvent.type, publicEvent as unknown as Record<string, unknown>);
         }
       };
-      const sessionPort = createSessionPort({
-        model,
-        agents: targetDefinitions,
-        store: sessionStore,
-        tenantId: run.tenant_id,
-        principalId: run.principal_id,
-        grants,
-        ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
-        onEvent,
-        ...(executionAdapter ? { executionAdapter } : {}),
-      });
+      const sessionPort =
+        executionAdapter && this.options.config.executionMode === "engine" && this.options.config.engine
+          ? new EngineTaskSessionPort(this.options.db, createEngineClient(this.options.config))
+          : createSessionPort({
+              model,
+              agents: targetDefinitions,
+              store: sessionStore,
+              tenantId: run.tenant_id,
+              principalId: run.principal_id,
+              grants,
+              ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+              onEvent,
+              ...(executionAdapter ? { executionAdapter } : {}),
+            });
 
       const agent = buildAgentDefinition(
         run.agent_id,

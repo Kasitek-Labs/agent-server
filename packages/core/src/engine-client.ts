@@ -112,6 +112,22 @@ export class EngineHttpClient {
     });
   }
 
+  async submitChild(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget?: EngineBudget,
+  ): Promise<EngineExecution> {
+    return this.post(`/v1/executions/${encodeURIComponent(parentExecutionId)}/children`, {
+      execution_id: executionId,
+      workload: { name: "agent-run", version: "1" },
+      input: { runId },
+      idempotency_key: executionId,
+      retry_policy: { max_attempts: 5, initial_delay_ms: 1, multiplier: 1, max_delay_ms: 1 },
+      ...(budget ? { budget } : {}),
+    });
+  }
+
   async get(id: string): Promise<EngineExecution> {
     return this.getJson(`/v1/executions/${encodeURIComponent(id)}`);
   }

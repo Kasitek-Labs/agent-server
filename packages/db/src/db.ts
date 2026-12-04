@@ -192,6 +192,9 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
       state jsonb,
       pending_approval jsonb,
       idempotency_key text,
+      parent_run_id text,
+      root_run_id text,
+      depth integer not null default 0,
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
     );
@@ -293,6 +296,9 @@ async function migrateWithClient(client: PoolClient): Promise<void> {
   await client.query(`alter table principals add column if not exists role text not null default 'user'`);
   await client.query(`alter table outbox_jobs add column if not exists lease_owner text`);
   await client.query(`alter table outbox_jobs add column if not exists lease_expires_at timestamptz`);
+  await client.query(`alter table runs add column if not exists parent_run_id text`);
+  await client.query(`alter table runs add column if not exists root_run_id text`);
+  await client.query(`alter table runs add column if not exists depth integer not null default 0`);
   await client.query(`alter table agent_version_tools add column if not exists tool_version_id text references tool_versions(id)`);
   await client.query(`
     do $$

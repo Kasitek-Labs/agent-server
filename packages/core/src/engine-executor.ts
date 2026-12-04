@@ -164,12 +164,15 @@ export class EngineWorker {
     session.startHeartbeat();
     try {
       await this.executor.executeRun(runId, adapter);
-      const run = await this.db.one<{ status: string }>(`select status from runs where id = $1`, [runId]);
+      const run = await this.db.one<{ status: string; output: unknown }>(
+        `select status, output from runs where id = $1`,
+        [runId],
+      );
       if (run?.status === "waiting" || run?.status === "paused") return true;
       if (run?.status === "failed") {
         await session.fail({ code: "SERVER_RUN_FAILED", message: "Server run failed", retryable: false });
       } else {
-        await session.complete({ status: run?.status ?? "completed" });
+        await session.complete((run?.output ?? { status: run?.status ?? "completed" }) as JsonValue);
       }
       return true;
     } finally {

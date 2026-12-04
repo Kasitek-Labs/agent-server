@@ -3,6 +3,12 @@ import { EngineApiError, type EngineBudget } from "./engine-client.js";
 
 export interface EngineSubmitter {
   submit(executionId: string, runId: string, budget?: EngineBudget): Promise<unknown>;
+  submitChild?(
+    parentExecutionId: string,
+    executionId: string,
+    runId: string,
+    budget?: EngineBudget,
+  ): Promise<unknown>;
 }
 
 export interface EngineDispatcherOptions {
@@ -65,6 +71,7 @@ export class EngineDispatcher {
       id: string;
       run_id: string;
       attempts: number;
+      parent_run_id: string | null;
     }>(
       `with ready as (
          select id from outbox_jobs
@@ -78,7 +85,7 @@ export class EngineDispatcher {
            lease_owner = $1, lease_expires_at = now() + ($2::text || ' milliseconds')::interval
        from ready
        where j.id = ready.id
-       returning j.id, j.run_id, j.attempts`,
+       returning j.id, j.run_id, j.attempts, (select parent_run_id from runs where id = j.run_id) as parent_run_id`,
       [this.dispatcherId, this.leaseMs],
     );
     if (!job) return false;
@@ -86,7 +93,14 @@ export class EngineDispatcher {
 
     try {
       const budget = await this.loadBudget(job.run_id);
-      await this.submitter.submit(job.run_id, job.run_id, budget);
+      if (job.parent_run_id) {
+        if (!this.submitter.submitChild) {
+          throw new Error("engine submitter does not support child runs");
+        }
+        await this.submitter.submitChild(job.parent_run_id, job.run_id, job.run_id, budget);
+      } else {
+        await this.submitter.submit(job.run_id, job.run_id, budget);
+      }
       await this.db.query(
         `update outbox_jobs
          set status = 'done', lease_owner = null, lease_expires_at = null, updated_at = now()

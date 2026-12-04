@@ -91,6 +91,9 @@ export interface RunRow {
   state: Record<string, unknown> | null;
   pending_approval: Record<string, unknown> | null;
   idempotency_key: string | null;
+  parent_run_id?: string | null;
+  root_run_id?: string | null;
+  depth?: number;
   created_at: Date;
   updated_at: Date;
 }
