@@ -439,6 +439,24 @@ describe("agent server", () => {
     expect(response.body.error.code).toBe("INVALID_AGENT");
   });
 
+  it("cancels an accepted queued run", async () => {
+    await start([{ content: "should not run" }], { executionMode: "queue" });
+    const { deploymentId } = await createAgent("cancel-agent", {
+      instructions: "Cancel.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "cancel this",
+    });
+    const cancelled = await request("POST", `/v1/runs/${accepted.body.runId}/cancel`, {
+      reason: "test cancel",
+    });
+    expect(cancelled.body.status).toBe("cancelled");
+    const run = await request("GET", `/v1/runs/${accepted.body.runId}`);
+    expect(run.body.run.status).toBe("cancelled");
+  });
+
   it("enforces tenant isolation", async () => {
     await start([{ content: "private" }]);
     const { deploymentId } = await createAgent("private-agent", {
