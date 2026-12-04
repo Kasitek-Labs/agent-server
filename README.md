@@ -106,4 +106,5 @@ Tests create and reset a dedicated test database schema. Use a separate database
 - [Verification](docs/verification/test-strategy.md)
 - [Implementation test matrix](docs/verification/implementation-matrix.md)
 - [Operations runbook](docs/operations/runbook.md)
+- [Threat model](docs/security/threat-model.md)
 - [OpenAPI](docs/openapi.json)

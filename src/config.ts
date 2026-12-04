@@ -13,6 +13,7 @@ export interface ServerConfig {
     model: string;
   };
   workerId: string;
+  rateLimitPerMinute: number;
   engine?: {
     baseUrl: string;
     token: string;
@@ -38,6 +39,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
       model: env.OPENAI_MODEL ?? env.KASIAI_MODEL ?? "openrouter/free",
     },
     workerId: env.WORKER_ID ?? `worker-${process.pid}`,
+    rateLimitPerMinute: Number(env.RATE_LIMIT_PER_MINUTE ?? 600),
     ...(env.ENGINE_URL
       ? {
           engine: {

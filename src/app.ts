@@ -11,12 +11,16 @@ import { PgAgentSessionStore } from "./session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "./executor.js";
 import { submitEngineRun, resolveEngineApproval } from "./engine-executor.js";
+import { FixedWindowRateLimiter } from "./rate-limit.js";
+import { redactSecrets } from "./security.js";
+import type { ServerTracer } from "./telemetry.js";
 
 export interface AppDependencies {
   db: Database;
   config: ServerConfig;
   modelFactory: ModelFactory;
   logger?: boolean;
+  tracer?: ServerTracer;
 }
 
 interface AgentBody {
@@ -38,6 +42,21 @@ const agentConfigSchema = z.object({
 
 function hashConfig(config: unknown): string {
   return createHash("sha256").update(JSON.stringify(config)).digest("hex");
+}
+
+async function audit(
+  db: Database,
+  auth: { tenantId: string; principalId: string },
+  action: string,
+  resourceType: string,
+  resourceId?: string,
+  metadata: Record<string, unknown> = {},
+): Promise<void> {
+  await db.query(
+    `insert into audit_log(tenant_id, principal_id, action, resource_type, resource_id, metadata)
+     values ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [auth.tenantId, auth.principalId, action, resourceType, resourceId ?? null, JSON.stringify(metadata)],
+  );
 }
 
 function nowIso(): string {
@@ -101,7 +120,7 @@ function sessionMessage(sessionId: string, agentId: string, content: string, typ
 export function buildApp(deps: AppDependencies): FastifyInstance {
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
   app.setErrorHandler((error, request, reply) => {
-    request.log.error({ err: error }, "request failed");
+    request.log.error({ error: redactSecrets(error instanceof Error ? error.message : String(error)) }, "request failed");
     reply.code(500).send({
       error: { code: "INTERNAL_ERROR", message: "Internal server error", requestId: request.id },
     });
@@ -111,7 +130,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     db: deps.db,
     config: deps.config,
     modelFactory: deps.modelFactory,
+    ...(deps.tracer ? { tracer: deps.tracer } : {}),
+    logger: app.log,
   });
+  const limiter = new FixedWindowRateLimiter();
 
   app.get("/ui", async (_request, reply) => {
     const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
@@ -153,6 +175,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.addHook("preHandler", async (request, reply) => {
     if (!request.url.startsWith("/v1/")) return;
     await requireAuth(request, reply);
+    if (!request.auth) return;
+    const result = limiter.check(
+      `${request.auth.tenantId}:${request.auth.principalId}`,
+      deps.config.rateLimitPerMinute,
+    );
+    if (!result.allowed) {
+      reply.header("retry-after", String(result.retryAfterSeconds));
+      reply.code(429).send({
+        error: { code: "RATE_LIMITED", message: "Too many requests", retryAfterSeconds: result.retryAfterSeconds },
+      });
+    }
   });
 
   app.post("/v1/agents", async (request) => {
@@ -178,6 +211,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
       );
     });
+    await audit(deps.db, auth, "agent.create", "agent", agentId, { versionId });
     return { id: agentId, versionId, version: 1, tenantId: auth.tenantId };
   });
 
@@ -329,6 +363,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `insert into api_keys(key_hash, tenant_id, principal_id, label) values ($1, $2, $3, $4)`,
       [hash, auth.tenantId, auth.principalId, body.label ?? "api-key"],
     );
+    await audit(deps.db, auth, "api_key.create", "api_key", hash, { label: body.label ?? "api-key" });
     return { key: raw, hash, label: body.label ?? "api-key" };
   });
 
@@ -377,6 +412,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "api key not found" } };
     }
+    await audit(deps.db, auth, "api_key.revoke", "api_key", hash);
     return { revoked: true, hash };
   });
 
@@ -574,6 +610,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { sessionId: id, status: "cancelled" };
   });
 
+  app.get("/v1/audit", async (request) => {
+    const auth = request.auth!;
+    return {
+      entries: await deps.db.query(
+        `select id, action, resource_type, resource_id, metadata, created_at
+         from audit_log where tenant_id = $1 order by id desc limit 200`,
+        [auth.tenantId],
+      ),
+    };
+  });
+
   app.post("/v1/conversations", async (request, reply) => {
     const auth = request.auth!;
     const body = request.body as { deploymentId?: string };
@@ -691,6 +738,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         return { error: { code: "ENGINE_SUBMIT_FAILED", message: "Failed to submit run to execution engine" } };
       }
     }
+    await audit(deps.db, auth, "run.submit", "run", runId, { conversationId: id });
+    request.log.info({ runId, conversationId: id, agentId: conversation.active_agent_id }, "run.accepted");
     const run = await deps.db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     return { runId, status: run?.status ?? "accepted" };
   });
@@ -764,6 +813,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     executor.cancelRun(id, body.reason ?? "Cancelled by client");
     await deps.db.query(`update runs set status = 'cancelled', updated_at = now() where id = $1`, [id]);
+    await audit(deps.db, auth, "run.cancel", "run", id, { reason: body.reason ?? "Cancelled by client" });
     return { runId: id, status: "cancelled" };
   });
 
@@ -796,6 +846,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { runId: id, status: "resuming" };
     }
     await executor.resumeRun(id, decision);
+    await audit(deps.db, auth, "run.approve", "run", id, { approved: body.approved });
     const updated = await deps.db.one<RunRow>(`select * from runs where id = $1`, [id]);
     return { runId: id, status: updated?.status };
   });
