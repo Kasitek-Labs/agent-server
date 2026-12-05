@@ -1510,6 +1510,26 @@ function showAgentTab(tab) {
   }
 }
 
+function splitCapabilities(value) {
+  return String(value || "")
+    .split("\n")
+    .map((line) => line.replace(/^\s*[-*]\s*/, "").trim())
+    .filter(Boolean);
+}
+
+function populateAgentRole(config, editing) {
+  const role = config.role || {};
+  $("agentRole").value = role.role || "";
+  $("agentBusiness").value = role.business || "";
+  $("agentDescription").value = role.description || "";
+  $("agentPurpose").value = role.purpose || "";
+  $("agentCapabilities").value = (role.capabilities || []).join("\n");
+  $("agentEscalation").value = role.escalation || "";
+  $("agentTuning").value = config.tuning || "";
+  $("instructions").value = config.instructions || "";
+  $("legacyInstructionsField").hidden = !editing || Boolean(role.role || role.purpose);
+}
+
 function openAgentDialog(mode) {
   state.dialogMode = mode;
   const editing = mode === "edit" && state.agent && state.agentDetail;
@@ -1517,7 +1537,7 @@ function openAgentDialog(mode) {
   state.dialogConfig = config;
   $("agentDialogTitle").textContent = editing ? `Configure ${state.agent.name}` : "New agent";
   $("agentName").value = editing ? state.agent.name : "";
-  $("instructions").value = config.instructions || "";
+  populateAgentRole(config, editing);
   $("model").value = config.model?.model || "";
   $("maxTurns").value = config.limits?.maxTurns ?? "";
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
@@ -2899,10 +2919,25 @@ async function saveAgent(event) {
   event?.preventDefault();
   if (state.saving) return;
   const name = $("agentName").value.trim();
-  const instructions = $("instructions").value.trim();
+  const role = $("agentRole").value.trim();
+  const business = $("agentBusiness").value.trim();
+  const description = $("agentDescription").value.trim();
+  const purpose = $("agentPurpose").value.trim();
+  const capabilities = splitCapabilities($("agentCapabilities").value);
+  const escalation = $("agentEscalation").value.trim();
+  const legacyInstructions = $("instructions").value.trim();
+  const tuning = $("agentTuning").value.trim();
   const model = $("model").value.trim();
-  if (!name || !instructions) {
-    toast("Name and instructions are required.");
+  if (!name) {
+    toast("Name is required.");
+    return;
+  }
+  if (!role && !purpose && !legacyInstructions) {
+    toast("Enter a role and purpose, or legacy instructions.");
+    return;
+  }
+  if ((role || purpose) && (!role || !purpose)) {
+    toast("Role and purpose are required together.");
     return;
   }
   state.saving = true;
@@ -2911,12 +2946,27 @@ async function saveAgent(event) {
     const base = editing ? structuredClone(state.agentDetail.versions?.[0]?.config || {}) : {};
     const config = {
       ...base,
-      instructions,
       model: {
         ...(base.model || {}),
         ...(model ? { model } : {}),
       },
     };
+    if (role && purpose) {
+      config.role = {
+        role,
+        ...(business ? { business } : {}),
+        ...(description ? { description } : {}),
+        purpose,
+        ...(capabilities.length > 0 ? { capabilities } : {}),
+        ...(escalation ? { escalation } : {}),
+      };
+      delete config.instructions;
+    } else {
+      config.instructions = legacyInstructions;
+      delete config.role;
+    }
+    if (tuning) config.tuning = tuning;
+    else delete config.tuning;
     if (!config.model?.model) {
       const fallback = state.provider?.model || (state.provider ? "" : "openrouter/free");
       if (!fallback) {

@@ -210,10 +210,42 @@
               <span>Name</span>
               <input id="agentName" autocomplete="off" placeholder="Assistant" required />
             </label>
+            <div id="agentRoleFields">
+              <label class="field">
+                <span>Role</span>
+                <input id="agentRole" autocomplete="off" placeholder="Customer support specialist" />
+              </label>
+              <label class="field">
+                <span>Business</span>
+                <input id="agentBusiness" autocomplete="off" placeholder="Acme" />
+              </label>
+              <label class="field">
+                <span>Description</span>
+                <input id="agentDescription" autocomplete="off" placeholder="A simple AI agent that assists customers with common questions." />
+              </label>
+              <label class="field">
+                <span>Purpose</span>
+                <textarea id="agentPurpose" rows="3" placeholder="Help customers with orders, returns, and product questions."></textarea>
+              </label>
+              <label class="field">
+                <span>Capabilities</span>
+                <textarea id="agentCapabilities" rows="4" placeholder="One per line, e.g.&#10;Order status and delivery&#10;Returns and exchanges&#10;Product and sizing questions"></textarea>
+                <span class="field-hint">Business scope, not tool names.</span>
+              </label>
+              <label class="field">
+                <span>Escalation</span>
+                <textarea id="agentEscalation" rows="2" placeholder="When to hand off, and to whom."></textarea>
+              </label>
+            </div>
+            <label class="field" id="legacyInstructionsField" hidden>
+              <span>Legacy instructions</span>
+              <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear."></textarea>
+              <span class="field-hint">This agent uses a raw instruction block. Fill the role fields above to replace it.</span>
+            </label>
             <label class="field">
-              <span>Instructions</span>
-              <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear." required></textarea>
-              <span class="field-hint">What this agent should do and how it should respond.</span>
+              <span>Default tuning</span>
+              <textarea id="agentTuning" rows="3" placeholder="Tone, language, and preferences. Lower authority than the role."></textarea>
+              <span class="field-hint">Applied to every chat. Can be edited later.</span>
             </label>
             <label class="field">
               <span>Model</span>

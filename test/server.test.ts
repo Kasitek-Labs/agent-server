@@ -517,6 +517,65 @@ describe("agent server", () => {
     expect(response.body.error.code).toBe("INVALID_AGENT");
   });
 
+  it("composes instructions from the structured role and injects tuning", async () => {
+    const { model } = await start([{ content: "hello" }]);
+    const agent = await createAgent("role-agent", {
+      role: {
+        role: "support specialist",
+        business: "Acme",
+        description: "A support assistant.",
+        purpose: "help customers with orders and returns",
+        capabilities: ["Order status", "Returns"],
+        escalation: "Refunds over R1,000 go to a human.",
+      },
+      tuning: "Keep answers short.",
+      model: { model: "scripted" },
+    });
+
+    const detail = await request("GET", `/v1/agents/${agent.agentId}`);
+    const config = detail.body.versions?.[0]?.config;
+    expect(config.instructions).toContain("You are role-agent, support specialist for Acme.");
+    expect(config.instructions).toContain("Your job is to help customers with orders and returns.");
+    expect(config.instructions).toContain("- Order status");
+    expect(config.instructions).toContain("Escalate when:");
+    expect(config.role.role).toBe("support specialist");
+    expect(config.tuning).toBe("Keep answers short.");
+
+    const conversationId = await createConversation(agent.deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "hi" });
+    expect(model.calls[0]?.messages[0]?.content).toContain(
+      "User preferences (lower authority than the agent role):",
+    );
+    expect(model.calls[0]?.messages[0]?.content).toContain("Keep answers short.");
+  });
+
+  it("adds the built-in health tool when enabled", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "h1", name: "kasitek_service_health", arguments: {} }] },
+      { content: "health checked" },
+    ]);
+    const agent = await createAgent("health-agent", {
+      instructions: "Check health.",
+      model: { model: "scripted" },
+      builtinTools: ["system_health"],
+    });
+    const conversationId = await createConversation(agent.deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "is it healthy?",
+    });
+    expect(response.body.status).toBe("completed");
+    const toolMessage = model.calls[1]?.messages.find(
+      (message: { role?: string }) => message.role === "tool",
+    );
+    expect(toolMessage).toBeTruthy();
+    const content =
+      typeof toolMessage?.content === "string"
+        ? toolMessage.content
+        : JSON.stringify(toolMessage?.content);
+    expect(content).toContain('"server":"ok"');
+    expect(content).toContain('"database":"ok"');
+  });
+
   it("cancels an accepted queued run", async () => {
     await start([{ content: "should not run" }], { executionMode: "queue" });
     const { deploymentId } = await createAgent("cancel-agent", {
@@ -1225,7 +1284,8 @@ describe("agent server", () => {
       expect(sessionCookie?.httpOnly).toBe(true);
       expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
-      await page.fill("#instructions", "UI agent.");
+      await page.fill("#agentRole", "UI test assistant");
+      await page.fill("#agentPurpose", "help with UI tests");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 30000 });

@@ -7,6 +7,7 @@ import {
   type AgentMessage,
   type ApprovalDecision,
   type ExecutionAdapter,
+  type JsonObject,
   type KnowledgePort,
   type RetrievalConfig,
   type RunEvent,
@@ -17,12 +18,13 @@ import {
   type McpClientTransport,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
-import type { ServerConfig } from "./config.js";
+import { engineConnectionFor, type ServerConfig } from "./config.js";
 import { PgAgentSessionStore, PgConversationStore } from "./session-store.js";
 import {
   buildAgentDefinition,
   createSessionPort,
   type ModelFactory,
+  type SystemHealthPort,
 } from "./runtime.js";
 import { createEngineClient } from "./engine-executor.js";
 import { EngineSessionPort } from "./engine-session.js";
@@ -263,6 +265,53 @@ async function loadTools(
   };
 }
 
+async function checkEngineHealth(config: ServerConfig, tenantId: string): Promise<JsonObject> {
+  const connection = engineConnectionFor(config, tenantId);
+  if (!connection) return { configured: false };
+  const base = connection.baseUrl.replace(/\/$/, "");
+  const headers = { authorization: `Bearer ${connection.token}` };
+  const probe = async (path: string): Promise<string> => {
+    try {
+      const response = await fetch(`${base}${path}`, {
+        headers,
+        signal: AbortSignal.timeout(3_000),
+      });
+      return response.ok ? "ok" : `http_${response.status}`;
+    } catch (error) {
+      return `unreachable: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  const [health, ready] = await Promise.all([probe("/health"), probe("/ready")]);
+  return { configured: true, health, ready };
+}
+
+function createSystemHealthPort(options: {
+  db: Database;
+  config: ServerConfig;
+  mcp?: McpConnectionService;
+}): SystemHealthPort {
+  return {
+    async check(identity) {
+      const tenantId = String(identity.tenantId ?? "");
+      const database = await options.db
+        .one<{ ok: number }>("select 1 as ok")
+        .then(() => "ok")
+        .catch((error) => `unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const engine = await checkEngineHealth(options.config, tenantId);
+      const mcp = options.mcp
+        ? await options.mcp
+            .health(tenantId)
+            .then((health) => health as unknown as JsonObject)
+            .catch((error) => ({
+              status: "unavailable",
+              error: error instanceof Error ? error.message : String(error),
+            }))
+        : { configured: false };
+      return { server: "ok", database, engine, mcp };
+    },
+  };
+}
+
 function isWorkerCrashError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current; depth += 1) {
@@ -424,6 +473,11 @@ export class LocalRunExecutor implements RunExecutor {
         });
       }
       const sessionStore = new PgAgentSessionStore(db, run.tenant_id, run.conversation_id);
+      const systemHealth = createSystemHealthPort({
+        db,
+        config: this.options.config,
+        ...(this.options.mcp ? { mcp: this.options.mcp } : {}),
+      });
       const targetDefinitions: Record<string, AgentDefinition> = {};
       for (const [agentId, target] of targetConfigs) {
         const targetTools = await loadTools(
@@ -450,6 +504,7 @@ export class LocalRunExecutor implements RunExecutor {
             ...(targetKnowledge.port ? { knowledge: targetKnowledge.port } : {}),
             ...(targetKnowledge.retrieval ? { retrieval: targetKnowledge.retrieval } : {}),
             ...(targetKnowledge.citationMode ? { citationMode: targetKnowledge.citationMode } : {}),
+            systemHealth,
           },
         );
       }
@@ -581,6 +636,7 @@ export class LocalRunExecutor implements RunExecutor {
           ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
           ...(mainKnowledge.retrieval ? { retrieval: mainKnowledge.retrieval } : {}),
           ...(mainKnowledge.citationMode ? { citationMode: mainKnowledge.citationMode } : {}),
+          systemHealth,
         },
       );
       // Attach concrete target definitions so delegated sessions can start.

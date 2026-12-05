@@ -259,6 +259,11 @@ describe("live activity UI", () => {
         null,
         { timeout: 15_000 },
       );
+      await page.waitForFunction(
+        () => document.querySelectorAll("#liveActivityLanes .activity-lane-header").length > 0,
+        null,
+        { timeout: 15_000 },
+      );
       await page.click("#liveActivityLanes .activity-lane-header");
       await page.waitForFunction(
         () => document.querySelector("#liveActivityLanes")?.textContent?.includes("Completed"),

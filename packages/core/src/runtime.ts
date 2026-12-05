@@ -16,6 +16,7 @@ import {
   type ModelProviderPort,
   type RetrievalConfig,
   type RunEvent,
+  type RunIdentity,
   type ToolDefinition,
 } from "kasitek-agent-runtime";
 import { createHmac } from "node:crypto";
@@ -150,12 +151,17 @@ async function invokeTool(
   throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
 }
 
+export interface SystemHealthPort {
+  check(identity: RunIdentity): Promise<JsonObject>;
+}
+
 export interface AgentKnowledgeOptions {
   knowledge?: KnowledgePort;
   retrieval?: RetrievalConfig;
   citationMode?: CitationMode;
   knowledgeLimit?: number;
   knowledgeFilter?: JsonObject;
+  systemHealth?: SystemHealthPort;
 }
 
 export function buildAgentDefinition(
@@ -182,6 +188,18 @@ export function buildAgentDefinition(
           : {}),
       }),
     );
+  }
+  const systemHealth = knowledgeOptions?.systemHealth;
+  if (config.builtinTools?.includes("system_health") && systemHealth) {
+    definitions.push({
+      name: "kasitek_service_health",
+      description:
+        "Checks the live health of the Kasitek agent server, database, execution engine, and MCP connections. Use only for Kasitek infrastructure health. Do not use for Linear project, issue, or document status.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      async execute(_args, ctx) {
+        return systemHealth.check(ctx.identity);
+      },
+    });
   }
   if (sessionPort) {
     for (const delegate of delegates) {
@@ -212,6 +230,7 @@ export function buildAgentDefinition(
   return {
     id: agentId,
     instructions: config.instructions,
+    ...(config.tuning ? { tuning: config.tuning } : {}),
     model: config.model,
     tools: definitions,
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
