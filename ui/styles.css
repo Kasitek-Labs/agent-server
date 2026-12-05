@@ -1140,12 +1140,48 @@ body { font-size: 14px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px;
-  margin-bottom: 12px;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--soft-2);
+}
+
+.knowledge-destination-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.knowledge-destination .nav-label {
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.knowledge-destination .knowledge-name {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.knowledge-destination .meta {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.knowledge-destination .meta::before {
+  content: "· ";
+}
+
+.knowledge-destination .btn {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+  flex-shrink: 0;
 }
 
 .knowledge-empty-compact {
