@@ -526,6 +526,38 @@ describe("MCP connection service", () => {
     }
   });
 
+  it("handles many connections and concurrent tool calls", async () => {
+    const loadConfig: ServerConfig = {
+      ...config,
+      mcp: { ...config.mcp!, maxConnectionsPerTenant: 50 },
+    };
+    const service = createMcpConnectionService(db, loadConfig);
+    const connections = [];
+    for (let index = 0; index < 20; index += 1) {
+      connections.push(
+        await service.create("tenant-a", "principal-a", {
+          name: `Load Mock ${index}`,
+          serverUrl,
+          authType: "none",
+        }),
+      );
+    }
+    expect(connections.every((connection) => connection.status === "connected")).toBe(true);
+    expect(await service.list("tenant-a")).toHaveLength(20);
+    const resolved = await service.resolveToolTransport("tenant-a", connections[0]!.id);
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, index) =>
+          resolved.transport.callTool("echo", { value: String(index) }),
+        ),
+      );
+      expect(results).toHaveLength(20);
+      expect(results[0]?.content).toEqual([{ type: "text", text: "echo:0" }]);
+    } finally {
+      await resolved.close();
+    }
+  });
+
   it("reports catalogue entries and connection state", async () => {
     const service = createMcpConnectionService(db, config);
     const entries = await service.catalogue("tenant-a");
