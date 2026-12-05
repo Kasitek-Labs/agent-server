@@ -578,3 +578,95 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: #555;
   background: var(--soft-2);
 }
+
+/* Compact workspace scale: normal product density, not concept-board sizing. */
+body { font-size: 14px; }
+.app { grid-template-columns: 248px minmax(0, 1fr); }
+.app.activity-open { grid-template-columns: 248px minmax(0, 1fr) 300px; }
+.sidebar { padding: 18px 14px 14px; }
+.brand { font-size: 21px; }
+.new-agent { height: 38px; margin-top: 20px; font-size: 14px; padding: 8px 12px; }
+.plus { font-size: 19px; margin-right: 6px; }
+.sidebar-scroll { padding: 22px 0 10px; }
+.nav-label { font-size: 12px; padding: 0 8px; margin-bottom: 7px; }
+.agent-item, .chat-item { font-size: 14px; padding: 7px 8px; border-radius: 5px; }
+.item-sub { font-size: 11px; }
+.sidebar-status { font-size: 10px; margin-bottom: 6px; }
+.settings { font-size: 14px; gap: 8px; padding: 8px 0; }
+.settings svg { width: 18px; height: 18px; }
+.main-header { height: 56px; padding: 0 28px; }
+.agent-heading { font-size: 15px; gap: 5px; }
+.chevron { width: 16px; height: 16px; }
+.header-actions { gap: 16px; }
+.header-action { font-size: 13px; gap: 6px; padding: 6px 0; }
+.header-action svg { width: 17px; height: 17px; }
+.header-icon { width: 30px; height: 30px; }
+.run-chip { font-size: 11px; padding: 3px 8px; }
+.chat-scroll { padding: 30px 28px 18px; }
+.transcript { max-width: 820px; gap: 22px; }
+.empty-state h2 { font-size: 18px; }
+.empty-state p { font-size: 13px; }
+.message { font-size: 15px; gap: 4px; line-height: 1.5; }
+.message.user .message-body { max-width: 620px; padding: 10px 14px; border-radius: 16px; }
+.message-role { font-size: 12px; }
+.message-tool { font-size: 12px; padding: 6px 10px; }
+.working { font-size: 12px; margin-top: 16px; }
+.approval { width: calc(100% - 56px); padding: 10px 12px; margin-bottom: 6px; }
+.approval-label { font-size: 12px; }
+.approval-detail { font-size: 12px; }
+.approval-actions .btn { min-height: 30px; padding: 5px 10px; }
+.composer-wrap { padding: 8px 28px 12px; }
+.composer { max-width: 820px; padding: 7px 7px 7px 14px; border-radius: 10px; }
+.composer textarea { font-size: 15px; min-height: 22px; max-height: 140px; padding: 6px 0; }
+.send-button { width: 32px; height: 32px; }
+.send-button svg { width: 16px; height: 16px; }
+.composer-meta { font-size: 12px; padding: 6px 4px 0; }
+.activity-head { height: 56px; padding: 0 14px; }
+.activity-head h2 { font-size: 15px; }
+.activity-body { padding: 14px; }
+.event-item, .session-item { font-size: 11px; padding: 6px 0; }
+.event-type { font-size: 10px; }
+.run-summary { font-size: 12px; }
+.dialog { width: min(600px, calc(100vw - 40px)); border-radius: 10px; }
+.dialog-head { padding: 16px 24px; }
+.dialog-head h2 { font-size: 19px; }
+.dialog-body { padding: 18px 24px 6px; max-height: calc(100vh - 190px); }
+.field { gap: 6px; margin-bottom: 16px; }
+.field > span:first-child { font-size: 13px; }
+.field input, .field textarea, .auth-card select {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.field textarea { min-height: 88px; }
+.field-hint { font-size: 12px; }
+.option-row summary { min-height: 46px; font-size: 14px; }
+.option-value { font-size: 12px; }
+.option-row summary::after { font-size: 19px; }
+.dialog-foot { padding: 14px 24px; gap: 14px; }
+.dialog-note { font-size: 12px; }
+.btn { min-height: 34px; padding: 6px 12px; font-size: 13px; border-radius: 5px; }
+.btn.primary, .btn.secondary { min-height: 34px; }
+.text-button { font-size: 12px; }
+.icon-button { width: 28px; height: 28px; font-size: 19px; }
+.auth-card { width: min(380px, 100%); padding: 28px 28px 24px; border-radius: 10px; }
+.auth-brand, .brand { font-size: 22px; }
+.auth-card h1 { font-size: 19px; margin: 22px 0 6px; }
+.auth-sub { margin: 0 0 18px; font-size: 13px; }
+.auth-hint { margin-top: 18px; font-size: 11px; }
+.form-error { min-height: 16px; font-size: 12px; }
+.auth-links { margin-top: 14px; }
+.auth-back { margin-top: 14px; }
+.team-member { font-size: 12px; padding: 6px 0; }
+.invite-status { font-size: 12px; margin-top: 9px; }
+.system-section { padding-bottom: 16px; margin-bottom: 16px; }
+.admin-status { font-size: 10px; padding: 8px 10px; }
+@media (max-width: 980px) {
+  .app, .app.activity-open { grid-template-columns: 1fr; }
+  .main-header { padding: 0 20px; }
+  .chat-scroll { padding: 20px; }
+  .composer-wrap { padding: 8px 20px 12px; }
+  .approval { width: calc(100% - 40px); }
+  .message, .message.user .message-body { font-size: 15px; }
+  .dialog-body { padding: 16px 20px 4px; }
+  .dialog-head, .dialog-foot { padding-left: 20px; padding-right: 20px; }
+}
