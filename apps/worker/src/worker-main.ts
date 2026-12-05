@@ -1,6 +1,6 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "./worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
@@ -11,7 +11,7 @@ if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 const executor = new LocalRunExecutor({
   db,
   config,
-  modelFactory: createDefaultModelFactory(config),
+  modelFactory: createProviderAwareModelFactory(db, config),
   ...(config.runSource ? { runSource: config.runSource } : {}),
 });
 const worker = new LocalWorker(

@@ -165,6 +165,9 @@ export class UiSessionService {
     const rows = await this.db.query<{ id: string }>(
       `delete from ui_sessions where expires_at <= now() returning id`,
     );
+    await this.db.query(
+      `delete from api_keys where label = 'ui-login' and expires_at is not null and expires_at <= now()`,
+    );
     return rows.length;
   }
 }

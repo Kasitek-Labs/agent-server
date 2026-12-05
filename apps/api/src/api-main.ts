@@ -1,8 +1,9 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
 import { seedIdentity } from "../../../packages/core/src/auth.js";
+import { ensureBootstrapAdmin } from "../../../packages/core/src/accounts.js";
 import { buildApp } from "./app.js";
-import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "../../worker/src/worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
@@ -17,12 +18,18 @@ await seedIdentity(db, {
   principalName: config.principalName,
   apiKey: config.apiKey,
 });
+await ensureBootstrapAdmin(db, {
+  tenantId: config.tenantId,
+  email: config.bootstrapAdminEmail,
+  password: config.bootstrapAdminPassword,
+  displayName: config.bootstrapAdminName,
+});
 
 const tracer = tracerFromEnv();
 const app = buildApp({
   db,
   config,
-  modelFactory: createDefaultModelFactory(config),
+  modelFactory: createProviderAwareModelFactory(db, config),
   logger: true,
   ...(tracer ? { tracer } : {}),
 });
@@ -33,7 +40,7 @@ const worker = new LocalWorker(
   new LocalRunExecutor({
     db,
     config,
-    modelFactory: createDefaultModelFactory(config),
+    modelFactory: createProviderAwareModelFactory(db, config),
     ...(config.runSource ? { runSource: config.runSource } : {}),
   }),
   config.workerId,

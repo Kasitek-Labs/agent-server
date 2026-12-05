@@ -137,6 +137,7 @@ Tests create and reset a dedicated test database schema. Use a separate database
 - [Risk register](docs/risks.md)
 - [OpenAPI](docs/openapi.json)
 - [API versioning](docs/api-versioning.md)
+- [Accounts and registration](docs/authentication.md)
 - [Database migrations](docs/migrations.md)
 - [Secret references](docs/secrets.md)
 - [External-effect contract](docs/external-effects.md)

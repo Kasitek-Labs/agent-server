@@ -19,6 +19,11 @@ const state = {
   dialogConfig: {},
   saving: false,
   toastTimer: null,
+  authConfig: null,
+  inviteToken: null,
+  provider: null,
+  providerPresets: [],
+  selectedProviderId: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +35,7 @@ function setStatus(text) {
   const value = text || "";
   $("status").textContent =
     state.authenticated && state.session && !value.toLowerCase().includes("signed in")
-      ? `signed in · ${value}`
+      ? `signed in as ${state.session.email || state.session.principalId} · ${value}`
       : value;
 }
 
@@ -99,8 +104,9 @@ async function signedIn(session) {
   state.csrfToken = session.csrfToken;
   $("auth").hidden = true;
   $("app").hidden = false;
-  $("status").textContent = `signed in as ${session.principalId} (${session.role}) in ${session.tenantId}`;
-  $("sessionInfo").textContent = `${session.principalId} · ${session.role} · ${session.tenantId}`;
+  const identity = session.email || session.principalId;
+  $("status").textContent = `signed in as ${identity} (${session.role}) in ${session.tenantId}`;
+  $("sessionInfo").textContent = `${identity} · ${session.role} · ${session.tenantId}`;
   await bootWorkspace();
 }
 
@@ -109,12 +115,13 @@ async function restoreSession() {
   if (!response.ok) {
     $("auth").hidden = false;
     $("app").hidden = true;
+    await loadAuthConfig();
     return;
   }
   await signedIn(await response.json());
 }
 
-async function login(event) {
+async function apiKeyLogin(event) {
   event?.preventDefault();
   const apiKey = $("apiKey").value.trim();
   if (!apiKey) {
@@ -138,6 +145,101 @@ async function login(event) {
   }
 }
 
+async function emailLogin(event) {
+  event?.preventDefault();
+  const email = $("email").value.trim();
+  const password = $("password").value;
+  if (!email || !password) {
+    $("authError").textContent = "Email and password are required.";
+    return;
+  }
+  $("authError").textContent = "";
+  try {
+    const response = await fetch("/ui/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ email, password }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    $("password").value = "";
+    await signedIn(payload);
+  } catch (error) {
+    $("authError").textContent = error.message;
+  }
+}
+
+async function registerAccount(event) {
+  event?.preventDefault();
+  const email = $("registerEmail").value.trim();
+  const password = $("registerPassword").value;
+  const name = $("registerName").value.trim();
+  if (!email || !password) {
+    $("authError").textContent = "Email and password are required.";
+    return;
+  }
+  $("authError").textContent = "";
+  try {
+    const response = await fetch("/ui/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        email,
+        password,
+        ...(name ? { name } : {}),
+        ...(state.inviteToken ? { inviteToken: state.inviteToken } : {}),
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    await signedIn(payload);
+  } catch (error) {
+    $("authError").textContent = error.message;
+  }
+}
+
+function showAuthView(view) {
+  $("loginView").hidden = view !== "login";
+  $("registerView").hidden = view !== "register";
+  $("apiKeyView").hidden = view !== "apiKey";
+  $("authError").textContent = "";
+  if (view === "register") {
+    $("inviteNotice").hidden = !state.inviteToken;
+    $("registerEmail").value =
+      new URLSearchParams(location.search).get("email") || "";
+    setTimeout(() => $("registerName").focus(), 10);
+  }
+}
+
+async function loadAuthConfig() {
+  try {
+    const response = await fetch("/ui/auth/config", { credentials: "same-origin" });
+    if (response.ok) state.authConfig = await response.json();
+  } catch {
+    state.authConfig = null;
+  }
+  const params = new URLSearchParams(location.search);
+  state.inviteToken = params.get("invite");
+  $("showRegister").hidden = !(state.authConfig?.registrationOpen || state.inviteToken);
+  $("registerTitle").textContent = "Create account";
+  $("registerButton").textContent = "Create account";
+  $("inviteNotice").textContent = "You were invited to this workspace. Create your account below.";
+  $("inviteNotice").hidden = true;
+  if (state.authConfig?.setupRequired) {
+    showAuthView("register");
+    $("registerTitle").textContent = "Create owner account";
+    $("registerButton").textContent = "Create owner account";
+    $("inviteNotice").textContent = "Set up this deployment by creating the workspace owner account.";
+    $("inviteNotice").hidden = false;
+    $("showRegister").hidden = true;
+  } else if (state.inviteToken) {
+    showAuthView("register");
+    $("inviteNotice").hidden = false;
+  }
+}
+
 async function logout() {
   try {
     await fetch("/ui/session", {
@@ -154,6 +256,7 @@ async function logout() {
 
 async function bootWorkspace() {
   await Promise.all([loadAgents(), loadTools(), loadConversations()]);
+  await loadProvider().catch(() => undefined);
   const params = new URLSearchParams(location.search);
   const requestedConversation = params.get("conversation");
   if (requestedConversation) {
@@ -639,7 +742,14 @@ async function saveAgent(event) {
         ...(model ? { model } : {}),
       },
     };
-    if (!config.model?.model) config.model = { model: "openrouter/free" };
+    if (!config.model?.model) {
+      const fallback = state.provider?.model || (state.provider ? "" : "openrouter/free");
+      if (!fallback) {
+        toast("Enter a model for this agent.");
+        return;
+      }
+      config.model = { model: fallback };
+    }
     const toolIds = [...$("toolsList").querySelectorAll("input:checked")].map((input) => input.value);
     if (toolIds.length > 0) config.toolIds = toolIds;
     else delete config.toolIds;
@@ -802,7 +912,8 @@ async function refresh() {
   }
 }
 
-async function loadIds() {
+async function loadIds(event) {
+  event?.preventDefault();
   const conversationId = $("conversationIdInput").value.trim();
   const runId = $("runIdInput").value.trim();
   try {
@@ -819,6 +930,7 @@ async function loadIds() {
       setStatus(`run ${shortId(runId)}: ${payload.run.status}`);
     }
     if (conversationId) await loadActivity({ quiet: true });
+    closeDialog("openIdDialog");
     closeSystem();
   } catch (error) {
     toast(error.message);
@@ -866,14 +978,457 @@ async function replayJob() {
   }
 }
 
+async function loadProvider() {
+  try {
+    const payload = await api("GET", "/v1/providers");
+    state.provider = payload.provider;
+    state.providerPresets = payload.presets || [];
+    renderProviderPresets();
+    if (payload.provider) {
+      $("providerEmpty").hidden = true;
+      $("providerCard").hidden = false;
+      $("configureProvider").textContent = "Configure provider";
+      $("providerMark").textContent = String(payload.provider.name || "AI").slice(0, 1);
+      $("providerName").textContent = payload.provider.name;
+      $("providerMeta").textContent = "Configured";
+      $("providerEndpointText").textContent = payload.provider.baseUrl;
+      $("providerProtocolText").textContent = payload.provider.protocol;
+      $("providerKeyText").textContent = payload.provider.hasApiKey ? "Saved" : "Missing";
+      state.selectedProviderId = payload.provider.provider;
+      updateProviderLabel();
+      $("providerBaseUrl").value = payload.provider.baseUrl;
+    } else {
+      $("providerEmpty").hidden = false;
+      $("providerCard").hidden = true;
+      $("configureProvider").textContent = "Connect provider";
+    }
+  } catch {
+    // non-admin members cannot read provider settings
+  }
+}
+
+function providerDisplayName(id) {
+  return state.providerPresets.find((preset) => preset.id === id)?.name || "";
+}
+
+function updateProviderLabel() {
+  $("providerSelectLabel").textContent =
+    providerDisplayName(state.selectedProviderId) || "Choose provider";
+}
+
+function renderProviderPresets(filter = "") {
+  const container = $("providerOptions");
+  container.innerHTML = "";
+  const query = filter.trim().toLowerCase();
+  const presets = (state.providerPresets || []).filter(
+    (preset) =>
+      !query ||
+      preset.name.toLowerCase().includes(query) ||
+      preset.id.toLowerCase().includes(query) ||
+      preset.protocol.toLowerCase().includes(query),
+  );
+  const common = ["openai", "anthropic", "google", "openrouter", "opencode", "custom"];
+  const commonPresets = presets.filter((preset) => common.includes(preset.id));
+  const otherPresets = presets.filter((preset) => !common.includes(preset.id));
+  if (commonPresets.length > 0) {
+    const group = document.createElement("div");
+    group.className = "provider-option-group";
+    group.textContent = "Common";
+    container.appendChild(group);
+  }
+  const append = (preset) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "provider-option" + (preset.id === state.selectedProviderId ? " active" : "");
+    button.dataset.providerId = preset.id;
+    const name = document.createElement("span");
+    name.className = "provider-option-name";
+    name.textContent = preset.apiKeyOptional ? `${preset.name} (key optional)` : preset.name;
+    const protocol = document.createElement("small");
+    protocol.textContent = preset.protocol;
+    button.append(name, protocol);
+    button.addEventListener("click", () => {
+      state.selectedProviderId = preset.id;
+      $("providerBaseUrl").value = "";
+      $("providerAdvanced").open = preset.id === "custom";
+      updateProviderLabel();
+      closeProviderMenu();
+    });
+    container.appendChild(button);
+  };
+  commonPresets.forEach(append);
+  if (otherPresets.length > 0) {
+    const group = document.createElement("div");
+    group.className = "provider-option-group";
+    group.textContent = query ? "More" : "All providers";
+    container.appendChild(group);
+    otherPresets.forEach(append);
+  }
+  if (presets.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No matching providers.";
+    container.appendChild(empty);
+  }
+}
+
+function openProviderMenu() {
+  $("providerSelectMenu").hidden = false;
+  $("providerSelectButton").setAttribute("aria-expanded", "true");
+  $("providerSearch").value = "";
+  renderProviderPresets();
+  setTimeout(() => $("providerSearch").focus(), 10);
+}
+
+function closeProviderMenu() {
+  $("providerSelectMenu").hidden = true;
+  $("providerSelectButton").setAttribute("aria-expanded", "false");
+}
+
+function toggleProviderMenu() {
+  if ($("providerSelectMenu").hidden) openProviderMenu();
+  else closeProviderMenu();
+}
+
+function selectedProviderKind() {
+  return state.selectedProviderId;
+}
+
+function providerDefaults(kind) {
+  const preset = state.providerPresets.find((item) => item.id === kind);
+  return { baseUrl: preset?.defaultBaseUrl || "" };
+}
+
+async function saveProvider(event) {
+  event?.preventDefault();
+  const provider = selectedProviderKind();
+  const defaults = providerDefaults(provider);
+  const apiKey = $("providerApiKey").value.trim();
+  if (!provider) {
+    $("providerDialogStatus").textContent = "Choose a provider.";
+    return;
+  }
+  if (!apiKey && !state.provider) {
+    $("providerDialogStatus").textContent = "Paste an API key first.";
+    return;
+  }
+  try {
+    const saved = await api("PUT", "/v1/providers", {
+      provider,
+      baseUrl: $("providerBaseUrl").value.trim() || defaults.baseUrl,
+      ...(apiKey ? { apiKey } : {}),
+    });
+    state.provider = saved.provider;
+    $("providerApiKey").value = "";
+    $("providerDialogStatus").textContent = "Testing connection...";
+    const tested = await api("POST", "/v1/providers/test", {});
+    $("providerStatus").textContent = `Connected · ${tested.models} models available`;
+    $("providerDialogStatus").textContent = "";
+    await loadProvider();
+    closeDialog("providerDialog");
+    toast(`Provider connected · ${tested.models} models`);
+  } catch (error) {
+    $("providerDialogStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadApiKeys() {
+  const payload = await api("GET", "/v1/api-keys");
+  const list = $("apiKeysList");
+  list.innerHTML = "";
+  const keys = payload.keys || [];
+  if (keys.length === 0) {
+    list.textContent = "No API keys yet.";
+    return;
+  }
+  for (const key of keys) {
+    const row = document.createElement("div");
+    row.className = "team-member";
+    const label = document.createElement("span");
+    label.textContent = `${key.label || "api-key"}${key.revoked_at ? " · revoked" : ""}`;
+    const meta = document.createElement("span");
+    meta.textContent = key.last_used_at
+      ? `last used ${relativeTime(key.last_used_at)}`
+      : key.expires_at
+        ? `expires ${relativeTime(key.expires_at)}`
+        : "active";
+    row.append(label, meta);
+    if (!key.revoked_at) {
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "text-button danger";
+      revoke.textContent = "Revoke";
+      revoke.addEventListener("click", () => revokeApiKey(key.key_hash));
+      row.appendChild(revoke);
+    }
+    list.appendChild(row);
+  }
+}
+
+async function createApiKey(event) {
+  event?.preventDefault();
+  try {
+    const payload = await api("POST", "/v1/api-keys", {
+      label: $("apiKeyLabel").value.trim() || "api-key",
+    });
+    $("apiKeyStatus").innerHTML = "";
+    const label = document.createElement("div");
+    label.textContent = "Copy this key now. It is not shown again.";
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = payload.key;
+    input.className = "invite-link-row";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn secondary";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(payload.key);
+      copy.textContent = "Copied";
+    });
+    const row = document.createElement("div");
+    row.className = "invite-link-row";
+    row.append(input, copy);
+    $("apiKeyStatus").append(label, row);
+    $("apiKeyLabel").value = "";
+    await loadApiKeys();
+  } catch (error) {
+    $("apiKeyStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function revokeApiKey(hash) {
+  try {
+    await api("DELETE", `/v1/api-keys/${encodeURIComponent(hash)}`);
+    await loadApiKeys();
+  } catch (error) {
+    $("apiKeyStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadCredentials() {
+  const [toolsPayload, secretsPayload] = await Promise.all([
+    api("GET", "/v1/tools"),
+    api("GET", "/v1/secret-refs"),
+  ]);
+  const tools = $("toolsList");
+  tools.innerHTML = "";
+  const toolRows = toolsPayload.tools || [];
+  if (toolRows.length === 0) {
+    tools.textContent = "No tools registered yet.";
+  } else {
+    for (const tool of toolRows) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const name = document.createElement("span");
+      name.textContent = tool.name;
+      const kind = document.createElement("span");
+      kind.textContent = tool.kind || "tool";
+      row.append(name, kind);
+      tools.appendChild(row);
+    }
+  }
+  const secrets = $("credentialsList");
+  secrets.innerHTML = "";
+  const secretRows = secretsPayload.secrets || secretsPayload.secretRefs || secretsPayload.refs || [];
+  if (secretRows.length === 0) {
+    secrets.textContent = "No credential references yet.";
+  } else {
+    for (const secret of secretRows) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const name = document.createElement("span");
+      name.textContent = secret.name;
+      const detail = document.createElement("span");
+      detail.textContent = `${secret.provider} · ${secret.reference}`;
+      row.append(name, detail);
+      secrets.appendChild(row);
+    }
+  }
+}
+
+async function createCredential(event) {
+  event?.preventDefault();
+  try {
+    const name = $("credentialName").value.trim();
+    const reference = $("credentialReference").value.trim();
+    if (!name || !reference) {
+      $("credentialStatus").textContent = "Name and reference are required.";
+      return;
+    }
+    await api("POST", "/v1/secret-refs", {
+      name,
+      provider: $("credentialProvider").value,
+      reference,
+    });
+    $("credentialName").value = "";
+    $("credentialReference").value = "";
+    $("credentialStatus").textContent = "Credential reference added.";
+    await loadCredentials();
+    closeDialog("credentialDialog");
+    toast("Credential reference added.");
+  } catch (error) {
+    $("credentialStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadSystem() {
+  const payload = await api("GET", "/v1/system");
+  $("systemStatus").textContent = [
+    `Database: ${payload.database}`,
+    `Migrations: ${payload.migrations}`,
+    `Accounts: ${payload.accounts}`,
+    `Provider: ${payload.provider ? `${payload.provider.provider} · ${payload.provider.model}` : "not configured"}`,
+    `Engine: ${payload.engine?.configured ? "configured" : "not configured"}`,
+    `Execution mode: ${payload.executionMode}`,
+  ].join("\n");
+}
+
+async function loadTeam() {
+  if (state.session?.role !== "admin") return;
+  const [usersPayload, invitesPayload] = await Promise.all([
+    api("GET", "/v1/users"),
+    api("GET", "/v1/users/invitations"),
+  ]);
+  const list = $("teamList");
+  list.innerHTML = "";
+  const users = usersPayload.users || [];
+  for (const user of users) {
+    const row = document.createElement("div");
+    row.className = "team-member";
+    const email = document.createElement("span");
+    email.textContent = user.email;
+    const role = document.createElement("span");
+    role.textContent = user.role;
+    row.append(email, role);
+    list.appendChild(row);
+  }
+  if (users.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No accounts yet.";
+    list.appendChild(empty);
+  }
+  const invites = invitesPayload.invitations || [];
+  if (invites.length > 0) {
+    const heading = document.createElement("div");
+    heading.className = "muted-text";
+    heading.textContent = "Pending invites";
+    list.appendChild(heading);
+    for (const invite of invites) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const email = document.createElement("span");
+      email.textContent = invite.email;
+      const role = document.createElement("span");
+      role.textContent = `${invite.role} · pending`;
+      row.append(email, role);
+      list.appendChild(row);
+    }
+  }
+}
+
+async function createInvite(event) {
+  event?.preventDefault();
+  const email = $("inviteEmail").value.trim();
+  if (!email) {
+    $("inviteStatus").textContent = "Enter an email address.";
+    return;
+  }
+  try {
+    const payload = await api("POST", "/v1/users/invitations", {
+      email,
+      role: $("inviteRole").value,
+    });
+    $("inviteStatus").innerHTML = "";
+    const label = document.createElement("div");
+    label.textContent = `Invite for ${payload.email} (${payload.role}). Share this link:`;
+    const row = document.createElement("div");
+    row.className = "invite-link-row";
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = payload.inviteUrl;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn secondary";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(payload.inviteUrl);
+      copy.textContent = "Copied";
+      setTimeout(() => {
+        copy.textContent = "Copy";
+      }, 1500);
+    });
+    row.append(input, copy);
+    $("inviteStatus").append(label, row);
+    $("inviteEmail").value = "";
+    await loadTeam();
+  } catch (error) {
+    $("inviteStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+function openDialog(id) {
+  const dialog = $(id);
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeDialog(id) {
+  const dialog = $(id);
+  if (dialog.open) dialog.close();
+}
+
+async function openProviderDialog() {
+  if (state.providerPresets.length === 0) await loadProvider();
+  renderProviderPresets();
+  const kind = state.provider?.provider || "openai";
+  state.selectedProviderId = kind;
+  updateProviderLabel();
+  $("providerBaseUrl").value = state.provider?.baseUrl || "";
+  $("providerApiKey").value = "";
+  $("providerDialogStatus").textContent = "";
+  $("providerAdvanced").open = kind === "custom";
+  closeProviderMenu();
+  openDialog("providerDialog");
+}
+
+function openInviteDialog() {
+  $("inviteStatus").textContent = "";
+  openDialog("inviteDialog");
+}
+
+function showSettingsTab(tab) {
+  for (const button of document.querySelectorAll(".settings-tab")) {
+    button.classList.toggle("active", button.dataset.settingsTab === tab);
+  }
+  for (const panel of document.querySelectorAll(".settings-panel")) {
+    panel.hidden = panel.dataset.settingsPanel !== tab;
+  }
+}
+
 function openSystem() {
   $("sessionInfo").textContent = state.session
-    ? `${state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
+    ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
-  if (!$( "systemDialog").open) $( "systemDialog").showModal();
+  const admin = state.session?.role === "admin";
+  for (const id of ["tabProvider", "tabApiKeys", "tabTools", "tabTeam", "tabSystem"]) {
+    $(id).hidden = !admin;
+  }
+  showSettingsTab(admin ? "provider" : "advanced");
+  if (admin) {
+    loadProvider().catch(() => undefined);
+    loadTeam().catch(() => undefined);
+    loadApiKeys().catch(() => undefined);
+    loadCredentials().catch(() => undefined);
+    loadSystem().catch(() => undefined);
+  }
+  if (!$("systemDialog").open) $("systemDialog").showModal();
 }
 
 function closeSystem() {
+  for (const id of ["providerDialog", "apiKeyDialog", "credentialDialog", "inviteDialog", "openIdDialog", "deadJobsDialog"]) {
+    closeDialog(id);
+  }
   if ($("systemDialog").open) $("systemDialog").close();
 }
 
@@ -884,7 +1439,48 @@ function autosize() {
 }
 
 function bindEvents() {
-  $("loginForm").addEventListener("submit", login);
+  $("loginForm").addEventListener("submit", emailLogin);
+  $("registerForm").addEventListener("submit", registerAccount);
+  $("apiKeyForm").addEventListener("submit", apiKeyLogin);
+  $("showRegister").addEventListener("click", () => showAuthView("register"));
+  $("useApiKey").addEventListener("click", () => showAuthView("apiKey"));
+  $("backToLogin").addEventListener("click", () => showAuthView("login"));
+  $("backToLoginApi").addEventListener("click", () => showAuthView("login"));
+  $("providerForm").addEventListener("submit", saveProvider);
+  $("apiKeyCreateForm").addEventListener("submit", createApiKey);
+  $("credentialForm").addEventListener("submit", createCredential);
+  $("inviteForm").addEventListener("submit", createInvite);
+  $("openIdForm").addEventListener("submit", loadIds);
+  $("configureProvider").addEventListener("click", openProviderDialog);
+  $("createApiKeyButton").addEventListener("click", () => openDialog("apiKeyDialog"));
+  $("addCredentialButton").addEventListener("click", () => openDialog("credentialDialog"));
+  $("inviteButton").addEventListener("click", openInviteDialog);
+  $("openIdButton").addEventListener("click", () => openDialog("openIdDialog"));
+  $("deadJobsButton").addEventListener("click", () => openDialog("deadJobsDialog"));
+  $("providerCancel").addEventListener("click", () => closeDialog("providerDialog"));
+  $("providerClose").addEventListener("click", () => closeDialog("providerDialog"));
+  $("apiKeyCancel").addEventListener("click", () => closeDialog("apiKeyDialog"));
+  $("apiKeyClose").addEventListener("click", () => closeDialog("apiKeyDialog"));
+  $("credentialCancel").addEventListener("click", () => closeDialog("credentialDialog"));
+  $("credentialClose").addEventListener("click", () => closeDialog("credentialDialog"));
+  $("inviteCancel").addEventListener("click", () => closeDialog("inviteDialog"));
+  $("inviteClose").addEventListener("click", () => closeDialog("inviteDialog"));
+  $("openIdCancel").addEventListener("click", () => closeDialog("openIdDialog"));
+  $("openIdClose").addEventListener("click", () => closeDialog("openIdDialog"));
+  $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
+  for (const tab of document.querySelectorAll(".settings-tab")) {
+    tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
+  }
+  $("providerSelectButton").addEventListener("click", toggleProviderMenu);
+  $("providerSearch").addEventListener("input", (event) => {
+    renderProviderPresets(event.target.value);
+  });
+  $("providerSelectButton").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeProviderMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".provider-picker")) closeProviderMenu();
+  });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));
@@ -922,4 +1518,5 @@ function bindEvents() {
 bindEvents();
 restoreSession().catch((error) => {
   $("authError").textContent = error.message;
+  loadAuthConfig().catch(() => undefined);
 });

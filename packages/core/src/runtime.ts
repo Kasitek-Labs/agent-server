@@ -26,12 +26,23 @@ export type ModelFactory = (
   tenantId: string,
 ) => ModelProviderPort | Promise<ModelProviderPort>;
 
-export function createDefaultModelFactory(config: ServerConfig): ModelFactory {
-  return () =>
-    createResilientModelProvider(
+export interface ModelProviderOverride {
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export function createDefaultModelFactory(
+  config: ServerConfig,
+  resolveProvider?: (tenantId: string) => Promise<ModelProviderOverride | undefined>,
+): ModelFactory {
+  return async (_agentConfig, tenantId) => {
+    const provider = resolveProvider ? await resolveProvider(tenantId) : undefined;
+    const apiKey = provider?.apiKey ?? config.model.apiKey;
+    const baseUrl = provider?.baseUrl ?? config.model.baseUrl;
+    return createResilientModelProvider(
       createOpenAICompatibleFetchAdapter({
-        apiKey: config.model.apiKey,
-        ...(config.model.baseUrl ? { baseUrl: config.model.baseUrl } : {}),
+        apiKey,
+        ...(baseUrl ? { baseUrl } : {}),
       }),
       {
         timeoutMs: config.model.timeoutMs,
@@ -41,6 +52,7 @@ export function createDefaultModelFactory(config: ServerConfig): ModelFactory {
         circuitCooldownMs: config.model.circuitCooldownMs,
       },
     );
+  };
 }
 
 function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDefinition {

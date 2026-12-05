@@ -225,6 +225,41 @@ export const openapiOperations = [
     "method": "PUT",
     "path": "/v1/tenant/legal-hold",
     "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/users",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/users/invitations",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/users/invitations",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/providers",
+    "description": null
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/providers",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/providers/test",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/system",
+    "description": null
   }
 ] as const;
 
