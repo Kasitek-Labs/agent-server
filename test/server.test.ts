@@ -525,26 +525,19 @@ describe("agent server", () => {
     expect(response.body.error.code).toBe("INVALID_AGENT");
   });
 
-  it("composes instructions from the structured role and injects tuning", async () => {
+  it("stores full instructions and injects tuning", async () => {
     const { model } = await start([{ content: "hello" }]);
     const agent = await createAgent("role-agent", {
-      role: {
-        role: "support specialist",
-        business: "Acme",
-        description: "A support assistant.",
-        purpose: "help customers with orders and returns",
-        capabilities: ["Order status", "Returns"],
-      },
+      instructions:
+        "You are a support specialist for Acme. Your job is to help customers with orders and returns. You help with: Order status, Returns.",
       tuning: "Keep answers short.",
       model: { model: "scripted" },
     });
 
     const detail = await request("GET", `/v1/agents/${agent.agentId}`);
     const config = detail.body.versions?.[0]?.config;
-    expect(config.instructions).toContain("You are role-agent, support specialist for Acme.");
+    expect(config.instructions).toContain("You are a support specialist for Acme.");
     expect(config.instructions).toContain("Your job is to help customers with orders and returns.");
-    expect(config.instructions).toContain("- Order status");
-    expect(config.role.role).toBe("support specialist");
     expect(config.tuning).toBe("Keep answers short.");
 
     const conversationId = await createConversation(agent.deploymentId);
@@ -1290,8 +1283,7 @@ describe("agent server", () => {
       expect(sessionCookie?.httpOnly).toBe(true);
       expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
-      await page.fill("#agentRole", "UI test assistant");
-      await page.fill("#agentPurpose", "help with UI tests");
+      await page.fill("#instructions", "You are a UI test assistant. Help with UI tests.");
       await page.fill("#model", "scripted");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");

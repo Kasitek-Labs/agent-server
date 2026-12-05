@@ -38,29 +38,8 @@ export interface DelegateConfig {
   context?: ContextFork;
 }
 
-/**
- * Structured, builder-authored agent identity.
- *
- * The API composes `instructions` from these fields. The runtime never needs
- * to parse the composed text back into fields.
- */
-export interface AgentRoleConfig {
-  /** Short label, e.g. "customer support specialist". */
-  role: string;
-  /** Business or team the agent represents. */
-  business?: string;
-  /** One-line summary of the agent. */
-  description?: string;
-  /** What the agent is for. */
-  purpose: string;
-  /** Business capabilities, not tool names. */
-  capabilities?: readonly string[];
-}
-
 export interface AgentVersionConfig {
   instructions: string;
-  /** Structured role fields. When present, `instructions` is composed from them. */
-  role?: AgentRoleConfig;
   /** Default user tuning. Lower authority than the agent role. */
   tuning?: string;
   /** Built-in tools enabled for this agent, e.g. "system_health". */

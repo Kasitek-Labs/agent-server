@@ -210,33 +210,10 @@
               <span>Name</span>
               <input id="agentName" autocomplete="off" placeholder="Assistant" required />
             </label>
-            <div id="agentRoleFields">
-              <label class="field">
-                <span>Role</span>
-                <input id="agentRole" autocomplete="off" placeholder="Customer support specialist" />
-              </label>
-              <label class="field">
-                <span>Business</span>
-                <input id="agentBusiness" autocomplete="off" placeholder="Acme" />
-              </label>
-              <label class="field">
-                <span>Description</span>
-                <input id="agentDescription" autocomplete="off" placeholder="A simple AI agent that assists customers with common questions." />
-              </label>
-              <label class="field">
-                <span>Purpose</span>
-                <textarea id="agentPurpose" rows="3" placeholder="Help customers with orders, returns, and product questions."></textarea>
-              </label>
-              <label class="field">
-                <span>Capabilities</span>
-                <textarea id="agentCapabilities" rows="4" placeholder="One per line, e.g.&#10;Order status and delivery&#10;Returns and exchanges&#10;Product and sizing questions"></textarea>
-                <span class="field-hint">Business scope, not tool names.</span>
-              </label>
-            </div>
-            <label class="field" id="legacyInstructionsField" hidden>
-              <span>Legacy instructions</span>
-              <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear."></textarea>
-              <span class="field-hint">This agent uses a raw instruction block. Fill the role fields above to replace it.</span>
+            <label class="field">
+              <span>Instructions</span>
+              <textarea id="instructions" rows="8" placeholder="You are a helpful assistant. Your job is to... You help with..." required></textarea>
+              <span class="field-hint">The full role prompt. Write it the way you want the agent to read it.</span>
             </label>
             <label class="field">
               <span>Default tuning</span>

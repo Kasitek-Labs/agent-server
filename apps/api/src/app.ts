@@ -2,8 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { AgentRoleConfig, AgentVersionConfig, RunRow, ToolConfig } from "../../../packages/contracts/src/types.js";
-import { composeAgentRole } from "../../../packages/contracts/src/role.js";
+import type { AgentVersionConfig, RunRow, ToolConfig } from "../../../packages/contracts/src/types.js";
 import type { Database } from "../../../packages/db/src/db.js";
 import type { ServerConfig } from "../../../packages/core/src/config.js";
 import { authenticate, hashApiKey } from "../../../packages/core/src/auth.js";
@@ -121,17 +120,8 @@ const sessionPolicySchema = z.object({
   allowedAgentIds: z.array(z.string()).optional(),
 }).optional();
 
-const agentRoleSchema = z.object({
-  role: z.string().min(1),
-  business: z.string().optional(),
-  description: z.string().optional(),
-  purpose: z.string().min(1),
-  capabilities: z.array(z.string().min(1)).optional(),
-});
-
 const agentConfigSchema = z.object({
-  instructions: z.string().min(1).optional(),
-  role: agentRoleSchema.optional(),
+  instructions: z.string().min(1),
   tuning: z.string().optional(),
   builtinTools: z.array(z.string().min(1)).optional(),
   model: z.object({ model: z.string().min(1) }).passthrough(),
@@ -146,17 +136,7 @@ const agentConfigSchema = z.object({
   metadata: z.record(z.unknown()).optional(),
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
   delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
-}).passthrough().refine((data) => Boolean(data.instructions || data.role), {
-  message: "instructions or role is required",
-  path: ["instructions"],
-});
-
-function composeInstructions(name: string, config: AgentVersionConfig): AgentVersionConfig {
-  if (config.role) {
-    return { ...config, instructions: composeAgentRole(name, config.role as AgentRoleConfig) };
-  }
-  return config;
-}
+}).passthrough();
 
 function applyUiSecurityHeaders(reply: FastifyReply): void {
   reply.header("cache-control", "no-store");
@@ -992,7 +972,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!parsed.success) {
       return { error: { code: "INVALID_AGENT", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
     }
-    const config = composeInstructions(body.name, parsed.data as AgentVersionConfig);
+    const config = parsed.data as AgentVersionConfig;
     const agentId = randomUUID();
     const versionId = randomUUID();
     try {
@@ -1110,15 +1090,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_VERSION", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
     }
-    const agent = await deps.db.one<{ id: string; name: string }>(
-      `select id, name from agents where id = $1 and tenant_id = $2`,
+    const agent = await deps.db.one<{ id: string }>(
+      `select id from agents where id = $1 and tenant_id = $2`,
       [id, auth.tenantId],
     );
     if (!agent) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "agent not found" } };
     }
-    const config = composeInstructions(agent.name, parsed.data as AgentVersionConfig);
+    const config = parsed.data as AgentVersionConfig;
     const expectedVersion = (request.body as { expectedVersion?: number })?.expectedVersion;
     let version = 0;
     const versionId = randomUUID();
