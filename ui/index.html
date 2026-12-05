@@ -257,7 +257,7 @@
               </summary>
               <div class="provider-details">
                 <div class="summary-row"><span>Endpoint</span><span id="providerEndpointText"></span></div>
-                <div class="summary-row"><span>Default model</span><span id="providerModelText"></span></div>
+                <div class="summary-row"><span>Protocol</span><span id="providerProtocolText"></span></div>
                 <div class="summary-row"><span>API key</span><span id="providerKeyText">Saved</span></div>
               </div>
             </details>
@@ -319,25 +319,11 @@
         <button id="providerClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <div id="providerChoices" class="provider-choices">
-          <label class="provider-choice">
-            <input type="radio" name="provider" value="openai" />
-            <span><strong>OpenAI</strong><small>GPT models via api.openai.com</small></span>
-          </label>
-          <label class="provider-choice">
-            <input type="radio" name="provider" value="openrouter" />
-            <span><strong>OpenRouter</strong><small>One key for many models</small></span>
-          </label>
-          <label class="provider-choice">
-            <input type="radio" name="provider" value="custom" />
-            <span><strong>Custom endpoint</strong><small>Any OpenAI-compatible API</small></span>
-          </label>
-        </div>
+        <label class="field"><span>Provider</span><select id="providerPreset"></select></label>
         <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Paste the provider API key" /></label>
-        <details id="providerAdvanced" class="provider-advanced" hidden>
-          <summary>Custom endpoint settings</summary>
-          <label class="field"><span>Base URL</span><input id="providerBaseUrl" placeholder="https://api.example.com/v1" /></label>
-          <label class="field"><span>Default model</span><input id="providerModel" placeholder="model-name" /></label>
+        <details id="providerAdvanced" class="provider-advanced">
+          <summary>Advanced</summary>
+          <label class="field"><span>Endpoint override</span><input id="providerBaseUrl" placeholder="Leave blank for the provider default" /></label>
         </details>
         <div id="providerDialogStatus" class="invite-status"></div>
       </div>

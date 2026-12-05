@@ -22,6 +22,7 @@ const state = {
   authConfig: null,
   inviteToken: null,
   provider: null,
+  providerPresets: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -740,7 +741,14 @@ async function saveAgent(event) {
         ...(model ? { model } : {}),
       },
     };
-    if (!config.model?.model) config.model = { model: state.provider?.model || "openrouter/free" };
+    if (!config.model?.model) {
+      const fallback = state.provider?.model || (state.provider ? "" : "openrouter/free");
+      if (!fallback) {
+        toast("Enter a model for this agent.");
+        return;
+      }
+      config.model = { model: fallback };
+    }
     const toolIds = [...$("toolsList").querySelectorAll("input:checked")].map((input) => input.value);
     if (toolIds.length > 0) config.toolIds = toolIds;
     else delete config.toolIds;
@@ -973,20 +981,20 @@ async function loadProvider() {
   try {
     const payload = await api("GET", "/v1/providers");
     state.provider = payload.provider;
+    state.providerPresets = payload.presets || [];
+    renderProviderPresets();
     if (payload.provider) {
       $("providerEmpty").hidden = true;
       $("providerCard").hidden = false;
       $("configureProvider").textContent = "Configure provider";
-      const names = { openai: "OpenAI", openrouter: "OpenRouter", custom: "Custom endpoint" };
-      $("providerMark").textContent = (names[payload.provider.provider] || "AI").slice(0, 1);
-      $("providerName").textContent = names[payload.provider.provider] || payload.provider.provider;
-      $("providerMeta").textContent = `${payload.provider.model} · key saved`;
+      $("providerMark").textContent = String(payload.provider.name || "AI").slice(0, 1);
+      $("providerName").textContent = payload.provider.name;
+      $("providerMeta").textContent = "Configured";
       $("providerEndpointText").textContent = payload.provider.baseUrl;
-      $("providerModelText").textContent = payload.provider.model;
+      $("providerProtocolText").textContent = payload.provider.protocol;
       $("providerKeyText").textContent = payload.provider.hasApiKey ? "Saved" : "Missing";
-      setProviderSelection(payload.provider.provider);
+      $("providerPreset").value = payload.provider.provider;
       $("providerBaseUrl").value = payload.provider.baseUrl;
-      $("providerModel").value = payload.provider.model;
     } else {
       $("providerEmpty").hidden = false;
       $("providerCard").hidden = true;
@@ -997,29 +1005,25 @@ async function loadProvider() {
   }
 }
 
-function providerDefaults(kind) {
-  if (kind === "openai") return { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" };
-  if (kind === "openrouter") return { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free" };
-  return { baseUrl: "", model: "" };
+function renderProviderPresets() {
+  const select = $("providerPreset");
+  if (select.options.length > 0) return;
+  const presets = [...(state.providerPresets || [])].sort((a, b) => a.name.localeCompare(b.name));
+  for (const preset of presets) {
+    const option = document.createElement("option");
+    option.value = preset.id;
+    option.textContent = preset.apiKeyOptional ? `${preset.name} (key optional)` : preset.name;
+    select.appendChild(option);
+  }
 }
 
 function selectedProviderKind() {
-  return document.querySelector('input[name="provider"]:checked')?.value || "openai";
+  return $("providerPreset").value;
 }
 
-function setProviderSelection(kind) {
-  const input = document.querySelector(`input[name="provider"][value="${kind}"]`);
-  if (input) input.checked = true;
-  $("providerAdvanced").hidden = kind !== "custom";
-  if (kind === "custom") $("providerAdvanced").open = true;
-}
-
-function applyProviderDefaults(kind) {
-  const defaults = providerDefaults(kind);
-  $("providerBaseUrl").value = defaults.baseUrl;
-  $("providerModel").value = defaults.model;
-  $("providerAdvanced").hidden = kind !== "custom";
-  if (kind === "custom") $("providerAdvanced").open = true;
+function providerDefaults(kind) {
+  const preset = state.providerPresets.find((item) => item.id === kind);
+  return { baseUrl: preset?.defaultBaseUrl || "" };
 }
 
 async function saveProvider(event) {
@@ -1027,6 +1031,10 @@ async function saveProvider(event) {
   const provider = selectedProviderKind();
   const defaults = providerDefaults(provider);
   const apiKey = $("providerApiKey").value.trim();
+  if (!provider) {
+    $("providerDialogStatus").textContent = "Choose a provider.";
+    return;
+  }
   if (!apiKey && !state.provider) {
     $("providerDialogStatus").textContent = "Paste an API key first.";
     return;
@@ -1035,7 +1043,6 @@ async function saveProvider(event) {
     const saved = await api("PUT", "/v1/providers", {
       provider,
       baseUrl: $("providerBaseUrl").value.trim() || defaults.baseUrl,
-      model: $("providerModel").value.trim() || defaults.model,
       ...(apiKey ? { apiKey } : {}),
     });
     state.provider = saved.provider;
@@ -1298,17 +1305,15 @@ function closeDialog(id) {
   if (dialog.open) dialog.close();
 }
 
-function openProviderDialog() {
-  const kind = state.provider?.provider || "openai";
-  setProviderSelection(kind);
-  if (state.provider) {
-    $("providerBaseUrl").value = state.provider.baseUrl;
-    $("providerModel").value = state.provider.model;
-  } else {
-    applyProviderDefaults(kind);
-  }
+async function openProviderDialog() {
+  if (state.providerPresets.length === 0) await loadProvider();
+  renderProviderPresets();
+  const kind = state.provider?.provider || state.providerPresets[0]?.id || "";
+  $("providerPreset").value = kind;
+  $("providerBaseUrl").value = state.provider?.baseUrl || "";
   $("providerApiKey").value = "";
   $("providerDialogStatus").textContent = "";
+  $("providerAdvanced").open = false;
   openDialog("providerDialog");
 }
 
@@ -1391,9 +1396,10 @@ function bindEvents() {
   for (const tab of document.querySelectorAll(".settings-tab")) {
     tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
   }
-  for (const input of document.querySelectorAll('input[name="provider"]')) {
-    input.addEventListener("change", () => applyProviderDefaults(input.value));
-  }
+  $("providerPreset").addEventListener("change", () => {
+    $("providerBaseUrl").value = "";
+    $("providerAdvanced").open = $("providerPreset").value === "custom";
+  });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));

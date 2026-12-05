@@ -1,64 +1,100 @@
+import {
+  createProviderModelAdapter,
+  getModelProviderPreset,
+  listModelProviderPresets,
+  type ModelProviderPreset,
+} from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import type { ServerConfig } from "./config.js";
+import { createResilientModelProvider } from "./resilience.js";
 import { createDefaultModelFactory, type ModelFactory } from "./runtime.js";
 import { decryptUiSecret, encryptUiSecret } from "./ui-auth.js";
 
-export type ProviderKind = "openai" | "openrouter" | "custom";
-
 export interface ProviderCredential {
-  provider: ProviderKind;
+  provider: string;
   baseUrl: string;
   model: string;
   apiKey: string;
 }
 
 export interface MaskedProvider {
-  provider: ProviderKind;
+  provider: string;
+  name: string;
+  protocol: string;
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
   updatedAt: Date;
 }
 
-export const providerDefaults: Record<ProviderKind, { baseUrl: string; model: string }> = {
-  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
-  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free" },
-  custom: { baseUrl: "", model: "" },
-};
+export interface ProviderPresetView {
+  id: string;
+  name: string;
+  protocol: string;
+  defaultBaseUrl: string;
+  apiKeyOptional: boolean;
+}
+
+export function listProviderPresets(): ProviderPresetView[] {
+  return [
+    ...listModelProviderPresets().map((preset) => ({
+      id: preset.id,
+      name: preset.name,
+      protocol: preset.protocol,
+      defaultBaseUrl: preset.defaultBaseUrl,
+      apiKeyOptional: Boolean(preset.apiKeyOptional),
+    })),
+    {
+      id: "custom",
+      name: "Custom OpenAI-compatible",
+      protocol: "openai-chat",
+      defaultBaseUrl: "",
+      apiKeyOptional: false,
+    },
+  ];
+}
 
 export function secretsKeyFor(config: ServerConfig): string {
   return config.secretsKey ?? config.ui?.sessionSecret ?? "dev-secrets-key-change-me";
+}
+
+function resolvePreset(provider: string): ModelProviderPreset | undefined {
+  return getModelProviderPreset(provider) ?? (provider === "custom" ? getModelProviderPreset("openai") : undefined);
+}
+
+export function providerDefaults(provider: string): { baseUrl: string; model: string } {
+  const preset = resolvePreset(provider);
+  return { baseUrl: preset?.defaultBaseUrl ?? "", model: "" };
 }
 
 export async function saveProviderCredential(
   db: Database,
   tenantId: string,
   input: {
-    provider: ProviderKind;
+    provider: string;
     baseUrl?: string;
     model?: string;
     apiKey?: string;
   },
   secret: string,
 ): Promise<MaskedProvider> {
-  const defaults = providerDefaults[input.provider];
-  const baseUrl = (input.baseUrl || defaults.baseUrl).trim();
-  const model = (input.model || defaults.model).trim();
+  const preset = resolvePreset(input.provider);
+  if (!preset) throw new Error(`unsupported provider ${input.provider}`);
+  const providerId = preset.id;
+  const baseUrl = (input.baseUrl || preset.defaultBaseUrl).trim();
   if (!baseUrl) throw new Error("baseUrl is required");
-  if (!model) throw new Error("model is required");
-  const existing = await db.one<{ encrypted_api_key: string }>(
-    `select encrypted_api_key from provider_credentials where tenant_id = $1`,
+  const existing = await db.one<{ encrypted_api_key: string; model: string | null }>(
+    `select encrypted_api_key, model from provider_credentials where tenant_id = $1`,
     [tenantId],
   );
   const apiKey = input.apiKey?.trim();
-  const encrypted = apiKey
-    ? encryptUiSecret(secret, apiKey)
-    : existing?.encrypted_api_key;
+  const encrypted = apiKey ? encryptUiSecret(secret, apiKey) : existing?.encrypted_api_key;
   if (!encrypted) throw new Error("apiKey is required");
+  const model = (input.model || existing?.model || "").trim();
   const row = await db.one<{
-    provider: ProviderKind;
+    provider: string;
     base_url: string;
-    model: string;
+    model: string | null;
     encrypted_api_key: string;
     updated_at: Date;
   }>(
@@ -71,13 +107,15 @@ export async function saveProviderCredential(
            encrypted_api_key = excluded.encrypted_api_key,
            updated_at = now()
      returning provider, base_url, model, encrypted_api_key, updated_at`,
-    [tenantId, input.provider, baseUrl, model, encrypted],
+    [tenantId, providerId, baseUrl, model || null, encrypted],
   );
   if (!row) throw new Error("could not save provider");
   return {
     provider: row.provider,
+    name: preset.name,
+    protocol: preset.protocol,
     baseUrl: row.base_url,
-    model: row.model,
+    model: row.model || "",
     hasApiKey: true,
     updatedAt: row.updated_at,
   };
@@ -89,7 +127,7 @@ export async function getProviderCredential(
   secret: string,
 ): Promise<ProviderCredential | undefined> {
   const row = await db.one<{
-    provider: ProviderKind;
+    provider: string;
     base_url: string | null;
     model: string | null;
     encrypted_api_key: string;
@@ -105,10 +143,11 @@ export async function getProviderCredential(
   } catch {
     return undefined;
   }
+  const preset = resolvePreset(row.provider);
   return {
-    provider: row.provider,
-    baseUrl: row.base_url || providerDefaults[row.provider].baseUrl,
-    model: row.model || providerDefaults[row.provider].model,
+    provider: preset?.id ?? row.provider,
+    baseUrl: row.base_url || preset?.defaultBaseUrl || "",
+    model: row.model || "",
     apiKey,
   };
 }
@@ -118,7 +157,7 @@ export async function getMaskedProvider(
   tenantId: string,
 ): Promise<MaskedProvider | null> {
   const row = await db.one<{
-    provider: ProviderKind;
+    provider: string;
     base_url: string | null;
     model: string | null;
     updated_at: Date;
@@ -128,30 +167,54 @@ export async function getMaskedProvider(
     [tenantId],
   );
   if (!row) return null;
+  const preset = resolvePreset(row.provider);
   return {
-    provider: row.provider,
-    baseUrl: row.base_url || providerDefaults[row.provider].baseUrl,
-    model: row.model || providerDefaults[row.provider].model,
+    provider: preset?.id ?? row.provider,
+    name: preset?.name ?? row.provider,
+    protocol: preset?.protocol ?? "openai-chat",
+    baseUrl: row.base_url || preset?.defaultBaseUrl || "",
+    model: row.model || "",
     hasApiKey: true,
     updatedAt: row.updated_at,
   };
 }
 
 export async function testProviderConnection(input: {
+  provider: string;
   baseUrl: string;
   apiKey: string;
 }): Promise<{ ok: true; models: number }> {
-  const url = `${input.baseUrl.replace(/\/$/, "")}/models`;
+  const preset = resolvePreset(input.provider);
+  if (!preset) throw new Error(`unsupported provider ${input.provider}`);
+  const baseUrl = input.baseUrl.replace(/\/$/, "");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(url, {
+    if (preset.protocol === "anthropic-messages") {
+      const response = await fetch(`${baseUrl}/v1/models`, {
+        headers: {
+          "x-api-key": input.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`provider returned HTTP ${response.status}`);
+      const payload = (await response.json()) as { data?: unknown[] };
+      return { ok: true, models: Array.isArray(payload.data) ? payload.data.length : 0 };
+    }
+    if (preset.protocol === "google-gemini") {
+      const response = await fetch(`${baseUrl}/models?key=${encodeURIComponent(input.apiKey)}`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`provider returned HTTP ${response.status}`);
+      const payload = (await response.json()) as { models?: unknown[] };
+      return { ok: true, models: Array.isArray(payload.models) ? payload.models.length : 0 };
+    }
+    const response = await fetch(`${baseUrl}/models`, {
       headers: { authorization: `Bearer ${input.apiKey}` },
       signal: controller.signal,
     });
-    if (!response.ok) {
-      throw new Error(`provider returned HTTP ${response.status}`);
-    }
+    if (!response.ok) throw new Error(`provider returned HTTP ${response.status}`);
     const payload = (await response.json()) as { data?: unknown[] };
     return { ok: true, models: Array.isArray(payload.data) ? payload.data.length : 0 };
   } finally {
@@ -160,17 +223,29 @@ export async function testProviderConnection(input: {
 }
 
 /**
- * Model factory that prefers the tenant's saved provider credential and falls
- * back to the deployment-level model configuration.
+ * Model factory that uses the tenant's saved provider preset and protocol.
+ * Falls back to the deployment-level OpenAI-compatible model when unset.
  */
 export function createProviderAwareModelFactory(
   db: Database,
   config: ServerConfig,
 ): ModelFactory {
   const secret = secretsKeyFor(config);
-  return createDefaultModelFactory(config, async (tenantId) => {
+  const fallback = createDefaultModelFactory(config);
+  return async (agentConfig, tenantId) => {
     const provider = await getProviderCredential(db, tenantId, secret);
-    if (!provider) return undefined;
-    return { apiKey: provider.apiKey, baseUrl: provider.baseUrl };
-  });
+    if (!provider) return fallback(agentConfig, tenantId);
+    const adapter = createProviderModelAdapter({
+      provider: provider.provider,
+      apiKey: provider.apiKey,
+      ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
+    });
+    return createResilientModelProvider(adapter, {
+      timeoutMs: config.model.timeoutMs,
+      maxRetries: config.model.maxRetries,
+      ...(config.model.fallbackModel ? { fallbackModel: config.model.fallbackModel } : {}),
+      circuitFailureThreshold: config.model.circuitFailureThreshold,
+      circuitCooldownMs: config.model.circuitCooldownMs,
+    });
+  };
 }

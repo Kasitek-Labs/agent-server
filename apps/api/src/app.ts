@@ -22,10 +22,10 @@ import {
 import {
   getMaskedProvider,
   getProviderCredential,
+  listProviderPresets,
   saveProviderCredential,
   secretsKeyFor,
   testProviderConnection,
-  type ProviderKind,
 } from "../../../packages/core/src/providers.js";
 import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
@@ -1342,7 +1342,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(403);
       return { error: { code: "FORBIDDEN", message: "admin role required" } };
     }
-    return { provider: await getMaskedProvider(deps.db, auth.tenantId) };
+    return {
+      provider: await getMaskedProvider(deps.db, auth.tenantId),
+      presets: listProviderPresets(),
+    };
   });
 
   app.put("/v1/providers", async (request, reply) => {
@@ -1352,14 +1355,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "FORBIDDEN", message: "admin role required" } };
     }
     const body = (request.body ?? {}) as {
-      provider?: ProviderKind;
+      provider?: string;
       baseUrl?: string;
       model?: string;
       apiKey?: string;
     };
-    if (!body.provider || !["openai", "openrouter", "custom"].includes(body.provider)) {
+    if (!body.provider) {
       reply.code(400);
-      return { error: { code: "INVALID_PROVIDER", message: "provider must be openai, openrouter, or custom" } };
+      return { error: { code: "INVALID_PROVIDER", message: "provider is required" } };
     }
     try {
       const provider = await saveProviderCredential(
@@ -1390,20 +1393,21 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "FORBIDDEN", message: "admin role required" } };
     }
     const body = (request.body ?? {}) as {
-      provider?: ProviderKind;
+      provider?: string;
       baseUrl?: string;
       model?: string;
       apiKey?: string;
     };
     const saved = await getProviderCredential(deps.db, auth.tenantId, secretsKeyFor(deps.config));
+    const provider = body.provider || saved?.provider;
     const baseUrl = body.baseUrl || saved?.baseUrl;
     const apiKey = body.apiKey || saved?.apiKey;
-    if (!baseUrl || !apiKey) {
+    if (!provider || !baseUrl || !apiKey) {
       reply.code(400);
       return { error: { code: "PROVIDER_NOT_CONFIGURED", message: "baseUrl and apiKey are required" } };
     }
     try {
-      return await testProviderConnection({ baseUrl, apiKey });
+      return await testProviderConnection({ provider, baseUrl, apiKey });
     } catch (error) {
       reply.code(502);
       return {

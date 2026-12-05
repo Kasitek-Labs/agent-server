@@ -4,7 +4,12 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";
-import { getMaskedProvider, getProviderCredential, saveProviderCredential } from "../packages/core/src/providers.js";
+import {
+  createProviderAwareModelFactory,
+  getMaskedProvider,
+  getProviderCredential,
+  saveProviderCredential,
+} from "../packages/core/src/providers.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
 import { createScriptedModelAdapter } from "kasitek-agent-runtime";
 
@@ -111,6 +116,28 @@ describe("provider credentials", () => {
     expect(updated?.model).toBe("openrouter/auto");
   });
 
+  it("selects the runtime adapter for Gemini, Anthropic, and OpenCode", async () => {
+    const cases: Array<[string, string]> = [
+      ["google", "google-gemini-fetch+resilient"],
+      ["anthropic", "anthropic-fetch+resilient"],
+      ["opencode", "openai-compatible-fetch+resilient"],
+    ];
+    for (const [provider, adapterId] of cases) {
+      await saveProviderCredential(
+        db,
+        "tenant-provider",
+        { provider, apiKey: "test-key" },
+        "provider-test-secrets-key-32chars",
+      );
+      const factory = createProviderAwareModelFactory(db, config());
+      const adapter = await factory(
+        { instructions: "Test", model: { model: "test-model" } },
+        "tenant-provider",
+      );
+      expect(adapter.id).toBe(adapterId);
+    }
+  });
+
   it("tests a saved OpenAI-compatible provider through the admin API", async () => {
     const server = createServer((request, response) => {
       if (request.url?.endsWith("/models")) {
@@ -125,6 +152,13 @@ describe("provider credentials", () => {
     const address = server.address() as { port: number };
     const app = await appFor();
     try {
+      const presets = await app.inject({
+        method: "GET",
+        url: "/v1/providers",
+        headers: { authorization: "Bearer test-key" },
+      });
+      expect(presets.json().presets.some((preset: { id: string }) => preset.id === "google")).toBe(true);
+      expect(presets.json().presets.some((preset: { id: string }) => preset.id === "anthropic")).toBe(true);
       const saved = await app.inject({
         method: "PUT",
         url: "/v1/providers",
