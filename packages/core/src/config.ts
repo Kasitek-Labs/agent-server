@@ -46,6 +46,16 @@ export interface ServerConfig {
   ui?: UiConfig;
   registrationMode: "setup" | "invite" | "open" | "closed";
   secretsKey?: string;
+  knowledge: {
+    storageDir: string;
+    embeddingProvider: "openai" | "deterministic";
+    embeddingBaseUrl?: string;
+    embeddingApiKey?: string;
+    embeddingModel: string;
+    embeddingDim: number;
+    chunkSize: number;
+    chunkOverlap: number;
+  };
   publicBaseUrl?: string;
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
@@ -96,6 +106,20 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(32).optional(),
   ),
+  KNOWLEDGE_STORAGE_DIR: z.string().min(1).default("./data/knowledge"),
+  KNOWLEDGE_EMBEDDING_PROVIDER: z.enum(["openai", "deterministic"]).default("openai"),
+  KNOWLEDGE_EMBEDDING_BASE_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_EMBEDDING_API_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  KNOWLEDGE_EMBEDDING_MODEL: z.string().min(1).default("text-embedding-3-small"),
+  KNOWLEDGE_EMBEDDING_DIM: z.coerce.number().int().positive().default(1536),
+  KNOWLEDGE_CHUNK_SIZE: z.coerce.number().int().positive().default(700),
+  KNOWLEDGE_CHUNK_OVERLAP: z.coerce.number().int().nonnegative().default(100),
   PUBLIC_BASE_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().url().optional(),
@@ -175,6 +199,20 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     },
     registrationMode: parsed.REGISTRATION_MODE,
     ...(parsed.SECRETS_KEY ? { secretsKey: parsed.SECRETS_KEY } : {}),
+    knowledge: {
+      storageDir: parsed.KNOWLEDGE_STORAGE_DIR,
+      embeddingProvider: parsed.KNOWLEDGE_EMBEDDING_PROVIDER,
+      ...(parsed.KNOWLEDGE_EMBEDDING_BASE_URL
+        ? { embeddingBaseUrl: parsed.KNOWLEDGE_EMBEDDING_BASE_URL }
+        : {}),
+      ...(parsed.KNOWLEDGE_EMBEDDING_API_KEY
+        ? { embeddingApiKey: parsed.KNOWLEDGE_EMBEDDING_API_KEY }
+        : {}),
+      embeddingModel: parsed.KNOWLEDGE_EMBEDDING_MODEL,
+      embeddingDim: parsed.KNOWLEDGE_EMBEDDING_DIM,
+      chunkSize: parsed.KNOWLEDGE_CHUNK_SIZE,
+      chunkOverlap: parsed.KNOWLEDGE_CHUNK_OVERLAP,
+    },
     publicBaseUrl: parsed.PUBLIC_BASE_URL ?? `http://localhost:${parsed.PORT}`,
     ...(parsed.BOOTSTRAP_ADMIN_EMAIL
       ? { bootstrapAdminEmail: parsed.BOOTSTRAP_ADMIN_EMAIL }

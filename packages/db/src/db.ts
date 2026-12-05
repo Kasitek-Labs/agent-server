@@ -55,6 +55,9 @@ export async function migrate(db: Database): Promise<void> {
 export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
+      knowledge_feedback, knowledge_retrieval_logs, knowledge_evaluations, knowledge_jobs,
+      knowledge_upload_sessions, knowledge_chunks, knowledge_document_versions,
+      knowledge_documents, agent_version_knowledge, knowledge_bases,
       rate_limit_windows, tenant_quotas, ui_sessions, tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
       approval_outbox, run_approvals, engine_run_events, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,

@@ -46,7 +46,9 @@
     "fastify": "^5.2.0",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
     "kysely": "^0.29.9",
+    "mammoth": "^1.13.0",
     "pg": "^8.13.1",
+    "unpdf": "^2.2.3",
     "zod": "^3.24.1"
   },
   "devDependencies": {
