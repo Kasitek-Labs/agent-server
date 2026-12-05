@@ -418,6 +418,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     });
   });
   (app as unknown as { db: Database }).db = deps.db;
+  (app as unknown as { knowledge: KnowledgeService }).knowledge = knowledge;
   const executor = new LocalRunExecutor({
     db: deps.db,
     config: deps.config,

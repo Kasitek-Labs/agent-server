@@ -1194,8 +1194,52 @@ describe("agent server", () => {
       expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
       await page.fill("#instructions", "UI agent.");
+      expect(await page.isVisible("#agentKnowledgeDetails")).toBe(false);
       await page.click("#createAgent");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 15000 });
+      await page.click("#configureAgent");
+      expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
+      await page.fill("#agentKnowledgeName", "ui-knowledge");
+      await page.click("#createAgentKnowledgeButton");
+      await page.waitForFunction(
+        () => document.querySelector("#agentKnowledgeSummary")?.textContent?.includes("1 selected"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.setInputFiles("#agentKnowledgeFile", {
+        name: "ui-policy.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# UI policy\n\nRefunds are available within 30 days."),
+      });
+      await page.click("#uploadAgentKnowledgeButton");
+      await page.waitForFunction(
+        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexing"),
+        null,
+        { timeout: 15000 },
+      );
+      const knowledgeJob = await db.one<{ id: string }>(
+        `select id from knowledge_jobs order by created_at desc limit 1`,
+      );
+      await (app as unknown as { knowledge: { processJob(id: string): Promise<boolean> } }).knowledge.processJob(
+        knowledgeJob!.id,
+      );
+      await page.waitForFunction(
+        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexed successfully"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#createAgent");
+      await page.waitForFunction(
+        () => document.querySelector("#status")?.textContent?.includes("configuration saved"),
+        null,
+        { timeout: 15000 },
+      );
+      const agents = await request("GET", "/v1/agents");
+      const uiAgent = agents.body.agents.find((agent: { name: string }) => agent.name === "ui-agent");
+      const agentDetail = await request("GET", `/v1/agents/${uiAgent.id}`);
+      expect(agentDetail.body.versions[0].config.knowledgeBaseIds).toHaveLength(1);
+      const documents = await request("GET", `/v1/knowledge-bases/${agentDetail.body.versions[0].config.knowledgeBaseIds[0]}/documents`);
+      expect(documents.body.documents[0].status).toBe("ready");
       await page.click("#newConversation");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("conversation"), null, { timeout: 15000 });
       await page.fill("#message", "hello ui");

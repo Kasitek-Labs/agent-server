@@ -643,6 +643,15 @@ function openAgentDialog(mode) {
     : "The agent is deployed and ready to chat.";
   renderToolChoices();
   renderDelegationChoices();
+  $("agentKnowledgeDetails").hidden = !editing;
+  if (editing) {
+    renderAgentKnowledgeChoices();
+    loadAgentKnowledgeBases()
+      .then(() => renderAgentKnowledgeChoices())
+      .catch((error) => setAgentKnowledgeStatus(error.message));
+  } else {
+    updateAgentKnowledgeSummary();
+  }
   if (!$("agentDialog").open) $("agentDialog").showModal();
   setTimeout(() => $("agentName").focus(), 10);
 }
@@ -723,6 +732,161 @@ function updateDelegationSummary() {
   $("delegationSummary").textContent = count > 0 ? `${count} selected` : "None";
 }
 
+function setAgentKnowledgeStatus(text) {
+  $("agentKnowledgeStatus").textContent = text || "";
+}
+
+function selectedAgentKnowledgeIds() {
+  return [...$("agentKnowledgeList").querySelectorAll("input:checked")].map(
+    (input) => input.value,
+  );
+}
+
+function updateAgentKnowledgeSummary() {
+  const count = selectedAgentKnowledgeIds().length;
+  $("agentKnowledgeSummary").textContent = count > 0 ? `${count} selected` : "None";
+}
+
+async function loadAgentKnowledgeBases() {
+  if (state.knowledgeBases.length === 0) {
+    const payload = await api("GET", "/v1/knowledge-bases");
+    state.knowledgeBases = payload.knowledgeBases || [];
+  }
+}
+
+function renderAgentKnowledgeChoices() {
+  const container = $("agentKnowledgeList");
+  container.replaceChildren();
+  const selected = new Set(state.dialogConfig.knowledgeBaseIds || []);
+  if (state.knowledgeBases.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No knowledge bases yet. Create one or upload a file below.";
+    container.append(empty);
+    updateAgentKnowledgeSummary();
+    return;
+  }
+  for (const kb of state.knowledgeBases) {
+    const label = document.createElement("label");
+    label.className = "check-row";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = kb.id;
+    input.checked = selected.has(kb.id);
+    input.addEventListener("change", () => {
+      const ids = new Set(state.dialogConfig.knowledgeBaseIds || []);
+      if (input.checked) ids.add(kb.id);
+      else ids.delete(kb.id);
+      state.dialogConfig.knowledgeBaseIds = [...ids];
+      updateAgentKnowledgeSummary();
+    });
+    const text = document.createElement("span");
+    const name = document.createElement("span");
+    name.textContent = kb.name;
+    const detail = document.createElement("span");
+    detail.className = "check-sub";
+    detail.textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks`;
+    text.append(name, detail);
+    label.append(input, text);
+    container.append(label);
+  }
+  updateAgentKnowledgeSummary();
+}
+
+async function createAgentKnowledgeBase() {
+  const name = $("agentKnowledgeName").value.trim();
+  if (!name) {
+    setAgentKnowledgeStatus("Enter a knowledge base name.");
+    return;
+  }
+  try {
+    const result = await api("POST", "/v1/knowledge-bases", { name });
+    state.knowledgeBases = [result.knowledgeBase, ...state.knowledgeBases];
+    state.dialogConfig.knowledgeBaseIds = [
+      ...new Set([...(state.dialogConfig.knowledgeBaseIds || []), result.knowledgeBase.id]),
+    ];
+    $("agentKnowledgeName").value = "";
+    renderAgentKnowledgeChoices();
+    setAgentKnowledgeStatus(`Created ${result.knowledgeBase.name}.`);
+  } catch (error) {
+    setAgentKnowledgeStatus(error.message);
+  }
+}
+
+async function uploadFileToKnowledgeBase(kbId, file, statusElement) {
+  const partSize = 8 * 1024 * 1024;
+  const partsTotal = Math.max(1, Math.ceil(file.size / partSize));
+  const session = await api(
+    "POST",
+    `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions`,
+    {
+      filename: file.name,
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      partsTotal,
+    },
+  );
+  for (let partNumber = 1; partNumber <= partsTotal; partNumber += 1) {
+    const start = (partNumber - 1) * partSize;
+    const end = Math.min(file.size, start + partSize);
+    const upload = await fetch(
+      `/ui/api/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}?part=${partNumber}`,
+      {
+        method: "PUT",
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-csrf-token": state.csrfToken,
+        },
+        credentials: "same-origin",
+        body: file.slice(start, end),
+      },
+    );
+    if (!upload.ok) {
+      const payload = await upload.json().catch(() => null);
+      throw new Error(payload?.error?.message || `Upload failed: HTTP ${upload.status}`);
+    }
+    if (statusElement) {
+      statusElement.textContent = `Uploading ${file.name}: ${Math.round((end / Math.max(1, file.size)) * 100)}%`;
+    }
+  }
+  return api(
+    "POST",
+    `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}/complete`,
+    {},
+  );
+}
+
+async function uploadAgentKnowledgeFile() {
+  const file = $("agentKnowledgeFile").files?.[0];
+  if (!file) {
+    setAgentKnowledgeStatus("Choose a file to upload.");
+    return;
+  }
+  try {
+    let kbId = selectedAgentKnowledgeIds()[0];
+    if (!kbId) {
+      const name =
+        $("agentKnowledgeName").value.trim() ||
+        `${$("agentName").value.trim() || "Agent"} knowledge`;
+      const created = await api("POST", "/v1/knowledge-bases", { name });
+      kbId = created.knowledgeBase.id;
+      state.knowledgeBases = [created.knowledgeBase, ...state.knowledgeBases];
+    }
+    setAgentKnowledgeStatus(`Uploading ${file.name}…`);
+    const complete = await uploadFileToKnowledgeBase(kbId, file, $("agentKnowledgeStatus"));
+    state.dialogConfig.knowledgeBaseIds = [
+      ...new Set([...(state.dialogConfig.knowledgeBaseIds || []), kbId]),
+    ];
+    $("agentKnowledgeFile").value = "";
+    setAgentKnowledgeStatus("Upload complete. Indexing…");
+    await pollKnowledgeJob(kbId, complete.job.id, $("agentKnowledgeStatus"));
+    await loadAgentKnowledgeBases();
+    renderAgentKnowledgeChoices();
+  } catch (error) {
+    setAgentKnowledgeStatus(error.message);
+  }
+}
+
 async function saveAgent(event) {
   event?.preventDefault();
   if (state.saving) return;
@@ -761,6 +925,9 @@ async function saveAgent(event) {
     }));
     if (delegates.length > 0) config.delegates = delegates;
     else delete config.delegates;
+    const knowledgeBaseIds = editing ? selectedAgentKnowledgeIds() : [];
+    if (knowledgeBaseIds.length > 0) config.knowledgeBaseIds = knowledgeBaseIds;
+    else delete config.knowledgeBaseIds;
     const maxTurns = Number($("maxTurns").value);
     const maxTotalTokens = Number($("maxTotalTokens").value);
     if (maxTurns > 0 || maxTotalTokens > 0) {
@@ -1623,7 +1790,7 @@ async function createKnowledgeBase() {
   }
 }
 
-async function pollKnowledgeJob(kbId, jobId) {
+async function pollKnowledgeJob(kbId, jobId, statusElement = $("knowledgeUploadStatus")) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
@@ -1633,22 +1800,21 @@ async function pollKnowledgeJob(kbId, jobId) {
       );
       const job = (payload.jobs || []).find((entry) => entry.id === jobId);
       if (!job) continue;
-      setKnowledgeStatus(`${job.stage || job.type}: ${job.progress ?? 0}% (${job.status})`);
+      statusElement.textContent = `${job.stage || job.type}: ${job.progress ?? 0}% (${job.status})`;
       if (["done", "failed", "dead", "cancelled"].includes(job.status)) {
-        setKnowledgeStatus(
+        statusElement.textContent =
           job.status === "done"
             ? `Indexed successfully${job.metrics?.chunks ? ` · ${job.metrics.chunks} chunks` : ""}.`
-            : `Ingestion ${job.status}: ${job.error || "unknown error"}`,
-        );
+            : `Ingestion ${job.status}: ${job.error || "unknown error"}`;
         await loadKnowledge();
         return;
       }
     } catch (error) {
-      setKnowledgeStatus(error.message);
+      statusElement.textContent = error.message;
       return;
     }
   }
-  setKnowledgeStatus("Ingestion is still running. Check Jobs in the API.");
+  statusElement.textContent = "Ingestion is still running. Check Jobs in the API.";
 }
 
 async function uploadKnowledgeFile() {
@@ -1661,47 +1827,12 @@ async function uploadKnowledgeFile() {
     setKnowledgeStatus("Choose a file to upload.");
     return;
   }
-  const partSize = 8 * 1024 * 1024;
-  const partsTotal = Math.max(1, Math.ceil(file.size / partSize));
-  setKnowledgeStatus(`Uploading ${file.name}${partsTotal > 1 ? ` in ${partsTotal} parts` : ""}…`);
+  setKnowledgeStatus(`Uploading ${file.name}…`);
   try {
-    const session = await api(
-      "POST",
-      `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions`,
-      {
-        filename: file.name,
-        mimeType: file.type || "application/octet-stream",
-        sizeBytes: file.size,
-        partsTotal,
-      },
-    );
-    for (let partNumber = 1; partNumber <= partsTotal; partNumber += 1) {
-      const start = (partNumber - 1) * partSize;
-      const end = Math.min(file.size, start + partSize);
-      const upload = await fetch(
-        `/ui/api/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}?part=${partNumber}`,
-        {
-          method: "PUT",
-          headers: {
-            "content-type": "application/octet-stream",
-            "x-csrf-token": state.csrfToken,
-          },
-          credentials: "same-origin",
-          body: file.slice(start, end),
-        },
-      );
-      if (!upload.ok) {
-        const payload = await upload.json().catch(() => null);
-        throw new Error(payload?.error?.message || `Upload failed: HTTP ${upload.status}`);
-      }
-      setKnowledgeStatus(
-        `Uploading ${file.name}: ${Math.round((end / Math.max(1, file.size)) * 100)}%`,
-      );
-    }
-    const complete = await api(
-      "POST",
-      `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}/complete`,
-      {},
+    const complete = await uploadFileToKnowledgeBase(
+      state.knowledgeBaseId,
+      file,
+      $("knowledgeUploadStatus"),
     );
     state.knowledgeDroppedFile = null;
     $("knowledgeFile").value = "";
@@ -1896,6 +2027,8 @@ function bindEvents() {
   $("openIdClose").addEventListener("click", () => closeDialog("openIdDialog"));
   $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
   $("createKnowledgeBaseButton").addEventListener("click", () => createKnowledgeBase());
+  $("createAgentKnowledgeButton").addEventListener("click", () => createAgentKnowledgeBase());
+  $("uploadAgentKnowledgeButton").addEventListener("click", () => uploadAgentKnowledgeFile());
   $("attachKnowledgeButton").addEventListener("click", () => attachKnowledgeToAgent());
   $("detachKnowledgeButton").addEventListener("click", () => detachKnowledgeFromAgent());
   $("runKnowledgeRetention").addEventListener("click", () => runKnowledgeRetention());

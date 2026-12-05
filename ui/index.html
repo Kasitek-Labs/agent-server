@@ -210,6 +210,20 @@
           <summary><span>Delegation</span><span id="delegationSummary" class="option-value">None</span></summary>
           <div id="delegationList" class="option-body"></div>
         </details>
+        <details class="option-row" id="agentKnowledgeDetails" open>
+          <summary><span>Knowledge</span><span id="agentKnowledgeSummary" class="option-value">None</span></summary>
+          <div class="option-body">
+            <p class="field-hint">Select knowledge bases this agent can search, or upload a file to create one.</p>
+            <div id="agentKnowledgeList" class="option-list"></div>
+            <div class="inline-fields">
+              <label class="field"><span>New knowledge base</span><input id="agentKnowledgeName" placeholder="Policies, handbook, support…" /></label>
+              <button id="createAgentKnowledgeButton" class="btn secondary" type="button">Create</button>
+            </div>
+            <label class="field"><span>Upload file</span><input id="agentKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
+            <button id="uploadAgentKnowledgeButton" class="btn secondary" type="button">Upload and index</button>
+            <div id="agentKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+          </div>
+        </details>
         <details class="option-row">
           <summary><span>Advanced</span><span class="option-value"></span></summary>
           <div class="option-body advanced-grid">
