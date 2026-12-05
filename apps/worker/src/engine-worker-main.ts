@@ -1,6 +1,6 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClient, EngineWorker } from "../../../packages/core/src/engine-executor.js";
 
@@ -11,7 +11,7 @@ const client = createEngineClient(config);
 const executor = new LocalRunExecutor({
   db,
   config,
-  modelFactory: createDefaultModelFactory(config),
+  modelFactory: createProviderAwareModelFactory(db, config),
   ...(config.runSource ? { runSource: config.runSource } : {}),
 });
 const concurrency = Math.max(

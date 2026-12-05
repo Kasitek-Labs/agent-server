@@ -19,6 +19,14 @@ import {
   listPendingInvitations,
   verifyPassword,
 } from "../../../packages/core/src/accounts.js";
+import {
+  getMaskedProvider,
+  getProviderCredential,
+  saveProviderCredential,
+  secretsKeyFor,
+  testProviderConnection,
+  type ProviderKind,
+} from "../../../packages/core/src/providers.js";
 import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
@@ -408,9 +416,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/ui/auth/config", async (_request, reply) => {
     reply.header("cache-control", "no-store");
+    const mode = deps.config.registrationMode ?? "setup";
+    const accountCount = await countAccounts(deps.db, deps.config.tenantId);
     return {
-      registrationMode: deps.config.registrationMode ?? "invite",
-      registrationOpen: (deps.config.registrationMode ?? "invite") === "open",
+      registrationMode: mode,
+      registrationOpen: mode === "open",
+      setupRequired: mode === "setup" && accountCount === 0,
+      bootstrapAvailable: Boolean(deps.config.bootstrapAdminEmail),
     };
   });
 
@@ -477,8 +489,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
           ...(body.name ? { displayName: body.name } : {}),
         });
       } else {
-        const mode = deps.config.registrationMode ?? "invite";
-        if (mode !== "open") {
+        const mode = deps.config.registrationMode ?? "setup";
+        const accountCount = await countAccounts(deps.db, deps.config.tenantId);
+        if (mode !== "open" && !(mode === "setup" && accountCount === 0)) {
           return uiError(
             reply,
             403,
@@ -488,13 +501,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
               : "Registration is closed on this server",
           );
         }
-        const firstAccount = (await countAccounts(deps.db, deps.config.tenantId)) === 0;
         account = await createAccount(deps.db, {
           tenantId: deps.config.tenantId,
           email,
           password,
           ...(body.name ? { displayName: body.name } : {}),
-          role: firstAccount ? "admin" : "user",
+          role: accountCount === 0 ? "admin" : "user",
         });
       }
       const ttl = deps.config.ui?.sessionTtlSeconds ?? 28_800;
@@ -564,6 +576,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         return uiError(reply, 403, "CSRF_FAILED", "A valid CSRF token is required");
       }
       await uiSessions.destroy(token!);
+      await deps.db.query(`delete from api_keys where key_hash = $1`, [hashApiKey(session.apiKey)]);
       await audit(deps.db, session, "ui.logout", "ui_session", session.id);
     }
     reply.header("set-cookie", serializeSessionCookie("", { maxAgeSeconds: 0, secure: uiSecureCookies }));
@@ -1018,7 +1031,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return {
       keys: await deps.db.query(
         `select key_hash, label, created_at, revoked_at, expires_at, last_used_at
-         from api_keys where tenant_id = $1 order by created_at desc`,
+         from api_keys where tenant_id = $1 and label <> 'ui-login'
+         order by created_at desc`,
         [auth.tenantId],
       ),
     };
@@ -1320,6 +1334,108 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     await loaded.handle.cancel(body.reason ?? "Cancelled by client");
     return { sessionId: id, status: "cancelled" };
+  });
+
+  app.get("/v1/providers", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { provider: await getMaskedProvider(deps.db, auth.tenantId) };
+  });
+
+  app.put("/v1/providers", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = (request.body ?? {}) as {
+      provider?: ProviderKind;
+      baseUrl?: string;
+      model?: string;
+      apiKey?: string;
+    };
+    if (!body.provider || !["openai", "openrouter", "custom"].includes(body.provider)) {
+      reply.code(400);
+      return { error: { code: "INVALID_PROVIDER", message: "provider must be openai, openrouter, or custom" } };
+    }
+    try {
+      const provider = await saveProviderCredential(
+        deps.db,
+        auth.tenantId,
+        {
+          provider: body.provider,
+          ...(body.baseUrl ? { baseUrl: body.baseUrl } : {}),
+          ...(body.model ? { model: body.model } : {}),
+          ...(body.apiKey ? { apiKey: body.apiKey } : {}),
+        },
+        secretsKeyFor(deps.config),
+      );
+      await audit(deps.db, auth, "provider.update", "provider", auth.tenantId, {
+        provider: provider.provider,
+      });
+      return { provider };
+    } catch (error) {
+      reply.code(400);
+      return { error: { code: "INVALID_PROVIDER", message: error instanceof Error ? error.message : String(error) } };
+    }
+  });
+
+  app.post("/v1/providers/test", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = (request.body ?? {}) as {
+      provider?: ProviderKind;
+      baseUrl?: string;
+      model?: string;
+      apiKey?: string;
+    };
+    const saved = await getProviderCredential(deps.db, auth.tenantId, secretsKeyFor(deps.config));
+    const baseUrl = body.baseUrl || saved?.baseUrl;
+    const apiKey = body.apiKey || saved?.apiKey;
+    if (!baseUrl || !apiKey) {
+      reply.code(400);
+      return { error: { code: "PROVIDER_NOT_CONFIGURED", message: "baseUrl and apiKey are required" } };
+    }
+    try {
+      return await testProviderConnection({ baseUrl, apiKey });
+    } catch (error) {
+      reply.code(502);
+      return {
+        error: {
+          code: "PROVIDER_TEST_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
+  });
+
+  app.get("/v1/system", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const [migrations, accounts, provider] = await Promise.all([
+      deps.db.one<{ count: string }>(`select count(*)::text as count from schema_migrations`),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from user_accounts where tenant_id = $1`, [auth.tenantId]),
+      getMaskedProvider(deps.db, auth.tenantId),
+    ]);
+    return {
+      database: "ok",
+      migrations: Number(migrations?.count ?? 0),
+      accounts: Number(accounts?.count ?? 0),
+      provider: provider ? { provider: provider.provider, model: provider.model, hasApiKey: provider.hasApiKey } : null,
+      engine: deps.config.engine
+        ? { configured: true, tenantId: deps.config.engine.tenantId ?? null }
+        : { configured: false },
+      executionMode: deps.config.executionMode,
+    };
   });
 
   app.get("/v1/users", async (request, reply) => {

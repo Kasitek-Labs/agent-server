@@ -32,7 +32,7 @@
         </div>
       </div>
       <div id="registerView" hidden>
-        <h1>Create account</h1>
+        <h1 id="registerTitle">Create account</h1>
         <p id="inviteNotice" class="auth-sub" hidden>You were invited to this workspace. Create your account below.</p>
         <form id="registerForm">
           <label class="field">
@@ -234,6 +234,39 @@
       <button id="systemClose" class="icon-button" type="button" aria-label="Close">×</button>
     </div>
     <div class="dialog-body">
+      <section id="providerSection" class="system-section" hidden>
+        <div class="nav-label">AI provider</div>
+        <div class="inline-fields">
+          <label class="field"><span>Provider</span>
+            <select id="providerKind">
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="custom">Custom OpenAI-compatible</option>
+            </select>
+          </label>
+          <label class="field"><span>Default model</span><input id="providerModel" placeholder="gpt-4.1-mini" /></label>
+        </div>
+        <label class="field"><span>Base URL</span><input id="providerBaseUrl" placeholder="https://api.openai.com/v1" /></label>
+        <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Leave blank to keep the saved key" /></label>
+        <div class="button-row">
+          <button id="saveProvider" class="btn primary" type="button">Save provider</button>
+          <button id="testProvider" class="btn secondary" type="button">Test connection</button>
+        </div>
+        <div id="providerStatus" class="invite-status"></div>
+      </section>
+      <section id="apiKeysSection" class="system-section" hidden>
+        <div class="nav-label">API keys</div>
+        <div id="apiKeysList" class="team-list"></div>
+        <div class="inline-fields">
+          <label class="field"><span>Label</span><input id="apiKeyLabel" placeholder="CI / automation" /></label>
+        </div>
+        <button id="createApiKey" class="btn secondary" type="button">Create API key</button>
+        <div id="apiKeyStatus" class="invite-status"></div>
+      </section>
+      <section id="systemSection" class="system-section" hidden>
+        <div class="nav-label">System</div>
+        <div id="systemStatus" class="invite-status"></div>
+      </section>
       <section id="teamSection" class="system-section" hidden>
         <div class="nav-label">Team</div>
         <div id="teamList" class="team-list"></div>

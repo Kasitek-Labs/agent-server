@@ -144,6 +144,30 @@ describe("email/password accounts", () => {
     }
   });
 
+  it("allows only the first owner in setup mode", async () => {
+    const app = await appFor({ registrationMode: "setup" });
+    try {
+      const config = await app.inject({ method: "GET", url: "/ui/auth/config" });
+      expect(config.json().setupRequired).toBe(true);
+      const owner = await register(app, {
+        email: "owner@example.com",
+        password: "correct-horse-battery",
+        name: "Owner",
+      });
+      expect(owner.status).toBe(200);
+      expect(owner.body.role).toBe("admin");
+      const after = await app.inject({ method: "GET", url: "/ui/auth/config" });
+      expect(after.json().setupRequired).toBe(false);
+      const second = await register(app, {
+        email: "second@example.com",
+        password: "correct-horse-battery",
+      });
+      expect(second.status).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("requires an invitation in invite mode and accepts it once", async () => {
     const app = await appFor({ registrationMode: "invite" });
     try {

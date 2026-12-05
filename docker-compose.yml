@@ -23,13 +23,14 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       SERVER_API_KEY: dev-key
       UI_SESSION_SECRET: dev-ui-session-secret-change-me-32chars
+      SECRETS_KEY: ${SECRETS_KEY:-dev-secrets-key-change-me-32chars}
       UI_SECURE_COOKIES: "false"
       EXECUTION_MODE: ${EXECUTION_MODE:-queue}
-      REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-setup}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
-      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@kasitek.local}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-dev-admin-password}
-      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Admin}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-}
       ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
       ENGINE_TOKEN: ${ENGINE_TOKEN:-dev-engine-token}
       ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-dev}
@@ -56,16 +57,17 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       EXECUTION_MODE: ${EXECUTION_MODE:-queue}
-      REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-setup}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
-      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@kasitek.local}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-dev-admin-password}
-      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Admin}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-}
       ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
       ENGINE_TOKEN: ${ENGINE_TOKEN:-dev-engine-token}
       ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-dev}
       ENGINE_WORKER_SECRET: ${ENGINE_WORKER_SECRET:-dev-engine-worker-secret}
       ENGINE_WORKER_CONCURRENCY: "4"
+      SECRETS_KEY: ${SECRETS_KEY:-dev-secrets-key-change-me-32chars}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-openrouter/free}

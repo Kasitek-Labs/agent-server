@@ -9,7 +9,8 @@ Set `REGISTRATION_MODE`:
 
 | Mode | Behavior |
 |---|---|
-| `invite` | Default. Registration requires an admin-created invite link. |
+| `setup` | Default for new installs. The first visitor creates the owner account, then registration locks. |
+| `invite` | Registration requires an admin-created invite link. |
 | `open` | Anyone can create an account. The first account becomes the owner/admin; later accounts are members. |
 | `closed` | Registration is disabled. Only bootstrapped or admin-created accounts can sign in. |
 
@@ -26,6 +27,16 @@ BOOTSTRAP_ADMIN_NAME="Workspace Owner"
 The API creates this owner once if the email does not already exist. It never
 overwrites an existing password. Change the Compose dev defaults before
 exposing the server.
+
+## AI provider setup
+
+After the owner signs in, open **Settings → AI provider**. Choose OpenAI,
+OpenRouter, or a custom OpenAI-compatible endpoint, enter the API key and
+default model, save, and run **Test connection**.
+
+Provider keys are encrypted with `SECRETS_KEY` and are never returned by the
+API. The model factory uses the tenant’s saved provider, falling back to the
+deployment-level model credentials.
 
 ## Invites
 

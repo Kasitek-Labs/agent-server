@@ -44,7 +44,8 @@ export interface ServerConfig {
   /** Per-tenant engine deployments; falls back to `engine` when absent. */
   engines?: Record<string, EngineConnectionConfig>;
   ui?: UiConfig;
-  registrationMode: "invite" | "open" | "closed";
+  registrationMode: "setup" | "invite" | "open" | "closed";
+  secretsKey?: string;
   publicBaseUrl?: string;
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
@@ -90,7 +91,11 @@ const envSchema = z.object({
   UI_SESSION_SECRET: z.string().min(32).optional(),
   UI_SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(28_800),
   UI_SECURE_COOKIES: z.enum(["true", "false"]).optional(),
-  REGISTRATION_MODE: z.enum(["invite", "open", "closed"]).default("invite"),
+  REGISTRATION_MODE: z.enum(["setup", "invite", "open", "closed"]).default("setup"),
+  SECRETS_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(32).optional(),
+  ),
   PUBLIC_BASE_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().url().optional(),
@@ -103,7 +108,10 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(10).optional(),
   ),
-  BOOTSTRAP_ADMIN_NAME: z.string().min(1).optional(),
+  BOOTSTRAP_ADMIN_NAME: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
 });
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -166,6 +174,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
         : production,
     },
     registrationMode: parsed.REGISTRATION_MODE,
+    ...(parsed.SECRETS_KEY ? { secretsKey: parsed.SECRETS_KEY } : {}),
     publicBaseUrl: parsed.PUBLIC_BASE_URL ?? `http://localhost:${parsed.PORT}`,
     ...(parsed.BOOTSTRAP_ADMIN_EMAIL
       ? { bootstrapAdminEmail: parsed.BOOTSTRAP_ADMIN_EMAIL }

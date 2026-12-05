@@ -34,6 +34,7 @@ const config = (overrides: Partial<ServerConfig> = {}): ServerConfig => ({
   executionMode: "inline",
   model: { apiKey: "", model: "scripted" },
   workerId: "test-worker",
+  registrationMode: "invite",
   ...overrides,
 });
 

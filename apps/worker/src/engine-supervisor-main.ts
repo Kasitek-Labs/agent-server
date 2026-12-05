@@ -1,6 +1,6 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
+import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import {
   createEngineClient,
@@ -27,7 +27,7 @@ const client = createEngineClient(config);
 const executor = new LocalRunExecutor({
   db,
   config,
-  modelFactory: createDefaultModelFactory(config),
+  modelFactory: createProviderAwareModelFactory(db, config),
 });
 const workerCount = Math.max(
   1,

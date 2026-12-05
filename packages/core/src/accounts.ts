@@ -238,6 +238,12 @@ export async function createLoginKey(
   const apiKey = `sk_ui_${randomBytes(32).toString("base64url")}`;
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
   await db.query(
+    `delete from api_keys
+     where tenant_id = $1 and principal_id = $2 and label = 'ui-login'
+       and expires_at is not null and expires_at <= now()`,
+    [account.tenant_id, account.principal_id],
+  );
+  await db.query(
     `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
      values ($1, $2, $3, 'ui-login', $4)`,
     [hashApiKey(apiKey), account.tenant_id, account.principal_id, expiresAt],

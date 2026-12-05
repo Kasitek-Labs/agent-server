@@ -21,6 +21,7 @@ const state = {
   toastTimer: null,
   authConfig: null,
   inviteToken: null,
+  provider: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -220,7 +221,21 @@ async function loadAuthConfig() {
   const params = new URLSearchParams(location.search);
   state.inviteToken = params.get("invite");
   $("showRegister").hidden = !(state.authConfig?.registrationOpen || state.inviteToken);
-  if (state.inviteToken) showAuthView("register");
+  $("registerTitle").textContent = "Create account";
+  $("registerButton").textContent = "Create account";
+  $("inviteNotice").textContent = "You were invited to this workspace. Create your account below.";
+  $("inviteNotice").hidden = true;
+  if (state.authConfig?.setupRequired) {
+    showAuthView("register");
+    $("registerTitle").textContent = "Create owner account";
+    $("registerButton").textContent = "Create owner account";
+    $("inviteNotice").textContent = "Set up this deployment by creating the workspace owner account.";
+    $("inviteNotice").hidden = false;
+    $("showRegister").hidden = true;
+  } else if (state.inviteToken) {
+    showAuthView("register");
+    $("inviteNotice").hidden = false;
+  }
 }
 
 async function logout() {
@@ -239,6 +254,7 @@ async function logout() {
 
 async function bootWorkspace() {
   await Promise.all([loadAgents(), loadTools(), loadConversations()]);
+  await loadProvider().catch(() => undefined);
   const params = new URLSearchParams(location.search);
   const requestedConversation = params.get("conversation");
   if (requestedConversation) {
@@ -724,7 +740,7 @@ async function saveAgent(event) {
         ...(model ? { model } : {}),
       },
     };
-    if (!config.model?.model) config.model = { model: "openrouter/free" };
+    if (!config.model?.model) config.model = { model: state.provider?.model || "openrouter/free" };
     const toolIds = [...$("toolsList").querySelectorAll("input:checked")].map((input) => input.value);
     if (toolIds.length > 0) config.toolIds = toolIds;
     else delete config.toolIds;
@@ -951,6 +967,146 @@ async function replayJob() {
   }
 }
 
+async function loadProvider() {
+  try {
+    const payload = await api("GET", "/v1/providers");
+    state.provider = payload.provider;
+    if (payload.provider) {
+      $("providerKind").value = payload.provider.provider;
+      $("providerBaseUrl").value = payload.provider.baseUrl;
+      $("providerModel").value = payload.provider.model;
+      $("providerStatus").textContent = `Saved · ${payload.provider.provider} · ${payload.provider.model}`;
+    } else {
+      $("providerStatus").textContent = "No provider configured yet.";
+    }
+  } catch {
+    // non-admin members cannot read provider settings
+  }
+}
+
+function providerDefaults(kind) {
+  if (kind === "openai") return { baseUrl: "https://api.openai.com/v1", model: "gpt-4.1-mini" };
+  if (kind === "openrouter") return { baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free" };
+  return { baseUrl: "", model: "" };
+}
+
+async function saveProvider() {
+  try {
+    const payload = await api("PUT", "/v1/providers", {
+      provider: $("providerKind").value,
+      baseUrl: $("providerBaseUrl").value.trim(),
+      model: $("providerModel").value.trim(),
+      ...($("providerApiKey").value.trim() ? { apiKey: $("providerApiKey").value.trim() } : {}),
+    });
+    state.provider = payload.provider;
+    $("providerApiKey").value = "";
+    $("providerStatus").textContent = `Saved · ${payload.provider.provider} · ${payload.provider.model}`;
+    toast("Provider saved.");
+  } catch (error) {
+    $("providerStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function testProvider() {
+  try {
+    $("providerStatus").textContent = "Testing provider...";
+    const payload = await api("POST", "/v1/providers/test", {
+      provider: $("providerKind").value,
+      baseUrl: $("providerBaseUrl").value.trim(),
+      model: $("providerModel").value.trim(),
+      ...($("providerApiKey").value.trim() ? { apiKey: $("providerApiKey").value.trim() } : {}),
+    });
+    $("providerStatus").textContent = `Connected · ${payload.models} models available`;
+  } catch (error) {
+    $("providerStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadApiKeys() {
+  const payload = await api("GET", "/v1/api-keys");
+  const list = $("apiKeysList");
+  list.innerHTML = "";
+  const keys = payload.keys || [];
+  if (keys.length === 0) {
+    list.textContent = "No API keys yet.";
+    return;
+  }
+  for (const key of keys) {
+    const row = document.createElement("div");
+    row.className = "team-member";
+    const label = document.createElement("span");
+    label.textContent = `${key.label || "api-key"}${key.revoked_at ? " · revoked" : ""}`;
+    const meta = document.createElement("span");
+    meta.textContent = key.last_used_at
+      ? `last used ${relativeTime(key.last_used_at)}`
+      : key.expires_at
+        ? `expires ${relativeTime(key.expires_at)}`
+        : "active";
+    row.append(label, meta);
+    if (!key.revoked_at) {
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "text-button danger";
+      revoke.textContent = "Revoke";
+      revoke.addEventListener("click", () => revokeApiKey(key.key_hash));
+      row.appendChild(revoke);
+    }
+    list.appendChild(row);
+  }
+}
+
+async function createApiKey() {
+  try {
+    const payload = await api("POST", "/v1/api-keys", {
+      label: $("apiKeyLabel").value.trim() || "api-key",
+    });
+    $("apiKeyStatus").innerHTML = "";
+    const label = document.createElement("div");
+    label.textContent = "Copy this key now. It is not shown again.";
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = payload.key;
+    input.className = "invite-link-row";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn secondary";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(payload.key);
+      copy.textContent = "Copied";
+    });
+    const row = document.createElement("div");
+    row.className = "invite-link-row";
+    row.append(input, copy);
+    $("apiKeyStatus").append(label, row);
+    $("apiKeyLabel").value = "";
+    await loadApiKeys();
+  } catch (error) {
+    $("apiKeyStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function revokeApiKey(hash) {
+  try {
+    await api("DELETE", `/v1/api-keys/${encodeURIComponent(hash)}`);
+    await loadApiKeys();
+  } catch (error) {
+    $("apiKeyStatus").textContent = `error: ${error.message}`;
+  }
+}
+
+async function loadSystem() {
+  const payload = await api("GET", "/v1/system");
+  $("systemStatus").textContent = [
+    `Database: ${payload.database}`,
+    `Migrations: ${payload.migrations}`,
+    `Accounts: ${payload.accounts}`,
+    `Provider: ${payload.provider ? `${payload.provider.provider} · ${payload.provider.model}` : "not configured"}`,
+    `Engine: ${payload.engine?.configured ? "configured" : "not configured"}`,
+    `Execution mode: ${payload.executionMode}`,
+  ].join("\n");
+}
+
 async function loadTeam() {
   if (state.session?.role !== "admin") return;
   const [usersPayload, invitesPayload] = await Promise.all([
@@ -1038,8 +1194,17 @@ function openSystem() {
   $("sessionInfo").textContent = state.session
     ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
-  $("teamSection").hidden = state.session?.role !== "admin";
-  if (state.session?.role === "admin") loadTeam().catch(() => undefined);
+  const admin = state.session?.role === "admin";
+  $("teamSection").hidden = !admin;
+  $("providerSection").hidden = !admin;
+  $("apiKeysSection").hidden = !admin;
+  $("systemSection").hidden = !admin;
+  if (admin) {
+    loadProvider().catch(() => undefined);
+    loadTeam().catch(() => undefined);
+    loadApiKeys().catch(() => undefined);
+    loadSystem().catch(() => undefined);
+  }
   if (!$( "systemDialog").open) $( "systemDialog").showModal();
 }
 
@@ -1062,6 +1227,16 @@ function bindEvents() {
   $("backToLogin").addEventListener("click", () => showAuthView("login"));
   $("backToLoginApi").addEventListener("click", () => showAuthView("login"));
   $("inviteButton").addEventListener("click", createInvite);
+  $("saveProvider").addEventListener("click", saveProvider);
+  $("testProvider").addEventListener("click", testProvider);
+  $("createApiKey").addEventListener("click", createApiKey);
+  $("providerKind").addEventListener("change", () => {
+    const defaults = providerDefaults($("providerKind").value);
+    if (!state.provider || state.provider.provider !== $("providerKind").value) {
+      $("providerBaseUrl").value = defaults.baseUrl;
+      $("providerModel").value = defaults.model;
+    }
+  });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));
