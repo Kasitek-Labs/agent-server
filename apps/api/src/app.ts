@@ -2161,19 +2161,6 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
     if (deps.config.executionMode === "inline") {
       await executor.executeRun(runId);
-      // Inline mode is expected to return a terminal status. On a slow or
-      // contended database, the status projection can land just after the
-      // executor resolves; wait briefly so callers do not observe "running".
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        const current = await deps.db.one<{ status: string }>(
-          `select status from runs where id = $1`,
-          [runId],
-        );
-        if (!current || !["accepted", "queued", "running", "retrying"].includes(current.status)) {
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
     }
     await audit(deps.db, auth, "run.submit", "run", runId, { conversationId: id });
     request.log.info({ runId, conversationId: id, agentId: conversation.active_agent_id }, "run.accepted");

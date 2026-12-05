@@ -675,7 +675,11 @@ export class LocalRunExecutor implements RunExecutor {
     await this.options.db.query(
       `update runs set status = $3, updated_at = now()
        where id = $1 and tenant_id = $2
-         and (status <> 'cancelled' or $3 = 'cancelled')`,
+         and (status <> 'cancelled' or $3 = 'cancelled')
+         and (
+           status not in ('completed', 'failed', 'cancelled', 'handoff')
+           or $3 in ('completed', 'failed', 'cancelled', 'handoff')
+         )`,
       [runId, tenantId, status],
     );
   }
