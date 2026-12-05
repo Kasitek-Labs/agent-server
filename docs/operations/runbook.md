@@ -51,6 +51,12 @@ MCP connectors are configured in Settings → Tools. Workspace credentials are s
 - CIMD requires an HTTPS `PUBLIC_BASE_URL`. HTTP local deployments fall back to DCR or a pre-registered OAuth client.
 - `MCP_ALLOW_PRIVATE_URLS=true` is required for local or private-network MCP servers. Keep it false in production.
 
+Mock Compose smoke (mock MCP + OAuth provider):
+
+```bash
+pnpm smoke:mcp
+```
+
 Legacy MCP tool migration:
 
 ```bash

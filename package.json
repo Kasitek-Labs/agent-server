@@ -53,7 +53,8 @@
     "bench:knowledge:scale-local": "tsx scripts/knowledge-scale-local.ts",
     "sync:ui-vendor": "node scripts/sync-ui-vendor.mjs",
     "migrate:mcp": "tsx scripts/migrate-mcp-connections.ts",
-    "rollback:mcp": "tsx scripts/rollback-mcp-connections.ts"
+    "rollback:mcp": "tsx scripts/rollback-mcp-connections.ts",
+    "smoke:mcp": "bash scripts/mcp-compose-smoke.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
