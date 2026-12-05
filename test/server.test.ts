@@ -1201,21 +1201,26 @@ describe("agent server", () => {
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(true);
       await page.click("#agentKnowledgeTab");
       expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
-      await page.fill("#agentKnowledgeName", "ui-knowledge");
-      await page.click("#createAgentKnowledgeButton");
+      await page.click("#openAttachKnowledge");
+      await page.fill("#attachKnowledgeName", "ui-knowledge");
+      await page.click("#createAttachKnowledgeButton");
+      await page.waitForSelector("#attachKnowledgeList input[type=checkbox]");
+      await page.click("#attachKnowledgeSave");
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeSummary")?.textContent?.includes("1 selected"),
+        () => document.querySelector("#agentKnowledgeSummary")?.textContent?.includes("1 attached"),
         null,
         { timeout: 15000 },
       );
-      await page.setInputFiles("#agentKnowledgeFile", {
+      await page.click("#openUploadKnowledge");
+      await page.selectOption("#uploadKnowledgeTarget", { label: "ui-knowledge" });
+      await page.setInputFiles("#uploadKnowledgeFile", {
         name: "ui-policy.md",
         mimeType: "text/markdown",
         buffer: Buffer.from("# UI policy\n\nRefunds are available within 30 days."),
       });
-      await page.click("#uploadAgentKnowledgeButton");
+      await page.click("#uploadKnowledgeSubmit");
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexing"),
+        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Indexing"),
         null,
         { timeout: 15000 },
       );
@@ -1226,7 +1231,7 @@ describe("agent server", () => {
         knowledgeJob!.id,
       );
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexed successfully"),
+        () => !document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
         null,
         { timeout: 15000 },
       );

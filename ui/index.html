@@ -223,15 +223,13 @@
             <p class="meta" id="delegationSummary">None</p>
           </section>
           <section class="agent-panel" id="agentKnowledgeDetails" data-agent-panel="knowledge" hidden>
-            <p class="field-hint">Select knowledge bases this agent can search, or upload a file to create one.</p>
+            <p class="field-hint">This agent searches the knowledge bases selected below.</p>
             <div id="agentKnowledgeList" class="option-list"></div>
             <p class="meta" id="agentKnowledgeSummary">None</p>
-            <div class="inline-fields">
-              <label class="field"><span>New knowledge base</span><input id="agentKnowledgeName" placeholder="Policies, handbook, support…" /></label>
-              <button id="createAgentKnowledgeButton" class="btn secondary" type="button">Create</button>
+            <div class="button-row">
+              <button id="openAttachKnowledge" class="btn secondary" type="button">Attach knowledge</button>
+              <button id="openUploadKnowledge" class="btn secondary" type="button">Upload document</button>
             </div>
-            <label class="field"><span>Upload file</span><input id="agentKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
-            <button id="uploadAgentKnowledgeButton" class="btn secondary" type="button">Upload and index</button>
             <div id="agentKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
           </section>
           <section class="agent-panel" data-agent-panel="advanced" hidden>
@@ -380,6 +378,57 @@
         </div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="attachKnowledgeDialog" class="dialog small-dialog">
+    <form id="attachKnowledgeForm">
+      <div class="dialog-head">
+        <h2>Attach knowledge</h2>
+        <button id="attachKnowledgeClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <p class="field-hint">Choose workspace knowledge bases this agent can search.</p>
+        <div id="attachKnowledgeList" class="option-list"></div>
+        <div class="inline-fields">
+          <label class="field"><span>New knowledge base</span><input id="attachKnowledgeName" placeholder="Policies, handbook, support…" /></label>
+          <button id="createAttachKnowledgeButton" class="btn secondary" type="button">Create</button>
+        </div>
+        <div id="attachKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Unchecking a base detaches it on the next saved version.</p>
+        <div class="dialog-actions">
+          <button id="attachKnowledgeCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="attachKnowledgeSave" class="btn primary" type="submit">Save selection</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="uploadKnowledgeDialog" class="dialog small-dialog">
+    <form id="uploadKnowledgeForm">
+      <div class="dialog-head">
+        <h2>Upload document</h2>
+        <button id="uploadKnowledgeClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field">
+          <span>Knowledge base</span>
+          <select id="uploadKnowledgeTarget"></select>
+        </label>
+        <p class="field-hint">Or create a new knowledge base for this document.</p>
+        <label class="field"><span>New knowledge base</span><input id="uploadKnowledgeNewName" placeholder="Policies, handbook, support…" /></label>
+        <label class="field"><span>File</span><input id="uploadKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
+        <div id="uploadKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">The document is indexed in the background.</p>
+        <div class="dialog-actions">
+          <button id="uploadKnowledgeCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="uploadKnowledgeSubmit" class="btn primary" type="submit">Upload and index</button>
+        </div>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="providerDialog" class="dialog small-dialog">

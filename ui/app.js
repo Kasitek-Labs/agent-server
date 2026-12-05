@@ -27,6 +27,7 @@ const state = {
   knowledgeBases: [],
   knowledgeBaseId: null,
   knowledgeDroppedFile: null,
+  attachKnowledgeSelection: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -749,14 +750,12 @@ function setAgentKnowledgeStatus(text) {
 }
 
 function selectedAgentKnowledgeIds() {
-  return [...$("agentKnowledgeList").querySelectorAll("input:checked")].map(
-    (input) => input.value,
-  );
+  return [...(state.dialogConfig.knowledgeBaseIds || [])];
 }
 
 function updateAgentKnowledgeSummary() {
   const count = selectedAgentKnowledgeIds().length;
-  $("agentKnowledgeSummary").textContent = count > 0 ? `${count} selected` : "None";
+  $("agentKnowledgeSummary").textContent = count > 0 ? `${count} attached` : "None";
 }
 
 async function loadAgentKnowledgeBases() {
@@ -769,15 +768,55 @@ async function loadAgentKnowledgeBases() {
 function renderAgentKnowledgeChoices() {
   const container = $("agentKnowledgeList");
   container.replaceChildren();
-  const selected = new Set(state.dialogConfig.knowledgeBaseIds || []);
-  if (state.knowledgeBases.length === 0) {
+  const ids = selectedAgentKnowledgeIds();
+  if (ids.length === 0) {
     const empty = document.createElement("div");
     empty.className = "muted-text";
-    empty.textContent = "No knowledge bases yet. Create one or upload a file below.";
+    empty.textContent = "No knowledge attached yet.";
     container.append(empty);
     updateAgentKnowledgeSummary();
     return;
   }
+  for (const id of ids) {
+    const kb = state.knowledgeBases.find((entry) => entry.id === id);
+    if (!kb) continue;
+    const row = document.createElement("div");
+    row.className = "knowledge-document";
+    const text = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "knowledge-name";
+    name.textContent = kb.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks`;
+    text.append(name, meta);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => {
+      state.dialogConfig.knowledgeBaseIds = selectedAgentKnowledgeIds().filter(
+        (entry) => entry !== id,
+      );
+      renderAgentKnowledgeChoices();
+    });
+    row.append(text, remove);
+    container.append(row);
+  }
+  updateAgentKnowledgeSummary();
+}
+
+function renderAttachKnowledgeList() {
+  const container = $("attachKnowledgeList");
+  container.replaceChildren();
+  if (state.knowledgeBases.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No knowledge bases yet. Create one below.";
+    container.append(empty);
+    return;
+  }
+  const selected = state.attachKnowledgeSelection ?? new Set();
   for (const kb of state.knowledgeBases) {
     const label = document.createElement("label");
     label.className = "check-row";
@@ -786,11 +825,8 @@ function renderAgentKnowledgeChoices() {
     input.value = kb.id;
     input.checked = selected.has(kb.id);
     input.addEventListener("change", () => {
-      const ids = new Set(state.dialogConfig.knowledgeBaseIds || []);
-      if (input.checked) ids.add(kb.id);
-      else ids.delete(kb.id);
-      state.dialogConfig.knowledgeBaseIds = [...ids];
-      updateAgentKnowledgeSummary();
+      if (input.checked) selected.add(kb.id);
+      else selected.delete(kb.id);
     });
     const text = document.createElement("span");
     const name = document.createElement("span");
@@ -802,26 +838,110 @@ function renderAgentKnowledgeChoices() {
     label.append(input, text);
     container.append(label);
   }
-  updateAgentKnowledgeSummary();
 }
 
-async function createAgentKnowledgeBase() {
-  const name = $("agentKnowledgeName").value.trim();
+async function openAttachKnowledgeDialog() {
+  try {
+    await loadAgentKnowledgeBases();
+    state.attachKnowledgeSelection = new Set(selectedAgentKnowledgeIds());
+    renderAttachKnowledgeList();
+    $("attachKnowledgeName").value = "";
+    $("attachKnowledgeStatus").textContent = "";
+    openDialog("attachKnowledgeDialog");
+  } catch (error) {
+    setAgentKnowledgeStatus(error.message);
+  }
+}
+
+function saveAttachKnowledge(event) {
+  event?.preventDefault();
+  state.dialogConfig.knowledgeBaseIds = [...(state.attachKnowledgeSelection ?? [])];
+  renderAgentKnowledgeChoices();
+  closeDialog("attachKnowledgeDialog");
+  setAgentKnowledgeStatus("Knowledge selection updated. Save changes to apply.");
+}
+
+async function createAttachKnowledgeBase() {
+  const name = $("attachKnowledgeName").value.trim();
   if (!name) {
-    setAgentKnowledgeStatus("Enter a knowledge base name.");
+    $("attachKnowledgeStatus").textContent = "Enter a knowledge base name.";
     return;
   }
   try {
     const result = await api("POST", "/v1/knowledge-bases", { name });
     state.knowledgeBases = [result.knowledgeBase, ...state.knowledgeBases];
-    state.dialogConfig.knowledgeBaseIds = [
-      ...new Set([...(state.dialogConfig.knowledgeBaseIds || []), result.knowledgeBase.id]),
-    ];
-    $("agentKnowledgeName").value = "";
-    renderAgentKnowledgeChoices();
-    setAgentKnowledgeStatus(`Created ${result.knowledgeBase.name}.`);
+    state.attachKnowledgeSelection.add(result.knowledgeBase.id);
+    $("attachKnowledgeName").value = "";
+    renderAttachKnowledgeList();
+    $("attachKnowledgeStatus").textContent = `Created ${result.knowledgeBase.name}.`;
+  } catch (error) {
+    $("attachKnowledgeStatus").textContent = error.message;
+  }
+}
+
+async function openUploadKnowledgeDialog() {
+  try {
+    await loadAgentKnowledgeBases();
+    const select = $("uploadKnowledgeTarget");
+    select.replaceChildren();
+    if (state.knowledgeBases.length === 0) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Create a new knowledge base below";
+      select.append(option);
+    } else {
+      for (const kb of state.knowledgeBases) {
+        const option = document.createElement("option");
+        option.value = kb.id;
+        option.textContent = kb.name;
+        select.append(option);
+      }
+    }
+    $("uploadKnowledgeNewName").value = "";
+    $("uploadKnowledgeFile").value = "";
+    $("uploadKnowledgeStatus").textContent = "";
+    openDialog("uploadKnowledgeDialog");
   } catch (error) {
     setAgentKnowledgeStatus(error.message);
+  }
+}
+
+async function uploadKnowledgeFromDialog(event) {
+  event?.preventDefault();
+  const file = $("uploadKnowledgeFile").files?.[0];
+  const newName = $("uploadKnowledgeNewName").value.trim();
+  let kbId = $("uploadKnowledgeTarget").value;
+  if (!file) {
+    $("uploadKnowledgeStatus").textContent = "Choose a file to upload.";
+    return;
+  }
+  try {
+    if (newName) {
+      const created = await api("POST", "/v1/knowledge-bases", { name: newName });
+      kbId = created.knowledgeBase.id;
+      state.knowledgeBases = [created.knowledgeBase, ...state.knowledgeBases];
+    }
+    if (!kbId) {
+      $("uploadKnowledgeStatus").textContent = "Choose or create a knowledge base.";
+      return;
+    }
+    $("uploadKnowledgeStatus").textContent = `Uploading ${file.name}…`;
+    const complete = await uploadFileToKnowledgeBase(kbId, file, $("uploadKnowledgeStatus"));
+    state.dialogConfig.knowledgeBaseIds = [
+      ...new Set([...(state.dialogConfig.knowledgeBaseIds || []), kbId]),
+    ];
+    renderAgentKnowledgeChoices();
+    $("uploadKnowledgeStatus").textContent = "Upload complete. Indexing…";
+    await pollKnowledgeJob(kbId, complete.job.id, $("uploadKnowledgeStatus"));
+    await loadAgentKnowledgeBases();
+    renderAgentKnowledgeChoices();
+    const kb = state.knowledgeBases.find((entry) => entry.id === kbId);
+    setAgentKnowledgeStatus(
+      `Uploaded ${file.name}${kb ? ` to ${kb.name}` : ""}. Save changes to apply.`,
+    );
+    closeDialog("uploadKnowledgeDialog");
+  } catch (error) {
+    $("uploadKnowledgeStatus").textContent = error.message;
   }
 }
 
@@ -866,37 +986,6 @@ async function uploadFileToKnowledgeBase(kbId, file, statusElement) {
     `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}/complete`,
     {},
   );
-}
-
-async function uploadAgentKnowledgeFile() {
-  const file = $("agentKnowledgeFile").files?.[0];
-  if (!file) {
-    setAgentKnowledgeStatus("Choose a file to upload.");
-    return;
-  }
-  try {
-    let kbId = selectedAgentKnowledgeIds()[0];
-    if (!kbId) {
-      const name =
-        $("agentKnowledgeName").value.trim() ||
-        `${$("agentName").value.trim() || "Agent"} knowledge`;
-      const created = await api("POST", "/v1/knowledge-bases", { name });
-      kbId = created.knowledgeBase.id;
-      state.knowledgeBases = [created.knowledgeBase, ...state.knowledgeBases];
-    }
-    setAgentKnowledgeStatus(`Uploading ${file.name}…`);
-    const complete = await uploadFileToKnowledgeBase(kbId, file, $("agentKnowledgeStatus"));
-    state.dialogConfig.knowledgeBaseIds = [
-      ...new Set([...(state.dialogConfig.knowledgeBaseIds || []), kbId]),
-    ];
-    $("agentKnowledgeFile").value = "";
-    setAgentKnowledgeStatus("Upload complete. Indexing…");
-    await pollKnowledgeJob(kbId, complete.job.id, $("agentKnowledgeStatus"));
-    await loadAgentKnowledgeBases();
-    renderAgentKnowledgeChoices();
-  } catch (error) {
-    setAgentKnowledgeStatus(error.message);
-  }
 }
 
 async function saveAgent(event) {
@@ -2039,8 +2128,15 @@ function bindEvents() {
   $("openIdClose").addEventListener("click", () => closeDialog("openIdDialog"));
   $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
   $("createKnowledgeBaseButton").addEventListener("click", () => createKnowledgeBase());
-  $("createAgentKnowledgeButton").addEventListener("click", () => createAgentKnowledgeBase());
-  $("uploadAgentKnowledgeButton").addEventListener("click", () => uploadAgentKnowledgeFile());
+  $("openAttachKnowledge").addEventListener("click", () => openAttachKnowledgeDialog());
+  $("openUploadKnowledge").addEventListener("click", () => openUploadKnowledgeDialog());
+  $("attachKnowledgeForm").addEventListener("submit", saveAttachKnowledge);
+  $("createAttachKnowledgeButton").addEventListener("click", () => createAttachKnowledgeBase());
+  $("attachKnowledgeCancel").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
+  $("attachKnowledgeClose").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
+  $("uploadKnowledgeForm").addEventListener("submit", uploadKnowledgeFromDialog);
+  $("uploadKnowledgeCancel").addEventListener("click", () => closeDialog("uploadKnowledgeDialog"));
+  $("uploadKnowledgeClose").addEventListener("click", () => closeDialog("uploadKnowledgeDialog"));
   $("attachKnowledgeButton").addEventListener("click", () => attachKnowledgeToAgent());
   $("detachKnowledgeButton").addEventListener("click", () => detachKnowledgeFromAgent());
   $("runKnowledgeRetention").addEventListener("click", () => runKnowledgeRetention());
