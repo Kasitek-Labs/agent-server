@@ -36,6 +36,8 @@ Additional measured runs:
 | 10k, 20s soak (241 queries) | — | 104 ms | 158 ms | — | 0 errors |
 | 10k, 100-query burst | — | 2,488 ms | 2,489 ms | — | 0 errors |
 | 2 workers × 5k chunks, 2 tenants | — | 124–143 ms | 129–152 ms | 1.0 | 175 chunks/s each |
+| 10k, tenant-hash partitions + partial HNSW | 26 ms | 90 ms | 126 ms | 1.0 | 61 chunks/s |
+| 10k, 50-query batch on partitioned index | — | — | — | 1.0 | 6.7 ms/query |
 
 Component benchmark (`pnpm bench:knowledge:components`):
 
@@ -50,7 +52,11 @@ Component benchmark (`pnpm bench:knowledge:components`):
 
 The upload number is local object storage, not a network S3/R2 round trip. The embedding number uses the deterministic provider; hosted providers are network-bound and billed per token. Use the provider rate card to convert tokens/second into cost per 1,000 pages.
 
-The two-worker run used two separate benchmark processes and two tenants; each sustained 175 chunks/s, or roughly 350 chunks/s combined, with recall@10 1.0. The burst run is intentionally beyond the API's normal concurrency guard and shows queueing, not a capacity target; it completed with zero errors but p95 rose to 2.5 s. The soak run sustained 241 queries over 20 seconds with p95 104 ms and zero errors. Use these as load-shape evidence, not as production SLOs.
+The two-worker run used two separate benchmark processes and two tenants; each sustained 175 chunks/s, or roughly 350 chunks/s combined, with recall@10 1.0.
+
+After adding tenant-hash partitioning and a partial HNSW index for child chunks, the 10k search plan uses the HNSW index (verified with `EXPLAIN ANALYZE`: 3.2 ms for the index scan) and p50/p95 dropped to 26/90 ms. The index measured 422 MB total and 166 MB of index for the 10k synthetic corpus, including parent chunks and HNSW graph overhead; CPU was 9.2 s user + 1.3 s system, RSS delta 113 MB.
+
+Direct S3-compatible storage benchmark (`scripts/knowledge-s3-bench.ts`, loopback test server): PUT 73.5 MB/s, GET 140.8 MB/s, presign 3,906 URLs/s. The burst run is intentionally beyond the API's normal concurrency guard and shows queueing, not a capacity target; it completed with zero errors but p95 rose to 2.5 s. The soak run sustained 241 queries over 20 seconds with p95 104 ms and zero errors. Use these as load-shape evidence, not as production SLOs.
 
 The batch result runs 100 independent queries through `retrieveBatch` with `Promise.all`. It improves throughput per query in this benchmark but does not change the runtime's default single-query path, because a normal agent turn has one retrieval query. The optional `KnowledgePort.retrieveBatch` contract is available for callers that genuinely have multiple queries; adopt it only after measuring the caller's own latency and provider cost.
 

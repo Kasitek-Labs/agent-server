@@ -46,7 +46,10 @@
     "bench:knowledge": "tsx scripts/knowledge-benchmark.ts",
     "eval:knowledge": "tsx scripts/knowledge-eval.ts",
     "compare:knowledge": "tsx scripts/knowledge-compare.ts",
-    "bench:knowledge:components": "tsx scripts/knowledge-component-bench.ts"
+    "bench:knowledge:components": "tsx scripts/knowledge-component-bench.ts",
+    "bench:knowledge:s3": "tsx scripts/knowledge-s3-bench.ts",
+    "rehearse:knowledge:backend": "tsx scripts/knowledge-backend-rehearsal.ts",
+    "rehearse:knowledge:restore": "tsx scripts/knowledge-rehearsal.ts"
   },
   "dependencies": {
     "fastify": "^5.2.0",

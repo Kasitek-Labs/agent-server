@@ -31,6 +31,7 @@ const concurrency = Math.max(1, argument("concurrency", 1));
 const soakSeconds = Math.max(0, argument("soak-seconds", 0));
 const burst = Math.max(0, argument("burst", 0));
 const rerank = !process.argv.includes("--no-rerank");
+const keep = process.argv.includes("--keep");
 const tenantId = `tenant-bench-${Date.now()}-${process.pid}`;
 const storageDir = await mkdtemp(join(tmpdir(), "kasitek-bench-"));
 
@@ -97,6 +98,7 @@ await db.query(
 const provider = new DeterministicEmbeddingProvider(1536);
 const chunkIds: string[] = [];
 const rssBefore = process.memoryUsage().rss;
+const cpuBefore = process.cpuUsage();
 const ingestionStarted = Date.now();
 let inserted = 0;
 const batchSize = 256;
@@ -159,6 +161,17 @@ while (inserted < chunkCount) {
   inserted += batch;
 }
 const ingestionMs = Date.now() - ingestionStarted;
+const cpuAfter = process.cpuUsage(cpuBefore);
+const relation = await db.one<{ bytes: string }>(
+  `select coalesce(sum(pg_total_relation_size(c.oid)), 0)::text as bytes
+   from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname like 'knowledge_chunks_p%'`,
+);
+const indexBytes = await db.one<{ bytes: string }>(
+  `select coalesce(sum(pg_indexes_size(c.oid)), 0)::text as bytes
+   from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relname like 'knowledge_chunks_p%'`,
+);
 await db.query(
   `update knowledge_bases set status = 'ready', active_index_version = 1 where id = $1`,
   [kb.id],
@@ -245,11 +258,18 @@ if (burst > 0) {
 const rssAfter = process.memoryUsage().rss;
 
 const output = {
+  tenantId,
+  knowledgeBaseId: kb.id,
   chunks: chunkCount,
   queries: queryCount,
   concurrency,
   rerank,
   rssDeltaMb: (rssAfter - rssBefore) / (1024 * 1024),
+  indexBytes: Number(relation?.bytes ?? 0),
+  indexBytesMb: Number(relation?.bytes ?? 0) / (1024 * 1024),
+  indexIndexBytesMb: Number(indexBytes?.bytes ?? 0) / (1024 * 1024),
+  cpuUserMs: cpuAfter.user / 1000,
+  cpuSystemMs: cpuAfter.system / 1000,
   ingestionMs,
   chunksPerSecond: Math.round((chunkCount / Math.max(1, ingestionMs)) * 1000),
   latencyMs: {
@@ -279,6 +299,8 @@ const output = {
   },
 };
 console.log(JSON.stringify(output, null, 2));
-await knowledge.deleteKnowledgeBase(tenantId, kb.id);
-await db.query(`delete from tenants where id = $1`, [tenantId]);
+if (!keep) {
+  await knowledge.deleteKnowledgeBase(tenantId, kb.id);
+  await db.query(`delete from tenants where id = $1`, [tenantId]);
+}
 await db.pool.end();

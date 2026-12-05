@@ -45,11 +45,13 @@ describe("versioned migrations", () => {
       "0012_knowledge_hardening",
       "0013_knowledge_webhooks",
       "0014_knowledge_cost_quota",
+      "0015_knowledge_chunk_partitions",
+      "0016_knowledge_child_vector_index",
     ]);
     expect(rows.every((row) => row.checksum.length === 64)).toBe(true);
     await migrate(db);
     const second = await db.query(`select id from schema_migrations`);
-    expect(second).toHaveLength(14);
+    expect(second).toHaveLength(16);
     const tables = await db.query<{ table_name: string }>(
       `select table_name from information_schema.tables
        where table_schema = 'public' and table_name in ('runs', 'outbox_jobs', 'engine_run_events')`,
@@ -89,6 +91,6 @@ describe("versioned migrations", () => {
     await resetDatabase(db);
     await Promise.all([migrate(db), migrate(db), migrate(db)]);
     const rows = await db.query(`select id from schema_migrations where id not like 'test_%'`);
-    expect(rows).toHaveLength(14);
+    expect(rows).toHaveLength(16);
   });
 });
