@@ -520,6 +520,7 @@ export class LocalRunExecutor implements RunExecutor {
           identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
           signal: controller.signal,
           onEvent,
+          ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
         },
       );
       span?.setAttribute("run.status", outcome.status);
@@ -771,6 +772,7 @@ export class LocalRunExecutor implements RunExecutor {
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
     const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
+    const { state: _internalState, ...publicOutcome } = outcome as unknown as Record<string, unknown>;
     const committed = await db.tx(async (client) => {
       if (claim) {
         const held = await client.query(
@@ -790,7 +792,7 @@ export class LocalRunExecutor implements RunExecutor {
         [
           run.id,
           status,
-          JSON.stringify(outcome),
+          JSON.stringify(publicOutcome),
           error ? JSON.stringify(error) : null,
           state,
           pending,

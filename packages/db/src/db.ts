@@ -55,6 +55,7 @@ export async function migrate(db: Database): Promise<void> {
 export async function resetDatabase(db: Database): Promise<void> {
   await db.query(`
     truncate table
+      knowledge_webhook_deliveries, knowledge_webhooks,
       activity_events, knowledge_events, knowledge_embedding_cache,
       knowledge_feedback, knowledge_retrieval_logs, knowledge_evaluations, knowledge_jobs,
       knowledge_upload_parts, knowledge_upload_sessions, knowledge_chunks,

@@ -19,6 +19,7 @@ export interface KnowledgeIndexSearchInput {
   embedding: readonly number[];
   limit: number;
   filter?: JsonObject;
+  exact?: boolean;
   identity: { principalId: string; grants: readonly string[] };
 }
 
@@ -64,8 +65,7 @@ export class PgVectorKnowledgeIndex implements KnowledgeIndex {
     if (input.knowledgeBases.length === 0 || input.limit <= 0) return [];
     const kbIds = input.knowledgeBases.map((kb) => kb.id);
     const versions = input.knowledgeBases.map((kb) => kb.indexVersion);
-    return this.db.query<KnowledgeIndexHit>(
-      `select c.id as "chunkId",
+    const sql = `select c.id as "chunkId",
          (1 - (c.embedding <=> $1::vector))::float as score
        from knowledge_chunks c
        join knowledge_documents d on d.id = c.document_id
@@ -89,18 +89,26 @@ export class PgVectorKnowledgeIndex implements KnowledgeIndex {
            )
          )
        order by c.embedding <=> $1::vector
-       limit $8`,
-      [
-        vectorLiteral(input.embedding),
-        input.tenantId,
-        kbIds,
-        versions,
-        JSON.stringify(input.filter ?? {}),
-        input.identity.principalId,
-        input.identity.grants,
-        input.limit,
-      ],
-    );
+       limit $8`;
+    const params = [
+      vectorLiteral(input.embedding),
+      input.tenantId,
+      kbIds,
+      versions,
+      JSON.stringify(input.filter ?? {}),
+      input.identity.principalId,
+      input.identity.grants,
+      input.limit,
+    ];
+    if (input.exact) {
+      return this.db.tx(async (client) => {
+        await client.query("set local enable_indexscan = off");
+        await client.query("set local enable_bitmapscan = off");
+        const result = await client.query<KnowledgeIndexHit>(sql, params);
+        return result.rows;
+      });
+    }
+    return this.db.query<KnowledgeIndexHit>(sql, params);
   }
 
   async deleteVersion(tenantId: string, knowledgeBaseId: string, documentVersionId: string): Promise<void> {

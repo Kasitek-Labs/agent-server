@@ -42,7 +42,10 @@
     "smoke:load": "node scripts/load-smoke.mjs",
     "chaos:db": "./scripts/chaos-db-down.sh",
     "dev:knowledge-worker": "tsx apps/worker/src/knowledge-worker-main.ts",
-    "start:knowledge-worker": "node dist/apps/worker/src/knowledge-worker-main.js"
+    "start:knowledge-worker": "node dist/apps/worker/src/knowledge-worker-main.js",
+    "bench:knowledge": "tsx scripts/knowledge-benchmark.ts",
+    "eval:knowledge": "tsx scripts/knowledge-eval.ts",
+    "compare:knowledge": "tsx scripts/knowledge-compare.ts"
   },
   "dependencies": {
     "fastify": "^5.2.0",

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -364,6 +364,36 @@ describe("knowledge ingestion and retrieval", () => {
     expect(result.snippets.length).toBeGreaterThan(0);
   });
 
+  it("re-embeds into a new index version and rolls back atomically", async () => {
+    const kbId = await createKnowledgeBase();
+    await upload(
+      kbId,
+      "rollback.md",
+      "# Rollback\n\nThe failover procedure restores the previous index version.",
+    );
+    const reembed = await request("POST", `/v1/knowledge-bases/${kbId}/reembed`, {
+      embeddingModel: "deterministic-1536",
+    });
+    expect(reembed.status).toBe(202);
+    expect(await knowledge.processJob(reembed.body.job.id)).toBe(true);
+    const afterReembed = await request("GET", `/v1/knowledge-bases/${kbId}`);
+    expect(afterReembed.body.knowledgeBase.active_index_version).toBe(2);
+    const searchNew = await search(kbId, "failover procedure");
+    expect(searchNew.snippets.length).toBeGreaterThan(0);
+    expect(searchNew.provenance[0].indexVersion).toBe(2);
+
+    const rollback = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/index-versions/1/activate`,
+      {},
+    );
+    expect(rollback.status).toBe(200);
+    expect(rollback.body.knowledgeBase.active_index_version).toBe(1);
+    const searchOld = await search(kbId, "failover procedure");
+    expect(searchOld.snippets.length).toBeGreaterThan(0);
+    expect(searchOld.provenance[0].indexVersion).toBe(1);
+  });
+
   it("reclaims expired leases and recovers pending work", async () => {
     const kbId = await createKnowledgeBase();
     const session = await request("POST", `/v1/knowledge-bases/${kbId}/upload-sessions`, {
@@ -434,6 +464,61 @@ describe("knowledge ingestion and retrieval", () => {
     expect(evaluation.body.evaluation.passed).toBe(true);
     expect(evaluation.body.evaluation.metrics.recallAtK).toBe(1);
     expect(evaluation.body.evaluation.metrics.noEvidencePrecision).toBe(1);
+  });
+
+  it("delivers durable webhook events with HMAC signatures and retries", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    let failFirst = true;
+    const webhookKnowledge = createKnowledgeService(db, config(), {
+      workerId: "webhook-test",
+      webhookFetch: (async (url: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(url), init });
+        if (failFirst) {
+          failFirst = false;
+          return new Response("temporary failure", { status: 503 });
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    await webhookKnowledge.createKnowledgeBase("tenant-a", { name: "Webhook base" });
+    const hook = await webhookKnowledge.createWebhook("tenant-a", {
+      url: "https://example.test/hooks/knowledge",
+      secret: "webhook-secret",
+      events: ["document.ready"],
+    });
+    await webhookKnowledge.createKnowledgeBase("tenant-a", { name: "Webhook event source" });
+    expect(await webhookKnowledge.processWebhookDelivery()).toBe(true);
+    const first = await webhookKnowledge.listWebhookDeliveries("tenant-a", hook.id as string);
+    expect(first[0]?.status).toBe("pending");
+    await db.query(
+      `update knowledge_webhook_deliveries set available_at = now() where webhook_id = $1`,
+      [hook.id],
+    );
+    expect(await webhookKnowledge.processWebhookDelivery()).toBe(true);
+    const deliveries = await webhookKnowledge.listWebhookDeliveries("tenant-a", hook.id as string);
+    expect(deliveries[0]?.status).toBe("done");
+    expect(Number(deliveries[0]?.attempts)).toBe(2);
+    const headers = calls[1]?.init?.headers as Record<string, string>;
+    expect(headers["x-kasitek-signature"]).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(calls[1]?.init?.body).toContain("Webhook event source");
+  });
+
+  it("quarantines documents rejected by the malware scanner", async () => {
+    const scanner = createKnowledgeService(db, config(), {
+      workerId: "scanner-test",
+      malwareScanner: async () => ({ clean: false, reason: "eicar test signature" }),
+    });
+    const kb = await scanner.createKnowledgeBase("tenant-a", { name: "Scanned" });
+    const result = await scanner.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "malware.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Dangerous\n\nThis file should be quarantined."),
+    });
+    expect(result.document.status).toBe("quarantined");
+    expect(result.job.status).toBe("failed");
+    expect(result.document.error).toContain("eicar");
+    const search = await scanner.search("tenant-a", [kb.id], "quarantined");
+    expect(search.noEvidence).toBe(true);
   });
 
   it("rejects expired uploads and unsupported file types", async () => {

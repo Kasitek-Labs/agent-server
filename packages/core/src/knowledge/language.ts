@@ -13,6 +13,7 @@ export function normalizeKnowledgeText(text: string): string {
   return text
     .normalize("NFKC")
     .replace(/\r\n?/g, "\n")
+    // eslint-disable-next-line no-control-regex
     .replace(/\u0000/g, "")
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/[ \t]+/g, " ")
@@ -84,7 +85,7 @@ export function stripRepeatedPageFurniture(pages: readonly string[]): string[] {
 
 export function splitSentences(text: string): string[] {
   return text
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'(\[])/)
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/)
     .map((sentence) => sentence.trim())
     .filter(Boolean);
 }

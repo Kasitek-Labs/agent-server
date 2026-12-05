@@ -45,6 +45,7 @@ export interface KnowledgeConfig {
   maxFileBytes: number;
   allowedMimeTypes: string[];
   ocr?: { endpoint: string; apiKey?: string; timeoutMs: number };
+  malwareScan?: { endpoint: string; apiKey?: string; timeoutMs: number };
   reranker?: {
     provider: "lexical" | "http";
     endpoint?: string;
@@ -56,6 +57,8 @@ export interface KnowledgeConfig {
   redaction: { enabled: boolean; pii: boolean; secrets: boolean };
   citationMode: CitationMode;
   maxSearchLimit: number;
+  retentionDays: number;
+  exactSearchThreshold: number;
   indexBackend: "pgvector" | "qdrant";
   qdrant?: { url: string; apiKey?: string; collectionPrefix: string };
 }
@@ -186,6 +189,12 @@ const envSchema = z.object({
   ),
   KNOWLEDGE_OCR_API_KEY: z.string().optional(),
   KNOWLEDGE_OCR_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  KNOWLEDGE_MALWARE_SCAN_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_MALWARE_SCAN_API_KEY: z.string().optional(),
+  KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   KNOWLEDGE_RERANKER_PROVIDER: z.enum(["lexical", "http"]).default("lexical"),
   KNOWLEDGE_RERANKER_ENDPOINT: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -201,6 +210,8 @@ const envSchema = z.object({
   KNOWLEDGE_REDACTION_SECRETS: z.enum(["true", "false"]).default("true"),
   KNOWLEDGE_CITATION_MODE: z.enum(["none", "document", "link", "detailed"]).default("document"),
   KNOWLEDGE_MAX_SEARCH_LIMIT: z.coerce.number().int().positive().max(100).default(20),
+  KNOWLEDGE_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  KNOWLEDGE_EXACT_SEARCH_THRESHOLD: z.coerce.number().int().nonnegative().default(5000),
   KNOWLEDGE_INDEX_BACKEND: z.enum(["pgvector", "qdrant"]).default("pgvector"),
   KNOWLEDGE_QDRANT_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -335,6 +346,17 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
             },
           }
         : {}),
+      ...(parsed.KNOWLEDGE_MALWARE_SCAN_ENDPOINT
+        ? {
+            malwareScan: {
+              endpoint: parsed.KNOWLEDGE_MALWARE_SCAN_ENDPOINT,
+              ...(parsed.KNOWLEDGE_MALWARE_SCAN_API_KEY
+                ? { apiKey: parsed.KNOWLEDGE_MALWARE_SCAN_API_KEY }
+                : {}),
+              timeoutMs: parsed.KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS,
+            },
+          }
+        : {}),
       reranker: {
         provider: parsed.KNOWLEDGE_RERANKER_PROVIDER,
         ...(parsed.KNOWLEDGE_RERANKER_ENDPOINT
@@ -359,6 +381,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
       },
       citationMode: parsed.KNOWLEDGE_CITATION_MODE,
       maxSearchLimit: parsed.KNOWLEDGE_MAX_SEARCH_LIMIT,
+      retentionDays: parsed.KNOWLEDGE_RETENTION_DAYS,
+      exactSearchThreshold: parsed.KNOWLEDGE_EXACT_SEARCH_THRESHOLD,
       indexBackend: parsed.KNOWLEDGE_INDEX_BACKEND,
       ...(parsed.KNOWLEDGE_QDRANT_URL
         ? {

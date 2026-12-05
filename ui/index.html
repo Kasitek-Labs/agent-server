@@ -239,6 +239,7 @@
           <button class="settings-tab" id="tabProvider" type="button" data-settings-tab="provider" hidden>AI provider</button>
           <button class="settings-tab" id="tabApiKeys" type="button" data-settings-tab="api-keys" hidden>API keys</button>
           <button class="settings-tab" id="tabTools" type="button" data-settings-tab="tools" hidden>Tools</button>
+          <button class="settings-tab" id="tabKnowledge" type="button" data-settings-tab="knowledge">Knowledge</button>
           <button class="settings-tab" id="tabTeam" type="button" data-settings-tab="team" hidden>Team</button>
           <button class="settings-tab" id="tabSystem" type="button" data-settings-tab="system" hidden>System</button>
           <button class="settings-tab active" id="tabAdvanced" type="button" data-settings-tab="advanced">Advanced</button>
@@ -285,6 +286,30 @@
             <div id="teamList" class="team-list"></div>
             <button id="inviteButton" class="btn secondary" type="button">Invite teammate</button>
             <div id="inviteStatus" class="invite-status"></div>
+          </section>
+
+          <section id="knowledgeSection" class="settings-panel" data-settings-panel="knowledge" hidden>
+            <h3 class="settings-title">Knowledge</h3>
+            <div class="inline-fields">
+              <label class="field"><span>Name</span><input id="knowledgeName" placeholder="Policies" /></label>
+              <button id="createKnowledgeBaseButton" class="btn primary" type="button">Create</button>
+            </div>
+            <div id="knowledgeList" class="knowledge-list"></div>
+            <div id="knowledgeDocuments" class="knowledge-documents"></div>
+            <div class="settings-subsection">
+              <div class="nav-label">Upload</div>
+              <label class="field"><span>File</span><input id="knowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml" /></label>
+              <button id="uploadKnowledgeButton" class="btn secondary" type="button">Upload and index</button>
+              <div id="knowledgeUploadStatus" class="invite-status" role="status"></div>
+            </div>
+            <div class="settings-subsection">
+              <div class="nav-label">Test search</div>
+              <div class="inline-fields">
+                <label class="field"><span>Query</span><input id="knowledgeQuery" placeholder="Ask the selected knowledge base" /></label>
+                <button id="searchKnowledgeButton" class="btn secondary" type="button">Search</button>
+              </div>
+              <div id="knowledgeResults" class="knowledge-results"></div>
+            </div>
           </section>
 
           <section id="systemSection" class="settings-panel" data-settings-panel="system" hidden>

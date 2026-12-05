@@ -751,7 +751,23 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select status, count(*)::text as count from runs where tenant_id = $1 group by status`,
       [auth.tenantId],
     );
-    const [queue, conversations, sessions, queueStats, approvals, toolEffects, deadJobs, expiredLeases] = await Promise.all([
+    const [
+      queue,
+      conversations,
+      sessions,
+      queueStats,
+      approvals,
+      toolEffects,
+      deadJobs,
+      expiredLeases,
+      knowledgePending,
+      knowledgeDead,
+      knowledgeFailed,
+      knowledgeOldest,
+      knowledgeSearches,
+      knowledgeNoEvidence,
+      knowledgeLatency,
+    ] = await Promise.all([
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from sessions where tenant_id = $1`, [auth.tenantId]),
@@ -760,6 +776,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       deps.db.query<{ status: string; count: string }>(`select status, count(*)::text as count from tool_effects where tenant_id = $1 group by status`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'dead'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'running' and lease_expires_at < now()`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status in ('pending', 'running')`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status = 'dead'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_documents where tenant_id = $1 and status = 'failed'`, [auth.tenantId]),
+      deps.db.one<{ age: string }>(`select coalesce(max(extract(epoch from now() - created_at)), 0)::text as age from knowledge_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now())`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now()) and selected_chunk_ids = '[]'::jsonb`, [auth.tenantId]),
+      deps.db.one<{ avg: string | null }>(`select avg(latency_ms)::text as avg from knowledge_retrieval_logs where tenant_id = $1 and created_at >= now() - interval '1 day'`, [auth.tenantId]),
     ]);
     const lines = [
       "# HELP kasitek_runs_total Runs by status",
@@ -796,6 +819,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `kasitek_provider_timeouts_total ${providerMetrics.timeouts}`,
       `kasitek_provider_circuit_opens_total ${providerMetrics.circuitOpens}`,
       `kasitek_provider_fallbacks_total ${providerMetrics.fallbacks}`,
+      `kasitek_knowledge_jobs_pending ${knowledgePending?.count ?? "0"}`,
+      `kasitek_knowledge_jobs_dead ${knowledgeDead?.count ?? "0"}`,
+      `kasitek_knowledge_documents_failed ${knowledgeFailed?.count ?? "0"}`,
+      `kasitek_knowledge_oldest_pending_job_seconds ${knowledgeOldest?.age ?? "0"}`,
+      `kasitek_knowledge_searches_today ${knowledgeSearches?.count ?? "0"}`,
+      `kasitek_knowledge_no_evidence_today ${knowledgeNoEvidence?.count ?? "0"}`,
+      `kasitek_knowledge_search_latency_ms_avg ${knowledgeLatency?.avg ? Number(knowledgeLatency.avg).toFixed(2) : "0"}`,
+      `kasitek_knowledge_cache_entries ${knowledge.cacheStats().size}`,
+      `kasitek_knowledge_cache_hits ${knowledge.cacheStats().hits}`,
+      `kasitek_knowledge_cache_misses ${knowledge.cacheStats().misses}`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -1888,6 +1921,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       ["toolSecretRefs", `select tsr.* from tool_secret_refs tsr join tools t on t.id = tsr.tool_id where t.tenant_id = $1 limit $2`],
       ["uiSessions", `select id, tenant_id, principal_id, role, expires_at, created_at, last_used_at from ui_sessions where tenant_id = $1 order by created_at limit $2`],
       ["quotas", `select * from tenant_quotas where tenant_id = $1 limit $2`],
+      ["knowledgeBases", `select * from knowledge_bases where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeDocuments", `select * from knowledge_documents where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeDocumentVersions", `select * from knowledge_document_versions where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeChunks", `select id, tenant_id, kb_id, document_id, document_version_id, parent_chunk_id, ordinal, content, token_count, metadata, index_version, content_hash, source_span, section_path, language from knowledge_chunks where tenant_id = $1 order by document_id, ordinal limit $2`],
+      ["knowledgeJobs", `select * from knowledge_jobs where tenant_id = $1 order by created_at limit $2`],
+      ["agentKnowledgeBases", `select akb.* from agent_knowledge_bases akb join agent_versions av on av.id = akb.agent_version_id join agents a on a.id = av.agent_id where a.tenant_id = $1 limit $2`],
+      ["knowledgeRetrievalLogs", `select * from knowledge_retrieval_logs where tenant_id = $1 order by id limit $2`],
+      ["knowledgeFeedback", `select * from knowledge_feedback where tenant_id = $1 order by id limit $2`],
+      ["knowledgeEvaluations", `select * from knowledge_evaluations where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeEvents", `select * from knowledge_events where tenant_id = $1 order by id limit $2`],
+      ["activityEvents", `select * from activity_events where tenant_id = $1 order by id limit $2`],
     ];
     const data: Record<string, unknown[]> = {};
     for (const [name, sql] of tables) {
@@ -1934,6 +1978,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (Number(active?.count ?? 0) > 0) {
       reply.code(409);
       return { error: { code: "ACTIVE_RUNS", message: "tenant has active runs" } };
+    }
+    for (const knowledgeBase of await knowledge.listKnowledgeBases(auth.tenantId)) {
+      await knowledge.deleteKnowledgeBase(auth.tenantId, knowledgeBase.id).catch(() => undefined);
     }
     await deps.db.query(`delete from tenants where id = $1`, [auth.tenantId]);
     return { deleted: true, tenantId: auth.tenantId };
@@ -2381,6 +2428,91 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/v1/knowledge/health", async () => ({ health: await knowledge.health() }));
 
+  app.post("/v1/knowledge/webhooks", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as {
+      url?: string;
+      kbId?: string;
+      secret?: string;
+      events?: string[];
+    };
+    if (!body?.url) {
+      reply.code(400);
+      return { error: { code: "INVALID_WEBHOOK", message: "url is required" } };
+    }
+    try {
+      const webhook = await knowledge.createWebhook(auth.tenantId, {
+        url: body.url,
+        ...(body.kbId ? { kbId: body.kbId } : {}),
+        ...(body.secret ? { secret: body.secret } : {}),
+        ...(body.events ? { events: body.events } : {}),
+      });
+      await audit(deps.db, auth, "knowledge.webhook.create", "knowledge_webhook", String(webhook.id));
+      reply.code(201);
+      return { webhook };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge/webhooks", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { webhooks: await knowledge.listWebhooks(auth.tenantId) };
+  });
+
+  app.delete("/v1/knowledge/webhooks/:webhookId", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { webhookId } = request.params as { webhookId: string };
+    const deleted = await knowledge.deleteWebhook(auth.tenantId, webhookId);
+    if (deleted) {
+      await audit(deps.db, auth, "knowledge.webhook.delete", "knowledge_webhook", webhookId);
+    }
+    return { deleted };
+  });
+
+  app.get("/v1/knowledge/webhooks/:webhookId/deliveries", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { webhookId } = request.params as { webhookId: string };
+    const query = request.query as { limit?: string };
+    return {
+      deliveries: await knowledge.listWebhookDeliveries(
+        auth.tenantId,
+        webhookId,
+        query.limit ? Number(query.limit) : 100,
+      ),
+    };
+  });
+
+  app.post("/v1/knowledge/retention", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as { days?: number };
+    const result = await knowledge.cleanupRetention(
+      body?.days && body.days > 0 ? body.days : undefined,
+    );
+    await audit(deps.db, auth, "knowledge.retention", "tenant", auth.tenantId, result);
+    return { retention: result };
+  });
+
   app.get("/v1/knowledge-bases/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
@@ -2600,6 +2732,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "document not found" } };
     }
+    await audit(deps.db, auth, "knowledge.document.download", "knowledge_document", documentId);
     reply
       .header(
         "content-disposition",
@@ -2742,6 +2875,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         identity: { principalId: auth.principalId, grants: auth.grants },
         emitActivity: body.debug === true,
       });
+      await audit(deps.db, auth, "knowledge.search", "knowledge_base", id, {
+        queryLength: body.query.length,
+        noEvidence: result.noEvidence,
+        citations: result.citations.length,
+      });
       if (body.debug === true) return result;
       const { provenance: _provenance, diagnostics: _diagnostics, ...publicResult } = result;
       return publicResult;
@@ -2772,6 +2910,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         ...(body.citationMode ? { citationMode: body.citationMode } : {}),
         ...(body.rerank !== undefined ? { rerank: body.rerank } : {}),
         identity: { principalId: auth.principalId, grants: auth.grants },
+      });
+      await audit(deps.db, auth, "knowledge.retrieve", "knowledge_base", id, {
+        queryLength: body.query.length,
+        noEvidence: result.noEvidence,
       });
       return {
         snippets: result.snippets,
@@ -2822,6 +2964,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       dataset?: unknown[];
       gate?: Record<string, number>;
       topK?: number;
+      rerank?: boolean;
       datasetVersion?: string;
     };
     if (!body?.name || !Array.isArray(body.dataset) || body.dataset.length === 0) {
@@ -2839,6 +2982,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         dataset: body.dataset as never,
         ...(body.gate ? { gate: body.gate as never } : {}),
         ...(body.topK ? { topK: body.topK } : {}),
+        ...(body.rerank !== undefined ? { rerank: body.rerank } : {}),
         ...(body.datasetVersion ? { datasetVersion: body.datasetVersion } : {}),
         identity: { principalId: auth.principalId, grants: auth.grants },
       });

@@ -78,6 +78,82 @@ export interface StreamOptions {
   signal?: AbortSignal;
 }
 
+export interface KnowledgeBase {
+  id: string;
+  name: string;
+  description?: string | null;
+  embedding_model?: string;
+  embedding_dim?: number;
+  citation_mode?: "none" | "document" | "link" | "detailed";
+  status?: string;
+  document_count?: number;
+  chunk_count?: number;
+  [key: string]: unknown;
+}
+
+export interface KnowledgeDocument {
+  id: string;
+  kb_id: string;
+  filename: string;
+  mime_type: string;
+  current_version: number;
+  status: string;
+  [key: string]: unknown;
+}
+
+export interface KnowledgeJob {
+  id: string;
+  type: string;
+  status: string;
+  progress?: number;
+  stage?: string | null;
+  error?: string | null;
+  [key: string]: unknown;
+}
+
+export interface KnowledgeCitation {
+  id: string;
+  source: string;
+  title?: string;
+  uri?: string;
+  page?: number;
+  section?: string;
+  score?: number;
+}
+
+export interface KnowledgeSearchResult {
+  snippets: Array<{
+    id: string;
+    source: string;
+    title?: string;
+    uri?: string;
+    content: string;
+    score?: number;
+    metadata?: Record<string, unknown>;
+  }>;
+  citations: KnowledgeCitation[];
+  provenance?: Array<Record<string, unknown>>;
+  noEvidence: boolean;
+  latencyMs: number;
+  cacheHit: boolean;
+  candidates: number;
+  diagnostics?: Record<string, unknown>;
+}
+
+export interface ActivityEvent {
+  id: string;
+  kind: string;
+  type: string;
+  summary: string;
+  visibility: "user" | "internal";
+  runId?: string;
+  conversationId?: string;
+  sessionId?: string;
+  agentId?: string;
+  data?: Record<string, unknown>;
+  createdAt: string;
+}
+
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 export class AgentServerClient {
@@ -171,6 +247,181 @@ export class AgentServerClient {
   }
 
   listAgents() { return this.request<{ agents: Agent[] }>("GET", "/v1/agents"); }
+
+  createKnowledgeBase(name: string, options: {
+    description?: string;
+    embeddingProvider?: string;
+    embeddingModel?: string;
+    embeddingDim?: number;
+    chunkSize?: number;
+    chunkOverlap?: number;
+    retrievalDefaults?: Record<string, unknown>;
+    citationMode?: "none" | "document" | "link" | "detailed";
+    indexBackend?: "pgvector" | "qdrant";
+    redactionConfig?: Record<string, unknown>;
+  } = {}) {
+    return this.request<{ knowledgeBase: KnowledgeBase }>("POST", "/v1/knowledge-bases", { name, ...options });
+  }
+  listKnowledgeBases() { return this.request<{ knowledgeBases: KnowledgeBase[] }>("GET", "/v1/knowledge-bases"); }
+  getKnowledgeBase(id: string) { return this.request<{ knowledgeBase: KnowledgeBase; stats: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
+  updateKnowledgeBase(id: string, patch: Record<string, unknown>) { return this.request<{ knowledgeBase: KnowledgeBase }>("PATCH", `/v1/knowledge-bases/${encodeURIComponent(id)}`, patch); }
+  deleteKnowledgeBase(id: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
+
+  createKnowledgeUploadSession(kbId: string, input: {
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    documentId?: string;
+    partsTotal?: number;
+    checksum?: string;
+    metadata?: Record<string, unknown>;
+  }) {
+    return this.request<{
+      uploadSession: {
+        id: string;
+        uploadUrl?: string;
+        parts: Array<{ partNumber: number; uploadUrl?: string }>;
+        expiresAt: string;
+      };
+    }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions`, input);
+  }
+  async uploadKnowledgeBytes(kbId: string, sessionId: string, data: Uint8Array, partNumber = 1, options: RequestOptions = {}) {
+    const path = `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(sessionId)}?part=${partNumber}`;
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "PUT",
+      headers: {
+        authorization: await this.authorization(),
+        "content-type": "application/octet-stream",
+        ...(options.idempotencyKey ? { "idempotency-key": options.idempotencyKey } : {}),
+      },
+      body: new Uint8Array(data),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) throw new Error(`knowledge upload failed: HTTP ${response.status}`);
+  }
+  completeKnowledgeUpload(kbId: string, sessionId: string, body: { metadata?: Record<string, unknown>; checksum?: string } = {}, idempotencyKey?: string) {
+    return this.request<{ document: KnowledgeDocument; job: KnowledgeJob; deduplicated: boolean }>(
+      "POST",
+      `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(sessionId)}/complete`,
+      body,
+      { ...(idempotencyKey ? { idempotencyKey } : {}) },
+    );
+  }
+  cancelKnowledgeUpload(kbId: string, sessionId: string) { return this.request<{ cancelled: boolean }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/upload-sessions/${encodeURIComponent(sessionId)}/cancel`, {}); }
+  listKnowledgeDocuments(kbId: string, options: { limit?: number; cursor?: string; status?: string; q?: string } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.cursor) query.set("cursor", options.cursor);
+    if (options.status) query.set("status", options.status);
+    if (options.q) query.set("q", options.q);
+    return this.request<{ documents: KnowledgeDocument[]; nextCursor?: string }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents${query.size ? `?${query}` : ""}`);
+  }
+  getKnowledgeDocument(kbId: string, documentId: string) { return this.request<{ document: KnowledgeDocument; versions: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}`); }
+  getKnowledgeDocumentChunks(kbId: string, documentId: string, options: { limit?: number; cursor?: number; includeParents?: boolean } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.cursor !== undefined) query.set("cursor", String(options.cursor));
+    if (options.includeParents) query.set("includeParents", "true");
+    return this.request<{ chunks: Array<Record<string, unknown>>; nextCursor?: number }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks${query.size ? `?${query}` : ""}`);
+  }
+  deleteKnowledgeDocument(kbId: string, documentId: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}`); }
+  reindexKnowledgeDocument(kbId: string, documentId: string, idempotencyKey?: string) { return this.request<{ job: KnowledgeJob }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/reindex`, {}, { ...(idempotencyKey ? { idempotencyKey } : {}) }); }
+  listKnowledgeJobs(kbId: string, options: { limit?: number; cursor?: string; status?: string; type?: string } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.cursor) query.set("cursor", options.cursor);
+    if (options.status) query.set("status", options.status);
+    if (options.type) query.set("type", options.type);
+    return this.request<{ jobs: KnowledgeJob[]; nextCursor?: string }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/jobs${query.size ? `?${query}` : ""}`);
+  }
+  cancelKnowledgeJob(kbId: string, jobId: string) { return this.request<{ cancelled: boolean }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/jobs/${encodeURIComponent(jobId)}/cancel`, {}); }
+  reembedKnowledgeBase(kbId: string, body: { embeddingModel?: string; embeddingProvider?: string; dimensions?: number } = {}, idempotencyKey?: string) { return this.request<{ job: KnowledgeJob }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/reembed`, body, { ...(idempotencyKey ? { idempotencyKey } : {}) }); }
+  activateKnowledgeIndexVersion(kbId: string, version: number) { return this.request<{ knowledgeBase: KnowledgeBase }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/index-versions/${version}/activate`, {}); }
+  searchKnowledge(kbId: string, query: string, options: Omit<Record<string, unknown>, "query"> = {}) { return this.request<KnowledgeSearchResult>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/search`, { query, ...options }); }
+  retrieveKnowledge(kbId: string, query: string, options: Omit<Record<string, unknown>, "query"> = {}) { return this.request<{ snippets: KnowledgeSearchResult["snippets"]; citations: KnowledgeCitation[]; noEvidence: boolean; latencyMs: number }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/retrieve`, { query, ...options }); }
+  getKnowledgeStats(kbId: string) { return this.request<{ stats: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/stats`); }
+  listKnowledgeEvents(kbId: string, options: { after?: string; limit?: number } = {}) {
+    const query = new URLSearchParams();
+    if (options.after) query.set("after", options.after);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    return this.request<{ events: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/events${query.size ? `?${query}` : ""}`);
+  }
+  evaluateKnowledge(kbId: string, body: { name: string; dataset: Array<Record<string, unknown>>; gate?: Record<string, number>; topK?: number; rerank?: boolean; datasetVersion?: string }) { return this.request<{ evaluation: Record<string, unknown> }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluate`, body); }
+  listKnowledgeEvaluations(kbId: string) { return this.request<{ evaluations: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluations`); }
+  getKnowledgeEvaluation(kbId: string, evaluationId: string) { return this.request<{ evaluation: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluations/${encodeURIComponent(evaluationId)}`); }
+  submitKnowledgeFeedback(kbId: string, body: { runId?: string; rating?: number; comment?: string; answerId?: string; citationIds?: string[] }) { return this.request<{ feedback: Record<string, unknown> }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/feedback`, body); }
+  listKnowledgeFeedback(kbId: string) { return this.request<{ feedback: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/feedback`); }
+  listAgentKnowledgeBases(agentId: string, versionId?: string) { return this.request<{ versionId: string; knowledgeBases: Array<Record<string, unknown>> }>("GET", `/v1/agents/${encodeURIComponent(agentId)}/knowledge-bases${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`); }
+  attachKnowledgeBase(agentId: string, body: { kbId: string; versionId?: string; limit?: number; filters?: Record<string, unknown>; required?: boolean; citationMode?: "none" | "document" | "link" | "detailed"; retrievalConfig?: Record<string, unknown> }) { return this.request<{ versionId: string; attachment: Record<string, unknown> }>("POST", `/v1/agents/${encodeURIComponent(agentId)}/knowledge-bases`, body); }
+  detachKnowledgeBase(agentId: string, kbId: string, versionId?: string) { return this.request<{ detached: boolean }>("DELETE", `/v1/agents/${encodeURIComponent(agentId)}/knowledge-bases/${encodeURIComponent(kbId)}${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`); }
+
+  createKnowledgeWebhook(input: { url: string; kbId?: string; secret?: string; events?: string[] }) { return this.request<{ webhook: Record<string, unknown> }>("POST", "/v1/knowledge/webhooks", input); }
+  listKnowledgeWebhooks() { return this.request<{ webhooks: Array<Record<string, unknown>> }>("GET", "/v1/knowledge/webhooks"); }
+  deleteKnowledgeWebhook(webhookId: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge/webhooks/${encodeURIComponent(webhookId)}`); }
+  listKnowledgeWebhookDeliveries(webhookId: string, limit = 100) { return this.request<{ deliveries: Array<Record<string, unknown>> }>("GET", `/v1/knowledge/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=${limit}`); }
+  runKnowledgeRetention(days?: number) { return this.request<{ retention: Record<string, unknown> }>("POST", "/v1/knowledge/retention", days ? { days } : {}); }
+
+  getRunActivity(runId: string, options: { after?: string; limit?: number; includeInternal?: boolean } = {}) {
+    const query = new URLSearchParams();
+    if (options.after) query.set("after", options.after);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.includeInternal) query.set("includeInternal", "true");
+    return this.request<{ events: ActivityEvent[] }>("GET", `/v1/runs/${encodeURIComponent(runId)}/activity${query.size ? `?${query}` : ""}`);
+  }
+  getConversationActivity(conversationId: string, options: { after?: string; limit?: number; includeInternal?: boolean } = {}) {
+    const query = new URLSearchParams();
+    if (options.after) query.set("after", options.after);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.includeInternal) query.set("includeInternal", "true");
+    return this.request<{ events: ActivityEvent[] }>("GET", `/v1/conversations/${encodeURIComponent(conversationId)}/activity${query.size ? `?${query}` : ""}`);
+  }
+  listActivity(options: { runId?: string; conversationId?: string; kind?: string; after?: string; limit?: number; includeInternal?: boolean } = {}) {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined && value !== false) query.set(key, String(value));
+    }
+    return this.request<{ events: ActivityEvent[] }>("GET", `/v1/activity${query.size ? `?${query}` : ""}`);
+  }
+  async *streamActivity(options: { runId?: string; conversationId?: string; includeInternal?: boolean; lastEventId?: string; signal?: AbortSignal } = {}): AsyncGenerator<ActivityEvent> {
+    const query = new URLSearchParams();
+    if (options.runId) query.set("runId", options.runId);
+    if (options.conversationId) query.set("conversationId", options.conversationId);
+    if (options.includeInternal) query.set("includeInternal", "true");
+    const response = await this.fetchImpl(`${this.baseUrl}/v1/activity/stream${query.size ? `?${query}` : ""}`, {
+      headers: {
+        authorization: await this.authorization(),
+        accept: "text/event-stream",
+        ...(options.lastEventId ? { "last-event-id": options.lastEventId } : {}),
+      },
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (!response.ok || !response.body) throw new Error(`activity stream failed: HTTP ${response.status}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      let index = buffer.indexOf("\n\n");
+      while (index >= 0) {
+        const block = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        let data: unknown;
+        let type: string | undefined;
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event: ")) type = line.slice(7);
+          else if (line.startsWith("data: ")) {
+            try { data = JSON.parse(line.slice(6)); } catch { data = line.slice(6); }
+          }
+        }
+        if (type === "activity" && data && typeof data === "object") {
+          yield data as ActivityEvent;
+        }
+        index = buffer.indexOf("\n\n");
+      }
+    }
+  }
   getAgent(id: string) { return this.request<{ agent: Agent; versions: unknown[]; deployments: Deployment[] }>("GET", `/v1/agents/${encodeURIComponent(id)}`); }
   createAgent(name: string, config: Record<string, unknown>) { return this.request<Agent>("POST", "/v1/agents", { name, config }); }
   createVersion(id: string, config: Record<string, unknown>) { return this.request<{ id: string; version: number }>("POST", `/v1/agents/${encodeURIComponent(id)}/versions`, { config }); }

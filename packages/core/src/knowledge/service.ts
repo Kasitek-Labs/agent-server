@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import type {
   Citation,
   JsonObject,
@@ -16,7 +16,6 @@ import {
   buildChunkGroups,
   contentHash,
   estimateTokens,
-  type ChunkGroup,
 } from "./chunking.js";
 import type {
   CitationMode,
@@ -174,6 +173,11 @@ export interface KnowledgeServiceOptions {
   config: KnowledgeConfig;
   reranker?: Reranker;
   ocr?: OcrHook;
+  malwareScanner?: (input: {
+    data: Buffer;
+    filename: string;
+    mimeType: string;
+  }) => Promise<{ clean: boolean; reason?: string }>;
   embeddingCache?: EmbeddingCache;
   embeddingBatchSize?: number;
   embeddingConcurrency?: number;
@@ -184,6 +188,7 @@ export interface KnowledgeServiceOptions {
   activity?: ActivityStore;
   cache?: LruTtlCache<string, KnowledgeSearchResult>;
   publicBaseUrl?: string;
+  webhookFetch?: typeof fetch;
   resolveEmbeddingProvider?: (input: {
     provider: string;
     model: string;
@@ -226,6 +231,7 @@ function number(value: unknown): number {
 function normalizeQuery(value: string): string {
   return value
     .normalize("NFKC")
+    // eslint-disable-next-line no-control-regex
     .replace(/\u0000/g, "")
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/\s+/g, " ")
@@ -285,7 +291,19 @@ function lexicalCoverage(queryTerms: Set<string>, content: string): number {
   if (queryTerms.size === 0) return 1;
   const contentTerms = tokenSet(content);
   let matched = 0;
-  for (const term of queryTerms) if (contentTerms.has(term)) matched += 1;
+  for (const term of queryTerms) {
+    if (contentTerms.has(term)) {
+      matched += 1;
+      continue;
+    }
+    if (term.length < 4) continue;
+    for (const candidate of contentTerms) {
+      if (candidate.length >= 4 && (candidate.startsWith(term) || term.startsWith(candidate))) {
+        matched += 1;
+        break;
+      }
+    }
+  }
   return matched / queryTerms.size;
 }
 
@@ -334,6 +352,7 @@ export class KnowledgeService {
   private readonly reranker: Reranker;
   private readonly cache: LruTtlCache<string, KnowledgeSearchResult>;
   private readonly activity?: ActivityStore;
+  private readonly chunkCountCache = new Map<string, { count: number; expiresAt: number }>();
 
   constructor(
     private readonly db: Database,
@@ -752,6 +771,97 @@ export class KnowledgeService {
       version,
       filename: session.filename,
     });
+    if (this.options.malwareScanner) {
+      const scan = await this.options.malwareScanner({
+        data,
+        filename: session.filename,
+        mimeType: session.mime_type,
+      });
+      if (!scan.clean) {
+        const reason = scan.reason ?? "malware scanner rejected the upload";
+        await this.options.storage.put(storageKey, data);
+        const quarantined = await this.db.tx(async (client) => {
+          let document: KnowledgeDocumentRow;
+          if (existingDocument) {
+            document = existingDocument;
+            await client.query(
+              `insert into knowledge_document_versions(
+                 id, tenant_id, kb_id, document_id, version, storage_key, sha256,
+                 status, error
+               ) values ($1, $2, $3, $4, $5, $6, $7, 'quarantined', $8)`,
+              [versionId, tenantId, kbId, documentId, version, storageKey, sha256, reason],
+            );
+          } else {
+            document = (
+              await client.query<KnowledgeDocumentRow>(
+                `insert into knowledge_documents(
+                   id, tenant_id, kb_id, filename, mime_type, size_bytes, sha256,
+                   storage_key, current_version, status, metadata, scan_status, error
+                 ) values ($1, $2, $3, $4, $5, $6, $7, $8, 0, 'quarantined',
+                   $9::jsonb, 'quarantined', $10)
+                 returning *`,
+                [
+                  documentId,
+                  tenantId,
+                  kbId,
+                  session.filename,
+                  session.mime_type,
+                  data.length,
+                  sha256,
+                  storageKey,
+                  asJson(metadata),
+                  reason,
+                ],
+              )
+            ).rows[0]!;
+            await client.query(
+              `insert into knowledge_document_versions(
+                 id, tenant_id, kb_id, document_id, version, storage_key, sha256,
+                 status, error
+               ) values ($1, $2, $3, $4, 1, $5, $6, 'quarantined', $7)`,
+              [versionId, tenantId, kbId, documentId, storageKey, sha256, reason],
+            );
+          }
+          const job = (
+            await client.query<KnowledgeJobRow>(
+              `insert into knowledge_jobs(
+                 id, tenant_id, kb_id, document_id, document_version_id, type,
+                 status, attempts, progress, stage, error, metrics
+               ) values ($1, $2, $3, $4, $5, 'ingest', 'failed', 1, 0,
+                 'quarantined', $6, $7::jsonb)
+               returning *`,
+              [
+                randomUUID(),
+                tenantId,
+                kbId,
+                documentId,
+                versionId,
+                reason,
+                asJson({ quarantined: true, reason }),
+              ],
+            )
+          ).rows[0]!;
+          await client.query(
+            `update knowledge_upload_sessions
+             set status = 'completed', document_id = $2
+             where id = $1`,
+            [sessionId, documentId],
+          );
+          return { document, job };
+        });
+        await this.cleanupUploadObjects(session);
+        await this.emitEvent(tenantId, {
+          kbId,
+          documentId,
+          jobId: quarantined.job.id,
+          type: "document.quarantined",
+          summary: `${session.filename} quarantined: ${reason}`,
+          data: { documentId, reason },
+          activity: true,
+        });
+        return { ...quarantined, deduplicated: false };
+      }
+    }
     await this.options.storage.put(storageKey, data);
 
     if (dedupe) {
@@ -935,6 +1045,93 @@ export class KnowledgeService {
     return true;
   }
 
+  async cleanupRetention(olderThanDays = this.options.config.retentionDays ?? 30): Promise<{
+    versions: number;
+    chunks: number;
+    jobs: number;
+    logs: number;
+    events: number;
+    activity: number;
+    uploads: number;
+  }> {
+    const tenants = await this.db.query<{ id: string }>(
+      `select id from tenants where legal_hold = false`,
+    );
+    let versions = 0;
+    let chunks = 0;
+    let jobs = 0;
+    let logs = 0;
+    let events = 0;
+    let activity = 0;
+    for (const tenant of tenants) {
+      const oldVersions = await this.db.query<{
+        id: string;
+        kb_id: string;
+        document_id: string;
+        storage_key: string;
+      }>(
+        `select v.id, v.kb_id, v.document_id, v.storage_key
+         from knowledge_document_versions v
+         join knowledge_documents d on d.id = v.document_id
+         where v.tenant_id = $1
+           and v.version < d.current_version
+           and v.created_at < now() - make_interval(days => $2)`,
+        [tenant.id, olderThanDays],
+      );
+      for (const version of oldVersions) {
+        await this.options.index
+          .deleteVersion(tenant.id, version.kb_id, version.id)
+          .catch(() => undefined);
+        await this.options.storage.delete(version.storage_key).catch(() => undefined);
+        const deletedChunks = await this.db.query<{ id: string }>(
+          `delete from knowledge_chunks where document_version_id = $1 returning id`,
+          [version.id],
+        );
+        chunks += deletedChunks.length;
+        await this.db.query(`delete from knowledge_document_versions where id = $1`, [version.id]);
+        versions += 1;
+      }
+      const oldJobs = await this.db.query<{ id: string }>(
+        `delete from knowledge_jobs
+         where tenant_id = $1 and status in ('done', 'failed', 'dead', 'cancelled')
+           and updated_at < now() - make_interval(days => $2)
+         returning id`,
+        [tenant.id, olderThanDays],
+      );
+      jobs += oldJobs.length;
+      const oldLogs = await this.db.query<{ id: string }>(
+        `delete from knowledge_retrieval_logs
+         where tenant_id = $1 and created_at < now() - make_interval(days => $2)
+         returning id`,
+        [tenant.id, olderThanDays],
+      );
+      logs += oldLogs.length;
+      const oldEvents = await this.db.query<{ id: string }>(
+        `delete from knowledge_events
+         where tenant_id = $1 and created_at < now() - make_interval(days => $2)
+         returning id`,
+        [tenant.id, olderThanDays],
+      );
+      events += oldEvents.length;
+      const oldActivity = await this.db.query<{ id: string }>(
+        `delete from activity_events
+         where tenant_id = $1 and kind = 'knowledge'
+           and created_at < now() - make_interval(days => $2)
+         returning id`,
+        [tenant.id, olderThanDays],
+      );
+      activity += oldActivity.length;
+      await this.db.query(
+        `delete from knowledge_webhook_deliveries
+         where tenant_id = $1 and status in ('done', 'dead')
+           and updated_at < now() - make_interval(days => $2)`,
+        [tenant.id, olderThanDays],
+      );
+    }
+    const uploads = await this.cleanupExpiredUploads();
+    return { versions, chunks, jobs, logs, events, activity, uploads };
+  }
+
   async cleanupExpiredUploads(): Promise<number> {
     const sessions = await this.db.query<KnowledgeUploadSessionRow>(
       `select * from knowledge_upload_sessions
@@ -999,7 +1196,16 @@ export class KnowledgeService {
       ]);
     }
     if (input.process !== false) await this.processJob(result.job.id);
-    return result;
+    const document = await this.getDocument(tenantId, kbId, result.document.id);
+    const job = await this.db.one<KnowledgeJobRow>(
+      `select * from knowledge_jobs where id = $1`,
+      [result.job.id],
+    );
+    return {
+      document: document ?? result.document,
+      job: job ?? result.job,
+      deduplicated: result.deduplicated,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1412,14 +1618,20 @@ export class KnowledgeService {
 
   async start(signal: AbortSignal, intervalMs = 500): Promise<void> {
     let lastMaintenance = 0;
+    let lastRetention = 0;
     while (!signal.aborted) {
       if (Date.now() - lastMaintenance > 60_000) {
         lastMaintenance = Date.now();
         await this.reclaimExpiredJobs().catch(() => undefined);
         await this.cleanupExpiredUploads().catch(() => undefined);
       }
+      if (Date.now() - lastRetention > 6 * 60 * 60 * 1000) {
+        lastRetention = Date.now();
+        await this.cleanupRetention().catch(() => undefined);
+      }
       const worked = await this.processJob().catch(() => false);
-      if (!worked) {
+      const delivered = await this.processWebhookDelivery().catch(() => false);
+      if (!worked && !delivered) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
       }
     }
@@ -2175,6 +2387,7 @@ export class KnowledgeService {
     const queryEmbedding = (await embedder.embed([query])).vectors[0]!;
     const activeKbs = kbRows.map((kb) => ({ id: kb.id, indexVersion: kb.active_index_version }));
     const candidateLimit = Math.max(limit * 8, 40);
+    const exactSearch = await this.shouldUseExactSearch(tenantId, activeKbs);
     const [denseHits, sparseHits] = await Promise.all([
       this.options.index
         .search({
@@ -2183,6 +2396,7 @@ export class KnowledgeService {
           embedding: queryEmbedding,
           limit: candidateLimit,
           filter,
+          exact: exactSearch,
           identity,
         })
         .catch(() => []),
@@ -2386,6 +2600,7 @@ export class KnowledgeService {
               sparseCandidates: sparseHits.length,
               fusedCandidates: candidates.length,
               reranked: rerank,
+              exactSearch,
               filtered: rows.length - candidates.length,
               tokenCount: tokenBudget - remainingTokens,
               indexVersion: activeKbs[0]!.indexVersion,
@@ -2431,6 +2646,33 @@ export class KnowledgeService {
       });
     }
     return result;
+  }
+
+  private async shouldUseExactSearch(
+    tenantId: string,
+    knowledgeBases: ReadonlyArray<{ id: string; indexVersion: number }>,
+  ): Promise<boolean> {
+    const threshold = this.options.config.exactSearchThreshold;
+    if (threshold <= 0) return false;
+    let total = 0;
+    for (const kb of knowledgeBases) {
+      const key = `${tenantId}:${kb.id}:${kb.indexVersion}`;
+      const cached = this.chunkCountCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) {
+        total += cached.count;
+        continue;
+      }
+      const row = await this.db.one<{ count: string }>(
+        `select count(*)::text as count from knowledge_chunks
+         where tenant_id = $1 and kb_id = $2 and index_version = $3
+           and metadata->>'kind' = 'child'`,
+        [tenantId, kb.id, kb.indexVersion],
+      ).catch(() => undefined);
+      const count = number(row?.count);
+      this.chunkCountCache.set(key, { count, expiresAt: Date.now() + 60_000 });
+      total += count;
+    }
+    return total > 0 && total <= threshold;
   }
 
   private async sparseSearch(
@@ -2933,6 +3175,7 @@ export class KnowledgeService {
       dataset: readonly EvaluationCase[];
       gate?: EvaluationGate;
       topK?: number;
+      rerank?: boolean;
       identity?: { principalId: string; grants: readonly string[] };
       datasetVersion?: string;
     },
@@ -2956,6 +3199,7 @@ export class KnowledgeService {
           limit: searchInput.limit,
           ...(searchInput.filter ? { filter: searchInput.filter as JsonObject } : {}),
           debug: searchInput.debug,
+          ...(input.rerank !== undefined ? { rerank: input.rerank } : {}),
           identity,
         }),
     });
@@ -3016,6 +3260,182 @@ export class KnowledgeService {
        where id = $1 and kb_id = $2 and tenant_id = $3`,
       [evaluationId, kbId, tenantId],
     );
+  }
+
+  async createWebhook(
+    tenantId: string,
+    input: { url: string; kbId?: string; secret?: string; events?: string[] },
+  ): Promise<Record<string, unknown>> {
+    let url: URL;
+    try {
+      url = new URL(input.url);
+    } catch {
+      throw new Error("webhook url is invalid");
+    }
+    if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "::1"].includes(url.hostname)) {
+      throw new Error("webhook url must use HTTPS outside localhost");
+    }
+    if (input.kbId && !(await this.getKnowledgeBase(tenantId, input.kbId))) {
+      throw new Error("knowledge base not found");
+    }
+    return (
+      await this.db.one<Record<string, unknown>>(
+        `insert into knowledge_webhooks(id, tenant_id, kb_id, url, secret, events)
+         values ($1, $2, $3, $4, $5, $6::text[])
+         returning id, tenant_id, kb_id, url, events, active, created_at`,
+        [
+          randomUUID(),
+          tenantId,
+          input.kbId ?? null,
+          input.url,
+          input.secret ?? null,
+          input.events ?? [],
+        ],
+      )
+    )!;
+  }
+
+  async listWebhooks(tenantId: string): Promise<Array<Record<string, unknown>>> {
+    return this.db.query(
+      `select id, tenant_id, kb_id, url, events, active, created_at
+       from knowledge_webhooks where tenant_id = $1 order by created_at desc`,
+      [tenantId],
+    );
+  }
+
+  async deleteWebhook(tenantId: string, webhookId: string): Promise<boolean> {
+    const rows = await this.db.query<{ id: string }>(
+      `delete from knowledge_webhooks where id = $1 and tenant_id = $2 returning id`,
+      [webhookId, tenantId],
+    );
+    return rows.length > 0;
+  }
+
+  async listWebhookDeliveries(
+    tenantId: string,
+    webhookId: string,
+    limit = 100,
+  ): Promise<Array<Record<string, unknown>>> {
+    return this.db.query(
+      `select id, webhook_id, event_type, status, attempts, available_at, last_error,
+         created_at, updated_at
+       from knowledge_webhook_deliveries
+       where tenant_id = $1 and webhook_id = $2
+       order by id desc limit $3`,
+      [tenantId, webhookId, Math.min(Math.max(limit, 1), 500)],
+    );
+  }
+
+  async processWebhookDelivery(): Promise<boolean> {
+    const delivery = await this.db.one<{
+      id: string;
+      webhook_id: string;
+      tenant_id: string;
+      event_id: string | null;
+      event_type: string;
+      payload: JsonObject;
+      attempts: number;
+      url: string;
+      secret: string | null;
+    }>(
+      `with ready as (
+         select id from knowledge_webhook_deliveries
+         where status = 'pending' and available_at <= now()
+         order by id asc for update skip locked limit 1
+       )
+       update knowledge_webhook_deliveries d
+       set status = 'running', attempts = d.attempts + 1,
+           lease_owner = $1, lease_expires_at = now() + interval '1 minute',
+           updated_at = now()
+       from ready, knowledge_webhooks w
+       where d.id = ready.id and w.id = d.webhook_id
+       returning d.id, d.webhook_id, d.tenant_id, d.event_id, d.event_type,
+         d.payload, d.attempts, w.url, w.secret`,
+      [this.workerId],
+    );
+    if (!delivery) return false;
+    const body = JSON.stringify({
+      id: delivery.event_id,
+      type: delivery.event_type,
+      data: delivery.payload,
+    });
+    const signature = delivery.secret
+      ? createHmac("sha256", delivery.secret).update(body).digest("hex")
+      : undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await (this.options.webhookFetch ?? fetch)(delivery.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-kasitek-event": delivery.event_type,
+          "x-kasitek-delivery": String(delivery.id),
+          ...(signature ? { "x-kasitek-signature": `sha256=${signature}` } : {}),
+        },
+        body,
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`webhook returned HTTP ${response.status}`);
+      await this.db.query(
+        `update knowledge_webhook_deliveries
+         set status = 'done', lease_owner = null, lease_expires_at = null,
+             last_error = null, updated_at = now()
+         where id = $1`,
+        [delivery.id],
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (delivery.attempts >= 5) {
+        await this.db.query(
+          `update knowledge_webhook_deliveries
+           set status = 'dead', lease_owner = null, lease_expires_at = null,
+               last_error = $2, updated_at = now()
+           where id = $1`,
+          [delivery.id, message],
+        );
+      } else {
+        await this.db.query(
+          `update knowledge_webhook_deliveries
+           set status = 'pending', lease_owner = null, lease_expires_at = null,
+               last_error = $2,
+               available_at = now() + ($3::text || ' seconds')::interval,
+               updated_at = now()
+           where id = $1`,
+          [delivery.id, message, Math.min(300, 5 * 2 ** Math.max(0, delivery.attempts - 1))],
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    return true;
+  }
+
+  private async enqueueWebhooks(
+    tenantId: string,
+    knowledgeBaseId: string | undefined,
+    eventId: string,
+    eventType: string,
+    summary: string,
+    data: JsonObject,
+  ): Promise<void> {
+    const hooks = await this.db.query<{ id: string }>(
+      `select id from knowledge_webhooks
+       where tenant_id = $1 and active = true
+         and (kb_id is null or kb_id = $2)
+         and (cardinality(events) = 0 or $3 = any(events))`,
+      [tenantId, knowledgeBaseId ?? null, eventType],
+    );
+    for (const hook of hooks) {
+      await this.db
+        .query(
+          `insert into knowledge_webhook_deliveries(
+             webhook_id, tenant_id, event_id, event_type, payload
+           ) values ($1, $2, $3, $4, $5::jsonb)`,
+          [hook.id, tenantId, eventId, eventType, asJson({ summary, ...data })],
+        )
+        .catch(() => undefined);
+    }
   }
 
   async listEvents(
@@ -3094,6 +3514,10 @@ export class KnowledgeService {
       feedback: number(feedback?.count),
       cache: this.cache.stats(),
     };
+  }
+
+  cacheStats(): ReturnType<LruTtlCache<string, KnowledgeSearchResult>["stats"]> {
+    return this.cache.stats();
   }
 
   async health(): Promise<{
@@ -3183,11 +3607,12 @@ export class KnowledgeService {
       activity?: boolean;
     },
   ): Promise<void> {
-    await this.db
-      .query(
+    const event = await this.db
+      .one<{ id: string }>(
         `insert into knowledge_events(
            tenant_id, kb_id, document_id, job_id, type, summary, data
-         ) values ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+         ) values ($1, $2, $3, $4, $5, $6, $7::jsonb)
+         returning id`,
         [
           tenantId,
           input.kbId ?? null,
@@ -3199,6 +3624,16 @@ export class KnowledgeService {
         ],
       )
       .catch(() => undefined);
+    if (event) {
+      await this.enqueueWebhooks(
+        tenantId,
+        input.kbId,
+        event.id,
+        input.type,
+        input.summary,
+        input.data ?? {},
+      ).catch(() => undefined);
+    }
     if (this.activity && (input.activity || input.runId)) {
       await this.activity
         .record({

@@ -105,6 +105,7 @@ All `/v1` routes require `Authorization: Bearer <api-key>`.
 - Durable conversation/session state in Postgres across app/worker restart.
 - SSE event replay with `Last-Event-ID`.
 - Tenant-scoped API keys and tests.
+- Production RAG: PDF/DOCX/PPTX/Markdown/HTML/CSV/JSON/email ingestion, parent/child chunking, deterministic and hosted embeddings, pgvector or Qdrant, hybrid dense + full-text retrieval, reranking, ACLs, citations, evaluation, durable jobs, and activity events.
 
 ## Testing
 
@@ -120,11 +121,20 @@ Tests create and reset a dedicated test database schema. Use a separate database
 
 - Engine mode is implemented for run submission, worker leasing, step journaling, completion, and approval wait resolution.
 - MCP tools are discovered and invoked through the runtime adapter.
-- Management UI and generated client SDK are post-V1.
 - Multi-replica SSE fan-out and HA are not implemented.
+- pgvector is fixed at 1536 dimensions; use Qdrant for other dimensions.
+- OCR and malware scanning are optional hooks, not bundled engines.
+- The 1M/10M-chunk benchmark paths are documented but require dedicated infrastructure; the committed baseline is 10k chunks.
 
 ## Documentation
 
+- [Knowledge and RAG](docs/knowledge/README.md)
+- [Knowledge operations](docs/knowledge/operations.md)
+- [Knowledge security](docs/knowledge/security.md)
+- [Knowledge evaluation](docs/knowledge/evaluation.md)
+- [Knowledge frontend contract](docs/knowledge/frontend-contract.md)
+- [Knowledge capacity](docs/knowledge/capacity.md)
+- [Activity and provenance](docs/knowledge/activity.md)
 - [Architecture](docs/architecture/context.md)
 - [Implementation plan](https://linear.app/kasitek/document/kasitek-agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
 - [Verification](docs/verification/test-strategy.md)

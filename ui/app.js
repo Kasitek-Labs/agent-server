@@ -24,6 +24,8 @@ const state = {
   provider: null,
   providerPresets: [],
   selectedProviderId: "",
+  knowledgeBases: [],
+  knowledgeBaseId: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1397,6 +1399,257 @@ function openInviteDialog() {
   openDialog("inviteDialog");
 }
 
+function renderKnowledgeBases() {
+  const list = $("knowledgeList");
+  list.replaceChildren();
+  if (state.knowledgeBases.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "meta";
+    empty.textContent = "No knowledge bases yet. Create one above.";
+    list.append(empty);
+    return;
+  }
+  for (const kb of state.knowledgeBases) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "knowledge-row";
+    row.classList.toggle("active", kb.id === state.knowledgeBaseId);
+    row.setAttribute("aria-pressed", String(kb.id === state.knowledgeBaseId));
+    const name = document.createElement("span");
+    name.className = "knowledge-name";
+    name.textContent = kb.name;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks · ${kb.citation_mode || "document"} citations`;
+    row.append(name, meta);
+    row.addEventListener("click", () => {
+      state.knowledgeBaseId = kb.id;
+      renderKnowledgeBases();
+      loadKnowledgeDocuments().catch((error) => setKnowledgeStatus(error.message));
+    });
+    list.append(row);
+  }
+}
+
+function setKnowledgeStatus(text) {
+  $("knowledgeUploadStatus").textContent = text || "";
+}
+
+async function loadKnowledge() {
+  const payload = await api("GET", "/v1/knowledge-bases");
+  state.knowledgeBases = payload.knowledgeBases || [];
+  if (!state.knowledgeBaseId && state.knowledgeBases[0]) {
+    state.knowledgeBaseId = state.knowledgeBases[0].id;
+  }
+  renderKnowledgeBases();
+  if (state.knowledgeBaseId) await loadKnowledgeDocuments();
+}
+
+async function loadKnowledgeDocuments() {
+  const container = $("knowledgeDocuments");
+  container.replaceChildren();
+  if (!state.knowledgeBaseId) return;
+  const payload = await api(
+    "GET",
+    `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/documents?limit=50`,
+  );
+  const documents = payload.documents || [];
+  if (documents.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "meta";
+    empty.textContent = "No documents in this knowledge base.";
+    container.append(empty);
+    return;
+  }
+  for (const doc of documents) {
+    const row = document.createElement("div");
+    row.className = "knowledge-document";
+    const text = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "knowledge-name";
+    name.textContent = doc.filename;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${doc.status} · v${doc.current_version} · ${Math.round((doc.size_bytes || 0) / 1024)} KB${doc.error ? ` · ${doc.error}` : ""}`;
+    text.append(name, meta);
+    const actions = document.createElement("div");
+    actions.className = "knowledge-actions";
+    const reindex = document.createElement("button");
+    reindex.type = "button";
+    reindex.className = "text-button";
+    reindex.textContent = "Reindex";
+    reindex.addEventListener("click", async () => {
+      try {
+        const result = await api(
+          "POST",
+          `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/documents/${encodeURIComponent(doc.id)}/reindex`,
+          {},
+        );
+        setKnowledgeStatus(`Reindex queued (${result.job.status}).`);
+        await pollKnowledgeJob(state.knowledgeBaseId, result.job.id);
+      } catch (error) {
+        setKnowledgeStatus(error.message);
+      }
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`Delete ${doc.filename}?`)) return;
+      try {
+        await api(
+          "DELETE",
+          `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/documents/${encodeURIComponent(doc.id)}`,
+        );
+        await loadKnowledgeDocuments();
+        setKnowledgeStatus(`${doc.filename} deleted.`);
+      } catch (error) {
+        setKnowledgeStatus(error.message);
+      }
+    });
+    actions.append(reindex, remove);
+    row.append(text, actions);
+    container.append(row);
+  }
+}
+
+async function createKnowledgeBase() {
+  const name = $("knowledgeName").value.trim();
+  if (!name) {
+    setKnowledgeStatus("Enter a knowledge base name.");
+    return;
+  }
+  try {
+    const result = await api("POST", "/v1/knowledge-bases", { name });
+    state.knowledgeBaseId = result.knowledgeBase.id;
+    $("knowledgeName").value = "";
+    await loadKnowledge();
+    setKnowledgeStatus(`Created ${result.knowledgeBase.name}.`);
+  } catch (error) {
+    setKnowledgeStatus(error.message);
+  }
+}
+
+async function pollKnowledgeJob(kbId, jobId) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const payload = await api(
+        "GET",
+        `/v1/knowledge-bases/${encodeURIComponent(kbId)}/jobs?limit=25`,
+      );
+      const job = (payload.jobs || []).find((entry) => entry.id === jobId);
+      if (!job) continue;
+      setKnowledgeStatus(`${job.stage || job.type}: ${job.progress ?? 0}% (${job.status})`);
+      if (["done", "failed", "dead", "cancelled"].includes(job.status)) {
+        setKnowledgeStatus(
+          job.status === "done"
+            ? `Indexed successfully${job.metrics?.chunks ? ` · ${job.metrics.chunks} chunks` : ""}.`
+            : `Ingestion ${job.status}: ${job.error || "unknown error"}`,
+        );
+        await loadKnowledge();
+        return;
+      }
+    } catch (error) {
+      setKnowledgeStatus(error.message);
+      return;
+    }
+  }
+  setKnowledgeStatus("Ingestion is still running. Check Jobs in the API.");
+}
+
+async function uploadKnowledgeFile() {
+  const file = $("knowledgeFile").files?.[0];
+  if (!state.knowledgeBaseId) {
+    setKnowledgeStatus("Create or select a knowledge base first.");
+    return;
+  }
+  if (!file) {
+    setKnowledgeStatus("Choose a file to upload.");
+    return;
+  }
+  setKnowledgeStatus(`Uploading ${file.name}…`);
+  try {
+    const session = await api(
+      "POST",
+      `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions`,
+      {
+        filename: file.name,
+        mimeType: file.type || "application/octet-stream",
+        sizeBytes: file.size,
+      },
+    );
+    const upload = await fetch(
+      `/ui/api/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}`,
+      {
+        method: "PUT",
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-csrf-token": state.csrfToken,
+        },
+        credentials: "same-origin",
+        body: file,
+      },
+    );
+    if (!upload.ok) {
+      const payload = await upload.json().catch(() => null);
+      throw new Error(payload?.error?.message || `Upload failed: HTTP ${upload.status}`);
+    }
+    const complete = await api(
+      "POST",
+      `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/upload-sessions/${encodeURIComponent(session.uploadSession.id)}/complete`,
+      {},
+    );
+    $("knowledgeFile").value = "";
+    setKnowledgeStatus("Upload complete. Indexing…");
+    await pollKnowledgeJob(state.knowledgeBaseId, complete.job.id);
+  } catch (error) {
+    setKnowledgeStatus(error.message);
+  }
+}
+
+async function searchKnowledgeBase() {
+  const query = $("knowledgeQuery").value.trim();
+  const container = $("knowledgeResults");
+  container.replaceChildren();
+  if (!state.knowledgeBaseId || !query) {
+    setKnowledgeStatus("Select a knowledge base and enter a query.");
+    return;
+  }
+  try {
+    const result = await api(
+      "POST",
+      `/v1/knowledge-bases/${encodeURIComponent(state.knowledgeBaseId)}/search`,
+      { query, debug: true },
+    );
+    if (result.noEvidence) {
+      const empty = document.createElement("p");
+      empty.className = "meta";
+      empty.textContent = "No evidence found. Try a different query or add documents.";
+      container.append(empty);
+      return;
+    }
+    for (const snippet of result.snippets || []) {
+      const card = document.createElement("article");
+      card.className = "knowledge-result";
+      const title = document.createElement("div");
+      title.className = "knowledge-name";
+      title.textContent = snippet.title || snippet.source;
+      const body = document.createElement("p");
+      body.textContent = snippet.content;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const citation = (result.citations || []).find((entry) => entry.source === snippet.source);
+      meta.textContent = `${snippet.source}${citation?.page ? ` · page ${citation.page}` : ""}${citation?.section ? ` · ${citation.section}` : ""}${snippet.score !== undefined ? ` · score ${Number(snippet.score).toFixed(2)}` : ""}`;
+      card.append(title, body, meta);
+      container.append(card);
+    }
+  } catch (error) {
+    setKnowledgeStatus(error.message);
+  }
+}
+
 function showSettingsTab(tab) {
   for (const button of document.querySelectorAll(".settings-tab")) {
     button.classList.toggle("active", button.dataset.settingsTab === tab);
@@ -1468,8 +1721,22 @@ function bindEvents() {
   $("openIdCancel").addEventListener("click", () => closeDialog("openIdDialog"));
   $("openIdClose").addEventListener("click", () => closeDialog("openIdDialog"));
   $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
+  $("createKnowledgeBaseButton").addEventListener("click", () => createKnowledgeBase());
+  $("uploadKnowledgeButton").addEventListener("click", () => uploadKnowledgeFile());
+  $("searchKnowledgeButton").addEventListener("click", () => searchKnowledgeBase());
+  $("knowledgeQuery").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      searchKnowledgeBase();
+    }
+  });
   for (const tab of document.querySelectorAll(".settings-tab")) {
-    tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
+    tab.addEventListener("click", () => {
+      showSettingsTab(tab.dataset.settingsTab);
+      if (tab.dataset.settingsTab === "knowledge") {
+        loadKnowledge().catch((error) => setKnowledgeStatus(error.message));
+      }
+    });
   }
   $("providerSelectButton").addEventListener("click", toggleProviderMenu);
   $("providerSearch").addEventListener("input", (event) => {

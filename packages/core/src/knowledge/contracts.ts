@@ -73,6 +73,7 @@ export interface KnowledgeSearchResult {
     sparseCandidates: number;
     fusedCandidates: number;
     reranked: boolean;
+    exactSearch?: boolean;
     filtered: number;
     tokenCount: number;
     indexVersion: number;

@@ -7,6 +7,7 @@ const spec = JSON.parse(fs.readFileSync(path.join(root, "docs/openapi.json"), "u
 const operations = [];
 for (const [url, methods] of Object.entries(spec.paths)) {
   for (const [method, operation] of Object.entries(methods)) {
+    if (["parameters", "summary", "description", "servers"].includes(method)) continue;
     if (!["get", "post", "patch", "delete", "put"].includes(method)) continue;
     operations.push({ method: method.toUpperCase(), path: url, description: operation.description ?? null });
   }

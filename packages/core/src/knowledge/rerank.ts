@@ -10,11 +10,32 @@ const STOPWORDS = new Set([
   "had", "not", "but", "all", "any", "some", "such", "than", "then", "also",
 ]);
 
+function stem(token: string): string {
+  if (token.length > 4 && token.endsWith("ies")) return `${token.slice(0, -3)}y`;
+  if (token.length > 4 && token.endsWith("es")) return token.slice(0, -2);
+  if (token.length > 3 && token.endsWith("s")) return token.slice(0, -1);
+  if (token.length > 5 && token.endsWith("ing")) return token.slice(0, -3);
+  if (token.length > 4 && token.endsWith("ed")) return token.slice(0, -2);
+  return token;
+}
+
 function tokens(text: string): string[] {
   return text
     .toLowerCase()
     .split(/[^a-z0-9\u00c0-\u024f]+/)
-    .filter((token) => token.length > 1 && !STOPWORDS.has(token));
+    .filter((token) => token.length > 1 && !STOPWORDS.has(token))
+    .map(stem);
+}
+
+function matches(token: string, candidates: Set<string>): boolean {
+  if (candidates.has(token)) return true;
+  if (token.length < 4) return false;
+  for (const candidate of candidates) {
+    if (candidate.length >= 4 && (candidate.startsWith(token) || token.startsWith(candidate))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class LexicalReranker implements Reranker {
@@ -28,7 +49,7 @@ export class LexicalReranker implements Reranker {
         const documentTokens = tokens(document.content);
         const documentSet = new Set(documentTokens);
         let overlap = 0;
-        for (const token of queryTokens) if (documentSet.has(token)) overlap += 1;
+        for (const token of queryTokens) if (matches(token, documentSet)) overlap += 1;
         const coverage = queryTokens.size === 0 ? 0 : overlap / queryTokens.size;
         const density = documentTokens.length === 0 ? 0 : overlap / Math.sqrt(documentTokens.length);
         const phrase = queryPhrase.length > 8 && document.content.toLowerCase().includes(queryPhrase) ? 0.25 : 0;

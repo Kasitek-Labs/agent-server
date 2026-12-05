@@ -67,6 +67,8 @@ const DEFAULT_KNOWLEDGE_CONFIG: KnowledgeConfig = {
   redaction: { enabled: true, pii: true, secrets: true },
   citationMode: "document",
   maxSearchLimit: 20,
+  retentionDays: 30,
+  exactSearchThreshold: 5000,
   indexBackend: "pgvector",
 };
 
@@ -122,6 +124,43 @@ function createOcrHook(config: KnowledgeConfig): ((input: {
   };
 }
 
+function createMalwareScanner(config: KnowledgeConfig): ((input: {
+  data: Buffer;
+  filename: string;
+  mimeType: string;
+}) => Promise<{ clean: boolean; reason?: string }>) | undefined {
+  if (!config.malwareScan) return undefined;
+  return async (input) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.malwareScan!.timeoutMs);
+    try {
+      const response = await fetch(config.malwareScan!.endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(config.malwareScan!.apiKey
+            ? { authorization: `Bearer ${config.malwareScan!.apiKey}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          filename: input.filename,
+          mimeType: input.mimeType,
+          contentBase64: input.data.toString("base64"),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`malware scanner returned HTTP ${response.status}`);
+      const payload = (await response.json()) as { clean?: boolean; reason?: string };
+      return {
+        clean: payload.clean !== false,
+        ...(payload.reason ? { reason: payload.reason } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export function createKnowledgeService(
   db: Database,
   config: ServerConfig,
@@ -130,6 +169,12 @@ export function createKnowledgeService(
     storage?: KnowledgeStorage;
     workerId?: string;
     cache?: LruTtlCache<string, KnowledgeSearchResult>;
+    webhookFetch?: typeof fetch;
+    malwareScanner?: (input: {
+      data: Buffer;
+      filename: string;
+      mimeType: string;
+    }) => Promise<{ clean: boolean; reason?: string }>;
   } = {},
 ): KnowledgeService {
   const knowledge = resolveKnowledgeConfig(config);
@@ -162,6 +207,8 @@ export function createKnowledgeService(
     ...(knowledge.reranker?.model ? { model: knowledge.reranker.model } : {}),
     ...(knowledge.reranker?.timeoutMs ? { timeoutMs: knowledge.reranker.timeoutMs } : {}),
   });
+  const ocr = createOcrHook(knowledge);
+  const malwareScanner = overrides.malwareScanner ?? createMalwareScanner(knowledge);
   return new KnowledgeService(db, {
     storage,
     embeddingProvider,
@@ -172,9 +219,11 @@ export function createKnowledgeService(
     embeddingBatchSize: knowledge.embedding.batchSize,
     embeddingConcurrency: knowledge.embedding.concurrency,
     embeddingMaxRetries: knowledge.embedding.maxRetries,
-    ...(createOcrHook(knowledge) ? { ocr: createOcrHook(knowledge) } : {}),
+    ...(ocr ? { ocr } : {}),
+    ...(malwareScanner ? { malwareScanner } : {}),
     ...(overrides.workerId ? { workerId: overrides.workerId } : {}),
     ...(overrides.cache ? { cache: overrides.cache } : {}),
+    ...(overrides.webhookFetch ? { webhookFetch: overrides.webhookFetch } : {}),
     activity: new ActivityStore(db),
     publicBaseUrl: config.publicBaseUrl,
     resolveEmbeddingProvider: (input) => {

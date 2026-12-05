@@ -29,6 +29,10 @@ const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());
 console.log(`agent-server worker ${config.workerId} started`);
-await Promise.all([worker.start(controller.signal), knowledge.start(controller.signal)]);
+const knowledgeStart =
+  process.env.KNOWLEDGE_WORKER_INLINE === "false"
+    ? Promise.resolve()
+    : knowledge.start(controller.signal);
+await Promise.all([worker.start(controller.signal), knowledgeStart]);
 await worker.stop();
 await db.pool.end();

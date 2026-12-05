@@ -38,6 +38,41 @@ function docx(text: string): Buffer {
   return Buffer.from(zipSync(files));
 }
 
+function minimalPdf(text: string): Buffer {
+  const content = Buffer.from(`BT /F1 24 Tf 72 720 Td (${text.replace(/[()\\]/g, "\\$&")}) Tj ET`);
+  const objects: Buffer[] = [
+    Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
+    Buffer.from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+    Buffer.from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+    Buffer.concat([
+      Buffer.from(`<< /Length ${content.length} >>\nstream\n`),
+      content,
+      Buffer.from("\nendstream"),
+    ]),
+    Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+  ];
+  const out: Buffer[] = [Buffer.from("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")];
+  const offsets: number[] = [0];
+  let length = out[0]!.length;
+  objects.forEach((object, index) => {
+    offsets.push(length);
+    const chunk = Buffer.concat([
+      Buffer.from(`${index + 1} 0 obj\n`),
+      object,
+      Buffer.from("\nendobj\n"),
+    ]);
+    out.push(chunk);
+    length += chunk.length;
+  });
+  const xref = length;
+  const table = [Buffer.from(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`)];
+  for (const offset of offsets.slice(1)) {
+    table.push(Buffer.from(`${String(offset).padStart(10, "0")} 00000 n \n`));
+  }
+  table.push(Buffer.from(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`));
+  return Buffer.concat([...out, ...table]);
+}
+
 function pptx(slides: string[]): Buffer {
   const files: Record<string, Uint8Array> = {};
   slides.forEach((text, index) => {
@@ -60,6 +95,18 @@ describe("knowledge parsing", () => {
     expect(parsed.parser).toBe("markdown");
     expect(parsed.sections.some((section) => section.heading === "Install")).toBe(true);
     expect(parsed.language).toBe("en");
+  });
+
+  it("extracts PDF text with page numbers", async () => {
+    const parsed = await parseKnowledgeDocument(
+      minimalPdf("Hello PDF warranty policy"),
+      "application/pdf",
+      "hello.pdf",
+    );
+    expect(parsed.parser).toBe("unpdf");
+    expect(parsed.metadata.pageCount).toBe(1);
+    expect(parsed.sections[0]?.page).toBe(1);
+    expect(parsed.sections[0]?.text).toContain("Hello PDF warranty policy");
   });
 
   it("extracts HTML tables, links, and headings", async () => {

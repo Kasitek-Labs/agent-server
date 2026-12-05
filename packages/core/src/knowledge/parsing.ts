@@ -493,8 +493,8 @@ export async function parseKnowledgeDocument(
 ): Promise<ParsedDocument> {
   const ext = extension(filename);
   const mime = mimeType.toLowerCase();
-  let parser = "text";
-  let sections: ParsedSection[] = [];
+  let parser: string;
+  let sections: ParsedSection[];
   let metadata: ParsedDocument["metadata"] = {};
 
   if (ext === "pdf" || mime === "application/pdf") {

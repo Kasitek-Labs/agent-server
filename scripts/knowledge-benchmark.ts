@@ -1,0 +1,191 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDatabase, migrate } from "../packages/db/src/db.js";
+import type { ServerConfig } from "../packages/core/src/config.js";
+import {
+  DeterministicEmbeddingProvider,
+  createKnowledgeService,
+  vectorLiteral,
+} from "../packages/core/src/knowledge/index.js";
+
+function argument(name: string, fallback: number): number {
+  const index = process.argv.indexOf(`--${name}`);
+  if (index < 0) return fallback;
+  return Number(process.argv[index + 1] ?? fallback);
+}
+
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]!;
+}
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
+
+const chunkCount = Math.max(100, argument("chunks", 10_000));
+const queryCount = Math.max(10, argument("queries", 100));
+const tenantId = `tenant-bench-${Date.now()}`;
+const storageDir = await mkdtemp(join(tmpdir(), "kasitek-bench-"));
+
+const config: ServerConfig = {
+  port: 0,
+  databaseUrl,
+  apiKey: "bench",
+  tenantId,
+  principalId: "bench",
+  executionMode: "inline",
+  model: { apiKey: "", model: "scripted" },
+  workerId: "bench",
+  rateLimitPerMinute: 1_000_000,
+  registrationMode: "invite",
+  knowledge: {
+    storage: { backend: "local", dir: storageDir },
+    embedding: {
+      provider: "deterministic",
+      model: "deterministic-1536",
+      dimensions: 1536,
+      batchSize: 256,
+      concurrency: 4,
+      maxRetries: 1,
+      maxInputTokens: 8191,
+    },
+    chunkSize: 120,
+    chunkOverlap: 20,
+    maxFileBytes: 100_000_000,
+    allowedMimeTypes: ["text/plain"],
+    reranker: { provider: "lexical", timeoutMs: 5000 },
+    cache: { ttlMs: 0, maxEntries: 0 },
+    redaction: { enabled: false, pii: false, secrets: false },
+    citationMode: "document",
+    maxSearchLimit: 20,
+    indexBackend: "pgvector",
+  },
+};
+
+const db = createDatabase(databaseUrl, 20);
+await migrate(db);
+await db.query(
+  `insert into tenants(id, name) values ($1, $2) on conflict (id) do nothing`,
+  [tenantId, "Knowledge benchmark"],
+);
+const knowledge = createKnowledgeService(db, config, { workerId: "bench" });
+const kb = await knowledge.createKnowledgeBase(tenantId, { name: `bench-${Date.now()}` });
+const documentId = randomUUID();
+const versionId = randomUUID();
+await db.query(
+  `insert into knowledge_documents(
+     id, tenant_id, kb_id, filename, mime_type, size_bytes, sha256, storage_key,
+     current_version, status, metadata, indexed_at
+   ) values ($1, $2, $3, 'benchmark.txt', 'text/plain', 0, $4, $5, 1, 'ready', '{}'::jsonb, now())`,
+  [documentId, tenantId, kb.id, "0".repeat(64), `bench/${documentId}`],
+);
+await db.query(
+  `insert into knowledge_document_versions(
+     id, tenant_id, kb_id, document_id, version, storage_key, sha256, status,
+     parser, parser_version, language, token_count, activated_at
+   ) values ($1, $2, $3, $4, 1, $5, $6, 'ready', 'benchmark', '1', 'en', $7, now())`,
+  [versionId, tenantId, kb.id, documentId, `bench/${documentId}`, "0".repeat(64), chunkCount * 20],
+);
+
+const provider = new DeterministicEmbeddingProvider(1536);
+const chunkIds: string[] = [];
+const ingestionStarted = Date.now();
+let inserted = 0;
+const batchSize = 256;
+while (inserted < chunkCount) {
+  const batch = Math.min(batchSize, chunkCount - inserted);
+  const texts = Array.from({ length: batch }, (_, offset) => {
+    const index = inserted + offset;
+    return `Policy ${index} explains the handling rules for token${index} and reference${index}.`;
+  });
+  const embeddings = await provider.embed(texts);
+  await db.tx(async (client) => {
+    for (let offset = 0; offset < batch; offset += 1) {
+      const index = inserted + offset;
+      const parentId = randomUUID();
+      const childId = randomUUID();
+      chunkIds.push(childId);
+      const parentContent = texts[offset]!;
+      await client.query(
+        `insert into knowledge_chunks(
+           id, tenant_id, kb_id, document_id, document_version_id, ordinal,
+           content, token_count, metadata, index_version, content_hash, source_span,
+           section_path, language
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, 1, $10, '{}'::jsonb, '{}', 'en')`,
+        [
+          parentId,
+          tenantId,
+          kb.id,
+          documentId,
+          versionId,
+          index * 2,
+          parentContent,
+          24,
+          JSON.stringify({ kind: "parent", childCount: 1 }),
+          parentId,
+        ],
+      );
+      await client.query(
+        `insert into knowledge_chunks(
+           id, tenant_id, kb_id, document_id, document_version_id, parent_chunk_id,
+           ordinal, content, token_count, metadata, embedding, index_version,
+           content_hash, source_span, section_path, language
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::vector, 1, $12, '{}'::jsonb, '{}', 'en')`,
+        [
+          childId,
+          tenantId,
+          kb.id,
+          documentId,
+          versionId,
+          parentId,
+          index * 2 + 1,
+          texts[offset]!,
+          24,
+          JSON.stringify({ kind: "child", sectionKind: "text" }),
+          vectorLiteral(embeddings[offset]!),
+          childId,
+        ],
+      );
+    }
+  });
+  inserted += batch;
+}
+const ingestionMs = Date.now() - ingestionStarted;
+await db.query(
+  `update knowledge_bases set status = 'ready', active_index_version = 1 where id = $1`,
+  [kb.id],
+);
+
+const latencies: number[] = [];
+let hits = 0;
+for (let index = 0; index < queryCount; index += 1) {
+  const target = Math.floor(Math.random() * chunkCount);
+  const started = Date.now();
+  const result = await knowledge.search(tenantId, [kb.id], `token${target}`, {
+    limit: 10,
+    identity: { principalId: "bench", grants: [] },
+  });
+  latencies.push(Date.now() - started);
+  if (result.provenance.some((entry) => entry.chunkId === chunkIds[target])) hits += 1;
+}
+
+const output = {
+  chunks: chunkCount,
+  queries: queryCount,
+  ingestionMs,
+  chunksPerSecond: Math.round((chunkCount / Math.max(1, ingestionMs)) * 1000),
+  latencyMs: {
+    p50: percentile(latencies, 50),
+    p95: percentile(latencies, 95),
+    p99: percentile(latencies, 99),
+    max: Math.max(...latencies),
+  },
+  recallAt10: hits / queryCount,
+};
+console.log(JSON.stringify(output, null, 2));
+await knowledge.deleteKnowledgeBase(tenantId, kb.id);
+await db.query(`delete from tenants where id = $1`, [tenantId]);
+await db.pool.end();

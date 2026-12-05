@@ -71,7 +71,7 @@ await Promise.all([
   projector.start(controller.signal),
   reconciler.start(controller.signal),
   approvals.start(controller.signal),
-  knowledge.start(controller.signal),
+  ...(process.env.KNOWLEDGE_WORKER_INLINE === "false" ? [] : [knowledge.start(controller.signal)]),
 ]);
 await dispatcher.stop();
 approvals.stop();
