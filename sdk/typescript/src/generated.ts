@@ -485,6 +485,16 @@ export const openapiOperations = [
     "method": "POST",
     "path": "/v1/knowledge/retention",
     "description": null
+  },
+  {
+    "method": "PATCH",
+    "path": "/v1/knowledge-bases/{id}/documents/{documentId}/acl",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/knowledge-bases/{id}/retrieval-logs",
+    "description": null
   }
 ] as const;
 

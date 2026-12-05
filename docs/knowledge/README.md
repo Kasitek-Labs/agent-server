@@ -72,6 +72,7 @@ All routes require `Authorization: Bearer <api-key>`.
 | GET | `/v1/knowledge-bases/{id}/documents/{documentId}` | Document and versions |
 | GET | `/v1/knowledge-bases/{id}/documents/{documentId}/chunks` | Chunk preview with parents |
 | GET | `/v1/knowledge-bases/{id}/documents/{documentId}/download` | Original document bytes |
+| PATCH | `/v1/knowledge-bases/{id}/documents/{documentId}/acl` | Update a document ACL |
 | DELETE | `/v1/knowledge-bases/{id}/documents/{documentId}` | Delete a document |
 | POST | `/v1/knowledge-bases/{id}/documents/{documentId}/reindex` | Rebuild one document |
 | GET | `/v1/knowledge-bases/{id}/jobs` | List ingestion jobs |
@@ -81,6 +82,7 @@ All routes require `Authorization: Bearer <api-key>`.
 | POST | `/v1/knowledge-bases/{id}/search` | Hybrid search with citations |
 | POST | `/v1/knowledge-bases/{id}/retrieve` | Retrieve passages for an agent turn |
 | GET | `/v1/knowledge-bases/{id}/stats` | Counts, storage, latency, cache |
+| GET | `/v1/knowledge-bases/{id}/retrieval-logs` | Paginated retrieval provenance and latency |
 | GET | `/v1/knowledge-bases/{id}/events` | Knowledge event history |
 | GET | `/v1/knowledge-bases/{id}/events/stream` | Knowledge SSE stream |
 | POST | `/v1/knowledge-bases/{id}/evaluate` | Run a golden set |
@@ -95,6 +97,11 @@ All routes require `Authorization: Bearer <api-key>`.
 | GET | `/v1/conversations/{id}/activity` | Activity for a conversation |
 | GET | `/v1/activity` | Cross-run activity query |
 | GET | `/v1/activity/stream` | Unified activity SSE stream |
+| POST | `/v1/knowledge/webhooks` | Create a durable webhook |
+| GET | `/v1/knowledge/webhooks` | List webhooks |
+| DELETE | `/v1/knowledge/webhooks/{webhookId}` | Delete a webhook |
+| GET | `/v1/knowledge/webhooks/{webhookId}/deliveries` | Inspect deliveries |
+| POST | `/v1/knowledge/retention` | Run retention for the tenant |
 
 The full schemas are in [`docs/openapi.json`](../openapi.json). `pnpm generate:sdk` regenerates `sdk/typescript/src/schema.ts` and the operation list.
 
@@ -196,7 +203,7 @@ Internal provenance (`knowledgeBaseId`, `documentId`, `documentVersionId`, `chun
 
 ## Activity events
 
-Knowledge contributes `search.started`, `search.completed`, `search.reranked`, `search.no_evidence`, `citation.referenced`, upload, parse, chunk, embed, index, ready, failed, reindex, delete, and evaluation events. The shared activity stream also carries run, model, tool, approval, child-session, and engine events. SSE supports `Last-Event-ID` and `?after=` replay.
+Knowledge contributes `search.started`, `search.completed`, `search.reranked`, `search.no_evidence`, `citation.referenced`, upload, parse, chunk, embed, index, ready, failed, reindex, delete, quarantine, and evaluation events. The shared activity stream also carries run, model, tool, approval, child-session, and engine events. SSE supports `Last-Event-ID` and `?after=` replay. Durable webhooks deliver the same knowledge events with an HMAC-SHA256 signature over the JSON body.
 
 ## Configuration
 
@@ -219,5 +226,8 @@ Knowledge contributes `search.started`, `search.completed`, `search.reranked`, `
 | `KNOWLEDGE_REDACTION_*` | enabled | PII and secret redaction before indexing |
 | `KNOWLEDGE_OCR_ENDPOINT` | — | Optional OCR hook for scanned PDFs |
 | `KNOWLEDGE_WORKER_INLINE` | `true` | Run ingestion in the API/worker process |
+| `KNOWLEDGE_EXACT_SEARCH_THRESHOLD` | `5000` | Use exact vector search below this chunk count |
+| `KNOWLEDGE_MALWARE_SCAN_ENDPOINT` | — | Optional malware scanner; rejected files are quarantined |
+| `KNOWLEDGE_RETENTION_DAYS` | `30` | Retention window for old versions, logs, and events |
 
 See [operations](operations.md) for deployment and recovery, [security](security.md) for ACLs and isolation, [evaluation](evaluation.md) for quality gates, [frontend contract](frontend-contract.md) for UI work, and [capacity](capacity.md) for benchmark results and scaling.

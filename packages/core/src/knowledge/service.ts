@@ -579,6 +579,14 @@ export class KnowledgeService {
     ) {
       throw new Error(`unsupported MIME type: ${input.mimeType}`);
     }
+    const extension = filename.toLowerCase().split(".").pop() ?? "";
+    if (
+      ["exe", "bat", "cmd", "com", "msi", "dll", "scr", "js", "vbs", "ps1", "sh", "jar"].includes(
+        extension,
+      )
+    ) {
+      throw new Error(`unsupported file extension: ${extension}`);
+    }
     if (input.documentId) {
       const document = await this.getDocument(tenantId, kbId, input.documentId);
       if (!document) throw new Error("document not found");
@@ -1347,6 +1355,58 @@ export class KnowledgeService {
     };
   }
 
+  async updateDocumentAcl(
+    tenantId: string,
+    kbId: string,
+    documentId: string,
+    acl: JsonObject,
+  ): Promise<KnowledgeDocumentRow | undefined> {
+    const document = await this.db.one<KnowledgeDocumentRow>(
+      `update knowledge_documents
+       set acl = $4::jsonb, updated_at = now()
+       where id = $1 and kb_id = $2 and tenant_id = $3 and status <> 'deleted'
+       returning *`,
+      [documentId, kbId, tenantId, asJson(acl)],
+    );
+    if (document) this.cache.clear();
+    return document;
+  }
+
+  async listRetrievalLogs(
+    tenantId: string,
+    kbId: string,
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<{ logs: Array<Record<string, unknown>>; nextCursor?: string }> {
+    const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+    const cursor = options.cursor ? Number(options.cursor) : 0;
+    const rows = await this.db.query<{
+      id: string;
+      query: string;
+      filters: JsonObject;
+      selected_chunk_ids: string[];
+      latency_ms: number | null;
+      candidates: JsonObject;
+      scores: JsonObject;
+      cache_hit: boolean;
+      provenance: JsonObject;
+      token_count: number | null;
+      created_at: Date;
+    }>(
+      `select id, query, filters, selected_chunk_ids, latency_ms, candidates,
+         scores, cache_hit, provenance, token_count, created_at
+       from knowledge_retrieval_logs
+       where tenant_id = $1 and kb_id = $2 and id > $3
+       order by id asc limit $4`,
+      [tenantId, kbId, Number.isFinite(cursor) ? cursor : 0, limit + 1],
+    );
+    const hasMore = rows.length > limit;
+    const logs = hasMore ? rows.slice(0, limit) : rows;
+    return {
+      logs: logs as unknown as Array<Record<string, unknown>>,
+      ...(hasMore && logs[logs.length - 1] ? { nextCursor: logs[logs.length - 1]!.id } : {}),
+    };
+  }
+
   async deleteDocument(tenantId: string, kbId: string, documentId: string): Promise<boolean> {
     const document = await this.getDocument(tenantId, kbId, documentId);
     if (!document) return false;
@@ -1364,6 +1424,7 @@ export class KnowledgeService {
       `delete from knowledge_documents where id = $1 and tenant_id = $2`,
       [documentId, tenantId],
     );
+    this.cache.clear();
     await this.emitEvent(tenantId, {
       kbId,
       documentId,
@@ -1699,7 +1760,12 @@ export class KnowledgeService {
       return;
     }
     const attempts = current?.attempts ?? job.attempts;
-    if (attempts >= this.maxAttempts) {
+    const terminal =
+      typeof error === "object" &&
+      error !== null &&
+      "retryable" in error &&
+      (error as { retryable?: boolean }).retryable === false;
+    if (terminal || attempts >= this.maxAttempts) {
       await this.db.query(
         `update knowledge_jobs
          set status = 'dead', error = $2, lease_owner = null, lease_expires_at = null,
@@ -2024,6 +2090,7 @@ export class KnowledgeService {
         }),
       ],
     );
+    this.cache.clear();
     await this.emitEvent(job.tenant_id, {
       kbId: job.kb_id,
       documentId: document.id,
@@ -2210,6 +2277,7 @@ export class KnowledgeService {
        where id = $1`,
       [kb.id, newVersion, model, dimensions, usage.tokens, usage.costUsd],
     );
+    this.cache.clear();
     await this.emitEvent(job.tenant_id, {
       kbId: kb.id,
       jobId: job.id,
@@ -2333,7 +2401,7 @@ export class KnowledgeService {
       await Promise.all(kbIds.map((kbId) => this.getKnowledgeBase(tenantId, kbId)))
     ).filter((row): row is KnowledgeBaseRow => Boolean(row));
     if (query.length === 0) {
-      return this.emptyResult(started);
+      return this.emptyResult(started, true);
     }
     if (kbRows.length === 0) {
       return this.emptyResult(started, true);
@@ -2383,6 +2451,7 @@ export class KnowledgeService {
       batchSize: 1,
       concurrency: 1,
       maxRetries: this.options.embeddingMaxRetries ?? 3,
+      ...(this.options.embeddingCache ? { cache: this.options.embeddingCache } : {}),
     });
     const queryEmbedding = (await embedder.embed([query])).vectors[0]!;
     const activeKbs = kbRows.map((kb) => ({ id: kb.id, indexVersion: kb.active_index_version }));
@@ -3524,13 +3593,36 @@ export class KnowledgeService {
     storage: { ok: boolean; detail?: string };
     index: { ok: boolean; detail?: string };
     embeddings: { ok: boolean; detail?: string };
+    queue: { ok: boolean; pending: number; dead: number; oldestPendingSeconds: number };
   }> {
-    const [storage, index, embeddings] = await Promise.all([
+    const [storage, index, embeddings, queue] = await Promise.all([
       this.options.storage.health?.() ?? Promise.resolve({ ok: true }),
       this.options.index.health(),
       this.options.embeddingProvider.health?.() ?? Promise.resolve({ ok: true }),
+      this.db
+        .one<{ pending: string; dead: string; age: string }>(
+          `select
+             count(*) filter (where status = 'pending')::text as pending,
+             count(*) filter (where status = 'dead')::text as dead,
+             coalesce(max(extract(epoch from now() - created_at)) filter (where status = 'pending'), 0)::text as age
+           from knowledge_jobs`,
+        )
+        .catch(() => undefined),
     ]);
-    return { storage, index, embeddings };
+    const pending = number(queue?.pending);
+    const dead = number(queue?.dead);
+    const oldestPendingSeconds = number(queue?.age);
+    return {
+      storage,
+      index,
+      embeddings,
+      queue: {
+        ok: dead === 0 && oldestPendingSeconds < 900,
+        pending,
+        dead,
+        oldestPendingSeconds,
+      },
+    };
   }
 
   // ---------------------------------------------------------------------------

@@ -497,7 +497,21 @@ export async function parseKnowledgeDocument(
   let sections: ParsedSection[];
   let metadata: ParsedDocument["metadata"] = {};
 
-  if (ext === "pdf" || mime === "application/pdf") {
+  if (mime.startsWith("image/")) {
+    if (!options.ocr) {
+      throw new KnowledgeParseError(
+        "image documents require an OCR provider; configure KNOWLEDGE_OCR_ENDPOINT",
+        "ocr_required",
+        false,
+      );
+    }
+    const ocr = await options.ocr({ data, mimeType: mime, filename });
+    parser = "ocr";
+    sections = (ocr.pages ?? [ocr.text])
+      .map((text) => ({ text: text.trim(), metadata: { kind: "text" } }))
+      .filter((section) => section.text.length > 0);
+    metadata = { ocrUsed: true };
+  } else if (ext === "pdf" || mime === "application/pdf") {
     const parsed = await pdfSections(data, options);
     parser = "unpdf";
     sections = parsed.sections;

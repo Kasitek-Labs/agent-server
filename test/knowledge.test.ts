@@ -8,6 +8,7 @@ import { createDatabase, migrate, resetDatabase, type Database } from "../packag
 import { seedIdentity } from "../packages/core/src/auth.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
 import {
+  ActivityStore,
   createKnowledgeService,
   type KnowledgeService,
 } from "../packages/core/src/knowledge/index.js";
@@ -521,6 +522,131 @@ describe("knowledge ingestion and retrieval", () => {
     expect(search.noEvidence).toBe(true);
   });
 
+  it("resumes multipart uploads and requires every part", async () => {
+    const kbId = await createKnowledgeBase();
+    const content = Buffer.from(
+      "# Multipart\n\nThis document arrives one part at a time and must still be searchable.",
+    );
+    const session = await request("POST", `/v1/knowledge-bases/${kbId}/upload-sessions`, {
+      filename: "multipart.md",
+      mimeType: "text/markdown",
+      sizeBytes: content.length,
+      partsTotal: 3,
+    });
+    expect(session.status).toBe(201);
+    const sessionId = session.body.uploadSession.id as string;
+    const size = Math.ceil(content.length / 3);
+    const parts = [content.subarray(0, size), content.subarray(size, size * 2), content.subarray(size * 2)];
+    const uploadPart = async (partNumber: number) =>
+      app.inject({
+        method: "PUT",
+        url: `/v1/knowledge-bases/${kbId}/upload-sessions/${sessionId}?part=${partNumber}`,
+        payload: parts[partNumber - 1]!,
+        headers: {
+          authorization: "Bearer test-key",
+          "content-type": "application/octet-stream",
+        },
+      });
+    expect((await uploadPart(2)).statusCode).toBe(204);
+    expect((await uploadPart(3)).statusCode).toBe(204);
+    const incomplete = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/upload-sessions/${sessionId}/complete`,
+      {},
+    );
+    expect(incomplete.status).toBe(400);
+    expect((await uploadPart(1)).statusCode).toBe(204);
+    const complete = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/upload-sessions/${sessionId}/complete`,
+      {},
+    );
+    expect(complete.status).toBe(201);
+    expect(await knowledge.processJob(complete.body.job.id)).toBe(true);
+    const result = await search(kbId, "arrives one part at a time");
+    expect(result.snippets.length).toBeGreaterThan(0);
+  });
+
+  it("invalidates the retrieval cache when content or ACLs change", async () => {
+    const kbId = await createKnowledgeBase();
+    const before = await search(kbId, "newterm");
+    expect(before.noEvidence).toBe(true);
+    const uploaded = await upload(
+      kbId,
+      "cache.md",
+      "# Cache\n\nThe newterm appears in this document.",
+    );
+    const after = await search(kbId, "newterm");
+    expect(after.snippets.length).toBeGreaterThan(0);
+    const acl = await request(
+      "PATCH",
+      `/v1/knowledge-bases/${kbId}/documents/${uploaded.document.id}/acl`,
+      { acl: { principals: ["principal-a2"] } },
+    );
+    expect(acl.status).toBe(200);
+    const hidden = await search(kbId, "newterm");
+    expect(hidden.noEvidence).toBe(true);
+    const allowed = await search(kbId, "newterm", {}, "test-key-a2");
+    expect(allowed.snippets.length).toBeGreaterThan(0);
+    const logs = await request(
+      "GET",
+      `/v1/knowledge-bases/${kbId}/retrieval-logs?limit=20`,
+    );
+    expect(logs.status).toBe(200);
+    expect(logs.body.logs.some((entry: any) => entry.query === "newterm")).toBe(
+      true,
+    );
+  });
+
+  it("returns the same job for concurrent reindex requests", async () => {
+    const kbId = await createKnowledgeBase();
+    const uploaded = await upload(
+      kbId,
+      "concurrent.md",
+      "# Concurrent\n\nOnly one reindex should run at a time.",
+    );
+    const first = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/documents/${uploaded.document.id}/reindex`,
+      {},
+    );
+    const second = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/documents/${uploaded.document.id}/reindex`,
+      {},
+    );
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    expect(second.body.job.id).toBe(first.body.job.id);
+    await knowledge.processJob(first.body.job.id);
+  });
+
+  it("stores activity with visibility filtering and replay", async () => {
+    const store = new ActivityStore(db);
+    const visible = await store.record({
+      tenantId: "tenant-a",
+      kind: "run",
+      type: "run.started",
+      summary: "Run started",
+    });
+    const internal = await store.record({
+      tenantId: "tenant-a",
+      kind: "model",
+      type: "turn.completed",
+      summary: "Internal turn detail",
+      visibility: "internal",
+    });
+    const userEvents = await store.list("tenant-a");
+    expect(userEvents.some((event) => event.id === internal.id)).toBe(false);
+    const adminEvents = await store.list("tenant-a", { includeInternal: true });
+    expect(adminEvents.some((event) => event.id === internal.id)).toBe(true);
+    const replay = await store.list("tenant-a", {
+      after: visible.id,
+      includeInternal: true,
+    });
+    expect(replay.some((event) => event.id === internal.id)).toBe(true);
+  });
+
   it("rejects expired uploads and unsupported file types", async () => {
     const kbId = await createKnowledgeBase();
     const unsupported = await request(
@@ -529,6 +655,12 @@ describe("knowledge ingestion and retrieval", () => {
       { filename: "malware.exe", mimeType: "application/x-msdownload", sizeBytes: 10 },
     );
     expect(unsupported.status).toBe(400);
+    const disguised = await request(
+      "POST",
+      `/v1/knowledge-bases/${kbId}/upload-sessions`,
+      { filename: "malware.exe", mimeType: "text/plain", sizeBytes: 10 },
+    );
+    expect(disguised.status).toBe(400);
 
     const session = await request("POST", `/v1/knowledge-bases/${kbId}/upload-sessions`, {
       filename: "late.md",

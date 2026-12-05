@@ -325,6 +325,13 @@ export class AgentServerClient {
     return this.request<{ chunks: Array<Record<string, unknown>>; nextCursor?: number }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks${query.size ? `?${query}` : ""}`);
   }
   deleteKnowledgeDocument(kbId: string, documentId: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}`); }
+  updateKnowledgeDocumentAcl(kbId: string, documentId: string, acl: Record<string, unknown>) { return this.request<{ document: KnowledgeDocument }>("PATCH", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/acl`, { acl }); }
+  listKnowledgeRetrievalLogs(kbId: string, options: { limit?: number; cursor?: string } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.cursor) query.set("cursor", options.cursor);
+    return this.request<{ logs: Array<Record<string, unknown>>; nextCursor?: string }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/retrieval-logs${query.size ? `?${query}` : ""}`);
+  }
   reindexKnowledgeDocument(kbId: string, documentId: string, idempotencyKey?: string) { return this.request<{ job: KnowledgeJob }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/reindex`, {}, { ...(idempotencyKey ? { idempotencyKey } : {}) }); }
   listKnowledgeJobs(kbId: string, options: { limit?: number; cursor?: string; status?: string; type?: string } = {}) {
     const query = new URLSearchParams();

@@ -104,6 +104,13 @@ describe("OpenAPI contract", () => {
       expect(spec.paths[path], path).toBeTruthy();
       expect(spec.paths[path]![method], `${method} ${path}`).toBeTruthy();
     }
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!path.startsWith("/v1/knowledge") && !path.startsWith("/v1/activity")) continue;
+      const operations = Object.keys(methods).filter((method) =>
+        ["get", "post", "put", "patch", "delete"].includes(method),
+      );
+      expect(operations.length, path).toBeGreaterThan(0);
+    }
   });
 
   it("keeps stable error shapes for unauthenticated and missing resources", async () => {

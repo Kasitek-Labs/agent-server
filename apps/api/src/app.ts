@@ -2743,6 +2743,43 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return reply;
   });
 
+  app.patch(
+    "/v1/knowledge-bases/:id/documents/:documentId/acl",
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { id, documentId } = request.params as { id: string; documentId: string };
+      const body = request.body as { acl?: JsonObject };
+      if (!body?.acl || typeof body.acl !== "object" || Array.isArray(body.acl)) {
+        reply.code(400);
+        return { error: { code: "INVALID_ACL", message: "acl must be an object" } };
+      }
+      const document = await knowledge.updateDocumentAcl(
+        auth.tenantId,
+        id,
+        documentId,
+        body.acl,
+      );
+      if (!document) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "document not found" } };
+      }
+      await audit(deps.db, auth, "knowledge.document.acl", "knowledge_document", documentId, {
+        acl: body.acl,
+      });
+      return { document };
+    },
+  );
+
+  app.get("/v1/knowledge-bases/:id/retrieval-logs", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string; cursor?: string };
+    return knowledge.listRetrievalLogs(auth.tenantId, id, {
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+    });
+  });
+
   app.delete("/v1/knowledge-bases/:id/documents/:documentId", async (request) => {
     const auth = request.auth!;
     const { id, documentId } = request.params as { id: string; documentId: string };

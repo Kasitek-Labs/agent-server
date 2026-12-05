@@ -181,7 +181,7 @@ const envSchema = z.object({
   KNOWLEDGE_ALLOWED_MIME_TYPES: z
     .string()
     .default(
-      "application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,text/html,text/csv,application/json,message/rfc822,text/x-markdown,application/xml,text/xml",
+      "application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,text/html,text/csv,application/json,message/rfc822,text/x-markdown,application/xml,text/xml,image/png,image/jpeg,image/tiff,image/webp",
     ),
   KNOWLEDGE_OCR_ENDPOINT: z.preprocess(
     (value) => (value === "" ? undefined : value),

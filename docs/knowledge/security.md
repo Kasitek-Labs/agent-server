@@ -33,15 +33,16 @@ Semantics:
 
 ACL filters are applied in the same SQL statement as the vector/FTS candidate query, before fusion, reranking, and context assembly. They are never applied after generation. Qdrant stores `acl_public`, `acl_principals`, and `acl_grants` in the point payload and filters on them.
 
-To restrict a document:
+To restrict a document through the API:
 
 ```bash
-psql "$DATABASE_URL" -c "update knowledge_documents
-  set acl = '{\"principals\":[\"principal-a2\"]}'::jsonb
-  where id = '...'"
+curl -sS -X PATCH "http://localhost:3100/v1/knowledge-bases/$KB/documents/$DOC/acl" \
+  -H "authorization: Bearer $SERVER_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"acl":{"principals":["principal-a2"]}}'
 ```
 
-Changing an ACL affects the next search immediately. If a Qdrant point payload is stale after an ACL change, reindex the document.
+Changing an ACL clears the in-process retrieval cache and affects the next search immediately. If a Qdrant point payload is stale after an ACL change, reindex the document. ACL changes are audited.
 
 ## PII and secret redaction
 
@@ -92,9 +93,12 @@ The server writes audit rows for:
 - document delete/download/reindex
 - search and retrieve (query length, no-evidence flag, citation count)
 - agent attachment/detach
+- document ACL changes
 - index activation
 - retention runs
 - tenant export and deletion
+
+Durable webhooks are admin-only. Deliveries are signed with HMAC-SHA256 over the JSON body using the webhook secret; failures retry with exponential backoff and become `dead` after five attempts.
 
 Audit rows are tenant-scoped. Search audit intentionally does not store the full query in the audit table; the retrieval log stores the query for quality analysis and is subject to retention.
 

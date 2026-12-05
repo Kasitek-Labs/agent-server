@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { zipSync } from "fflate";
 import {
+  BatchEmbedder,
   DeterministicEmbeddingProvider,
+  EmbeddingProviderError,
   LruTtlCache,
   HttpReranker,
   LexicalReranker,
@@ -107,6 +109,18 @@ describe("knowledge parsing", () => {
     expect(parsed.metadata.pageCount).toBe(1);
     expect(parsed.sections[0]?.page).toBe(1);
     expect(parsed.sections[0]?.text).toContain("Hello PDF warranty policy");
+  });
+
+  it("uses OCR for image uploads", async () => {
+    const parsed = await parseKnowledgeDocument(
+      Buffer.from("not-a-real-image"),
+      "image/png",
+      "scan.png",
+      { ocr: async () => ({ text: "Invoice total is 42 dollars" }) },
+    );
+    expect(parsed.parser).toBe("ocr");
+    expect(parsed.metadata.ocrUsed).toBe(true);
+    expect(parsed.sections[0]?.text).toContain("Invoice total");
   });
 
   it("extracts HTML tables, links, and headings", async () => {
@@ -217,6 +231,45 @@ describe("knowledge chunking", () => {
       expect(child.metadata.sectionKind).toBe("table");
       expect(child.content).toContain("| item | price |");
     }
+  });
+
+  it("keeps code blocks and multilingual text intact", () => {
+    const groups = buildChunkGroups([
+      {
+        text: "```js\nconst total = items.reduce((sum, item) => sum + item.price, 0);\n```",
+        heading: "Código",
+        sectionPath: ["Guía", "Código"],
+        metadata: { kind: "code" },
+      },
+      {
+        text: "Los clientes pueden solicitar un reembolso dentro de los treinta días.",
+        heading: "Reembolsos",
+        sectionPath: ["Guía", "Reembolsos"],
+        metadata: { kind: "text" },
+      },
+    ]);
+    const children = groups.flatMap((group) => group.children);
+    expect(children.some((child) => child.metadata.sectionKind === "code")).toBe(true);
+    expect(children.map((child) => child.content).join("\n")).toContain("reduce");
+    expect(children.map((child) => child.content).join("\n")).toContain("reembolso");
+  });
+
+  it("retries transient embedding failures", async () => {
+    let calls = 0;
+    const provider = {
+      id: "flaky",
+      model: "flaky-model",
+      dimensions: 3,
+      async embed(texts: readonly string[]) {
+        calls += 1;
+        if (calls === 1) throw new EmbeddingProviderError("rate limited", true, 429);
+        return texts.map(() => [1, 0, 0]);
+      },
+    };
+    const embedder = new BatchEmbedder(provider, { batchSize: 1, concurrency: 1, maxRetries: 2 });
+    const usage = await embedder.embed(["first", "second"]);
+    expect(usage.vectors).toHaveLength(2);
+    expect(calls).toBe(3);
   });
 
   it("deduplicates near-identical chunks and strips repeated boilerplate", () => {
