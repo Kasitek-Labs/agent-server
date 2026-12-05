@@ -1978,7 +1978,7 @@ function setKnowledgeStatus(text) {
 }
 
 async function loadKnowledge() {
-  setKnowledgeStatus("Loading knowledge bases…");
+  setKnowledgeStatus("Loading collections…");
   const payload = await api("GET", "/v1/knowledge-bases");
   state.knowledgeBases = payload.knowledgeBases || [];
   if (!state.knowledgeBaseId && state.knowledgeBases[0]) {
@@ -1990,7 +1990,7 @@ async function loadKnowledge() {
     await loadKnowledgeDocuments();
     await loadKnowledgeEvents();
   }
-  setKnowledgeStatus(state.knowledgeBases.length === 0 ? "Create a knowledge base to begin." : "");
+  setKnowledgeStatus(state.knowledgeBases.length === 0 ? "Create a collection to begin." : "");
 }
 
 async function loadKnowledgeAgents() {
@@ -2059,7 +2059,7 @@ async function loadKnowledgeDocuments() {
   if (documents.length === 0) {
     const empty = document.createElement("p");
     empty.className = "meta";
-    empty.textContent = "No documents in this knowledge base.";
+    empty.textContent = "No documents in this collection.";
     container.append(empty);
     return;
   }
@@ -2199,7 +2199,7 @@ async function pollKnowledgeJob(kbId, jobId, statusElement = $("knowledgeUploadS
 async function uploadKnowledgeFile() {
   const file = state.knowledgeDroppedFile || $("knowledgeFile").files?.[0];
   if (!state.knowledgeBaseId) {
-    setKnowledgeStatus("Create or select a knowledge base first.");
+    setKnowledgeStatus("Create or select a collection first.");
     return;
   }
   if (!file) {
@@ -2227,7 +2227,7 @@ async function searchKnowledgeBase() {
   const container = $("knowledgeResults");
   container.replaceChildren();
   if (!state.knowledgeBaseId || !query) {
-    setKnowledgeStatus("Select a knowledge base and enter a query.");
+    setKnowledgeStatus("Select a collection and enter a query.");
     return;
   }
   try {
@@ -2281,7 +2281,7 @@ async function searchKnowledgeBase() {
 async function attachKnowledgeToAgent() {
   const agentId = $("knowledgeAgent").value;
   if (!agentId || !state.knowledgeBaseId) {
-    $("knowledgeAttachStatus").textContent = "Select an agent and a knowledge base.";
+    $("knowledgeAttachStatus").textContent = "Select an agent and a collection.";
     return;
   }
   try {
@@ -2297,7 +2297,7 @@ async function attachKnowledgeToAgent() {
 async function detachKnowledgeFromAgent() {
   const agentId = $("knowledgeAgent").value;
   if (!agentId || !state.knowledgeBaseId) {
-    $("knowledgeAttachStatus").textContent = "Select an agent and a knowledge base.";
+    $("knowledgeAttachStatus").textContent = "Select an agent and a collection.";
     return;
   }
   try {
