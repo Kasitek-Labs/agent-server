@@ -183,38 +183,49 @@
         <button id="agentDialogClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <label class="field">
-          <span>Name</span>
-          <input id="agentName" autocomplete="off" placeholder="Assistant" required />
-        </label>
-        <label class="field">
-          <span>Instructions</span>
-          <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear." required></textarea>
-          <span class="field-hint">What this agent should do and how it should respond.</span>
-        </label>
-        <label class="field">
-          <span>Model</span>
-          <input id="model" autocomplete="off" list="modelOptions" placeholder="Default model" />
-          <datalist id="modelOptions">
-            <option value="openrouter/free"></option>
-            <option value="gpt-4.1-mini"></option>
-            <option value="gpt-4.1"></option>
-          </datalist>
-          <span class="field-hint">Leave blank to use the model configured on your server.</span>
-        </label>
-        <details class="option-row">
-          <summary><span>Tools</span><span id="toolsSummary" class="option-value">None</span></summary>
-          <div id="toolsList" class="option-body"></div>
-        </details>
-        <details class="option-row">
-          <summary><span>Delegation</span><span id="delegationSummary" class="option-value">None</span></summary>
-          <div id="delegationList" class="option-body"></div>
-        </details>
-        <details class="option-row" id="agentKnowledgeDetails" open>
-          <summary><span>Knowledge</span><span id="agentKnowledgeSummary" class="option-value">None</span></summary>
-          <div class="option-body">
+        <div class="agent-tabs" role="tablist" aria-label="Agent configuration sections">
+          <button class="agent-tab active" type="button" role="tab" aria-selected="true" data-agent-tab="basics">Basics</button>
+          <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="tools">Tools</button>
+          <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="delegation">Delegation</button>
+          <button class="agent-tab" id="agentKnowledgeTab" type="button" role="tab" aria-selected="false" data-agent-tab="knowledge">Knowledge</button>
+          <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="advanced">Advanced</button>
+        </div>
+        <div class="agent-panels">
+          <section class="agent-panel" data-agent-panel="basics">
+            <label class="field">
+              <span>Name</span>
+              <input id="agentName" autocomplete="off" placeholder="Assistant" required />
+            </label>
+            <label class="field">
+              <span>Instructions</span>
+              <textarea id="instructions" rows="5" placeholder="You are a helpful assistant. Give clear, practical answers. Ask when something is unclear." required></textarea>
+              <span class="field-hint">What this agent should do and how it should respond.</span>
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="model" autocomplete="off" list="modelOptions" placeholder="Default model" />
+              <datalist id="modelOptions">
+                <option value="openrouter/free"></option>
+                <option value="gpt-4.1-mini"></option>
+                <option value="gpt-4.1"></option>
+              </datalist>
+              <span class="field-hint">Leave blank to use the model configured on your server.</span>
+            </label>
+          </section>
+          <section class="agent-panel" data-agent-panel="tools" hidden>
+            <p class="field-hint">Choose the tools this agent can call.</p>
+            <div id="toolsList" class="option-list"></div>
+            <p class="meta" id="toolsSummary">None</p>
+          </section>
+          <section class="agent-panel" data-agent-panel="delegation" hidden>
+            <p class="field-hint">Choose other agents this agent can delegate work to.</p>
+            <div id="delegationList" class="option-list"></div>
+            <p class="meta" id="delegationSummary">None</p>
+          </section>
+          <section class="agent-panel" id="agentKnowledgeDetails" data-agent-panel="knowledge" hidden>
             <p class="field-hint">Select knowledge bases this agent can search, or upload a file to create one.</p>
             <div id="agentKnowledgeList" class="option-list"></div>
+            <p class="meta" id="agentKnowledgeSummary">None</p>
             <div class="inline-fields">
               <label class="field"><span>New knowledge base</span><input id="agentKnowledgeName" placeholder="Policies, handbook, support…" /></label>
               <button id="createAgentKnowledgeButton" class="btn secondary" type="button">Create</button>
@@ -222,15 +233,14 @@
             <label class="field"><span>Upload file</span><input id="agentKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
             <button id="uploadAgentKnowledgeButton" class="btn secondary" type="button">Upload and index</button>
             <div id="agentKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
-          </div>
-        </details>
-        <details class="option-row">
-          <summary><span>Advanced</span><span class="option-value"></span></summary>
-          <div class="option-body advanced-grid">
-            <label class="field"><span>Max turns</span><input id="maxTurns" type="number" min="1" placeholder="Unlimited" /></label>
-            <label class="field"><span>Max total tokens</span><input id="maxTotalTokens" type="number" min="1" placeholder="Unlimited" /></label>
-          </div>
-        </details>
+          </section>
+          <section class="agent-panel" data-agent-panel="advanced" hidden>
+            <div class="advanced-grid">
+              <label class="field"><span>Max turns</span><input id="maxTurns" type="number" min="1" placeholder="Unlimited" /></label>
+              <label class="field"><span>Max total tokens</span><input id="maxTotalTokens" type="number" min="1" placeholder="Unlimited" /></label>
+            </div>
+          </section>
+        </div>
       </div>
       <div class="dialog-foot">
         <p id="agentDialogNote" class="dialog-note">Saved changes apply to new chats.</p>
