@@ -1510,9 +1510,18 @@ function showAgentTab(tab) {
   }
 }
 
-function populateAgentRole(config) {
-  $("instructions").value = config.instructions || "";
-  $("agentTuning").value = config.tuning || "";
+const DEFAULT_INSTRUCTIONS =
+  "You are a helpful assistant. Your job is to help the user with their request. Be clear, direct, and concise.";
+const DEFAULT_TUNING = [
+  "- Reply in the user's language.",
+  "- Keep answers concise unless the user asks for detail.",
+  "- Use a direct, friendly tone.",
+  "- Use the user's timezone for dates and times.",
+].join("\n");
+
+function populateAgentRole(config, isNew) {
+  $("instructions").value = config.instructions || (isNew ? DEFAULT_INSTRUCTIONS : "");
+  $("agentTuning").value = config.tuning || (isNew ? DEFAULT_TUNING : "");
 }
 
 function openAgentDialog(mode) {
@@ -1522,7 +1531,7 @@ function openAgentDialog(mode) {
   state.dialogConfig = config;
   $("agentDialogTitle").textContent = editing ? `Configure ${state.agent.name}` : "New agent";
   $("agentName").value = editing ? state.agent.name : "";
-  populateAgentRole(config);
+  populateAgentRole(config, !editing);
   $("model").value = config.model?.model || "";
   $("maxTurns").value = config.limits?.maxTurns ?? "";
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
