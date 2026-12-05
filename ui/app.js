@@ -37,6 +37,48 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+if (window.DOMPurify) {
+  window.DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    if (node.tagName === "A" && node.getAttribute("href")) {
+      node.setAttribute("target", "_blank");
+      node.setAttribute("rel", "noopener noreferrer");
+    }
+  });
+}
+
+function renderMarkdownHtml(text) {
+  if (!window.marked || !window.DOMPurify) return null;
+  try {
+    const html = window.marked.parse(String(text ?? ""), {
+      gfm: true,
+      breaks: true,
+    });
+    return window.DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+      FORBID_ATTR: ["style"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function renderMarkdownBody(container, text) {
+  const html = renderMarkdownHtml(text);
+  if (html === null) {
+    container.textContent = String(text ?? "");
+    return;
+  }
+  container.classList.add("markdown-body");
+  container.innerHTML = html;
+  for (const table of container.querySelectorAll("table")) {
+    const wrap = document.createElement("div");
+    wrap.className = "markdown-table-wrap";
+    table.replaceWith(wrap);
+    wrap.append(table);
+  }
+}
+
 const ACTIVE_RUN = ["accepted", "queued", "running", "retrying"];
 const WAITING_RUN = ["waiting", "paused"];
 const TERMINAL_RUN = ["completed", "failed", "cancelled", "handoff"];
@@ -440,7 +482,11 @@ function renderMessages({ scroll = false } = {}) {
     }
     const body = document.createElement("div");
     body.className = message.role === "tool" ? "message-tool" : "message-body";
-    body.textContent = String(message.content ?? "");
+    if (message.role === "assistant") {
+      renderMarkdownBody(body, message.content);
+    } else {
+      body.textContent = String(message.content ?? "");
+    }
     article.appendChild(body);
     transcript.appendChild(article);
   }

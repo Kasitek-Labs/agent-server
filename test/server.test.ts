@@ -650,6 +650,13 @@ describe("agent server", () => {
     const css = await app.inject({ method: "GET", url: "/ui/styles.css" });
     expect(css.statusCode).toBe(200);
     expect(css.headers["content-type"]).toContain("text/css");
+    for (const file of ["marked.umd.js", "purify.min.js"]) {
+      const vendor = await app.inject({ method: "GET", url: `/ui/vendor/${file}` });
+      expect(vendor.statusCode).toBe(200);
+      expect(vendor.headers["content-type"]).toContain("javascript");
+    }
+    const missingVendor = await app.inject({ method: "GET", url: "/ui/vendor/other.js" });
+    expect(missingVendor.statusCode).toBe(404);
   });
 
   it("uses an HttpOnly UI session with CSRF-protected proxying", async () => {
@@ -1177,7 +1184,7 @@ describe("agent server", () => {
   });
 
   it("runs the UI flow in a real browser", async () => {
-    await start([{ content: "ui result" }]);
+    await start([{ content: "**ui result**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |" }]);
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address() as { port: number };
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
@@ -1186,6 +1193,30 @@ describe("agent server", () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      const markdown = await page.evaluate(() => {
+        const body = document.createElement("div");
+        renderMarkdownBody(
+          body,
+          "**Bold** and `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- one\n- two\n\n[link](https://example.com)\n\n<script>window.__markdownXss = true</script>",
+        );
+        return body.innerHTML;
+      });
+      expect(markdown).toContain("<strong>Bold</strong>");
+      expect(markdown).toContain("<code>code</code>");
+      expect(markdown).toContain("<table>");
+      expect(markdown).toContain("<li>one</li>");
+      expect(markdown).toContain('target="_blank"');
+      expect(markdown).not.toContain("<script");
+      const sanitizedMarkdown = await page.evaluate(() => {
+        const body = document.createElement("div");
+        renderMarkdownBody(
+          body,
+          '<img src="x" onerror="window.__markdownXss = true"> [bad](javascript:alert(1))',
+        );
+        return body.innerHTML;
+      });
+      expect(sanitizedMarkdown).not.toContain("onerror");
+      expect(sanitizedMarkdown).not.toContain("javascript:");
       await signIn(page);
       expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
       const cookies = await page.context().cookies();
@@ -1323,6 +1354,9 @@ describe("agent server", () => {
       await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
       const transcript = await page.textContent("#transcript");
       expect(transcript).toContain("ui result");
+      const transcriptHtml = await page.innerHTML("#transcript");
+      expect(transcriptHtml).toContain("<strong>ui result</strong>");
+      expect(transcriptHtml).toContain("<table>");
       await page.click("#runChip");
       await page.click("#refresh");
       await page.waitForFunction(

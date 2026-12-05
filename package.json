@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
+    "build": "rm -rf dist && node scripts/sync-ui-vendor.mjs && tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev:api": "tsx apps/api/src/api-main.ts",
@@ -50,7 +50,8 @@
     "bench:knowledge:s3": "tsx scripts/knowledge-s3-bench.ts",
     "rehearse:knowledge:backend": "tsx scripts/knowledge-backend-rehearsal.ts",
     "rehearse:knowledge:restore": "tsx scripts/knowledge-rehearsal.ts",
-    "bench:knowledge:scale-local": "tsx scripts/knowledge-scale-local.ts"
+    "bench:knowledge:scale-local": "tsx scripts/knowledge-scale-local.ts",
+    "sync:ui-vendor": "node scripts/sync-ui-vendor.mjs"
   },
   "dependencies": {
     "fastify": "^5.2.0",
@@ -66,7 +67,9 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
+    "dompurify": "^3.5.1",
     "eslint": "^10.16.0",
+    "marked": "^18.4.0",
     "openapi-fetch": "^0.17.0",
     "openapi-typescript": "^7.13.0",
     "playwright": "^1.65.2",

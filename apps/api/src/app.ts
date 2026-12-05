@@ -539,6 +539,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     reply.type("text/css; charset=utf-8");
     return readUiAsset("styles.css");
   });
+  app.get("/ui/vendor/:file", async (request, reply) => {
+    const { file } = request.params as { file: string };
+    if (file !== "marked.umd.js" && file !== "purify.min.js") {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "asset not found" } };
+    }
+    applyUiSecurityHeaders(reply);
+    reply.type("application/javascript; charset=utf-8");
+    return readUiAsset(`vendor/${file}`);
+  });
 
   app.get("/ui/auth/config", async (_request, reply) => {
     reply.header("cache-control", "no-store");
