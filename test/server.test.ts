@@ -1202,17 +1202,13 @@ describe("agent server", () => {
       await page.click("#agentKnowledgeTab");
       expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
       await page.click("#openAttachKnowledge");
-      await page.fill("#attachKnowledgeName", "ui-knowledge");
-      await page.click("#createAttachKnowledgeButton");
-      await page.waitForSelector("#attachKnowledgeList input[type=checkbox]");
-      await page.click("#attachKnowledgeSave");
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeSummary")?.textContent?.includes("1 attached"),
+        () => document.querySelector("#attachKnowledgeEmpty")?.textContent?.includes("No knowledge bases to attach"),
         null,
         { timeout: 15000 },
       );
-      await page.click("#openUploadKnowledge");
-      await page.selectOption("#uploadKnowledgeTarget", { label: "ui-knowledge" });
+      await page.click("#attachKnowledgeUpload");
+      await page.fill("#uploadKnowledgeNewName", "ui-knowledge");
       await page.setInputFiles("#uploadKnowledgeFile", {
         name: "ui-policy.md",
         mimeType: "text/markdown",
@@ -1235,6 +1231,22 @@ describe("agent server", () => {
         null,
         { timeout: 15000 },
       );
+      await page.click("#openAttachKnowledge");
+      await page.waitForSelector("#attachKnowledgeTable tr");
+      await page.fill("#attachKnowledgeSearch", "ui-knowledge");
+      await page.waitForFunction(
+        () => document.querySelector("#attachKnowledgeTable")?.textContent?.includes("ui-knowledge"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#attachKnowledgeTable button");
+      await page.waitForFunction(
+        () => document.querySelector("#knowledgePreviewDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#knowledgePreviewCloseButton");
+      await page.click("#attachKnowledgeCancel");
       await page.click("#createAgent");
       await page.waitForFunction(
         () => document.querySelector("#status")?.textContent?.includes("configuration saved"),

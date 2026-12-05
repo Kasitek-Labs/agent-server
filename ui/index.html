@@ -380,26 +380,48 @@
     </div>
   </dialog>
 
-  <dialog id="attachKnowledgeDialog" class="dialog small-dialog">
+  <dialog id="attachKnowledgeDialog" class="dialog knowledge-picker-dialog">
     <form id="attachKnowledgeForm">
       <div class="dialog-head">
         <h2>Attach knowledge</h2>
         <button id="attachKnowledgeClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <p class="field-hint">Choose workspace knowledge bases this agent can search.</p>
-        <div id="attachKnowledgeList" class="option-list"></div>
-        <div class="inline-fields">
-          <label class="field"><span>New knowledge base</span><input id="attachKnowledgeName" placeholder="Policies, handbook, support…" /></label>
-          <button id="createAttachKnowledgeButton" class="btn secondary" type="button">Create</button>
+        <div id="attachKnowledgeEmpty" class="knowledge-empty" hidden>
+          <div class="knowledge-empty-icon" aria-hidden="true">◫</div>
+          <h3>No knowledge bases to attach</h3>
+          <p>This agent can’t search your documents until you add a knowledge base.</p>
+          <button id="attachKnowledgeUpload" class="btn primary" type="button">Upload documents</button>
         </div>
-        <div id="attachKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+        <div id="attachKnowledgePicker" hidden>
+          <label class="field knowledge-search-field">
+            <span>Search knowledge bases</span>
+            <input id="attachKnowledgeSearch" placeholder="Search by name…" autocomplete="off" />
+          </label>
+          <div class="knowledge-table-wrap">
+            <table class="knowledge-table">
+              <thead>
+                <tr>
+                  <th class="knowledge-check-cell"><span class="sr-only">Select</span></th>
+                  <th>Name</th>
+                  <th>Documents</th>
+                  <th>Chunks</th>
+                  <th>Status</th>
+                  <th>Updated</th>
+                  <th class="knowledge-actions-cell"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="attachKnowledgeTable"></tbody>
+            </table>
+          </div>
+          <div id="attachKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+        </div>
       </div>
       <div class="dialog-foot">
-        <p class="dialog-note">Unchecking a base detaches it on the next saved version.</p>
+        <p class="dialog-note" id="attachKnowledgeNote">Select knowledge bases to attach.</p>
         <div class="dialog-actions">
           <button id="attachKnowledgeCancel" class="btn secondary" type="button">Cancel</button>
-          <button id="attachKnowledgeSave" class="btn primary" type="submit">Save selection</button>
+          <button id="attachKnowledgeSave" class="btn primary" type="submit" disabled>Attach selected</button>
         </div>
       </div>
     </form>
@@ -413,11 +435,11 @@
       </div>
       <div class="dialog-body">
         <label class="field">
-          <span>Knowledge base</span>
+          <span>Add to knowledge base</span>
           <select id="uploadKnowledgeTarget"></select>
         </label>
-        <p class="field-hint">Or create a new knowledge base for this document.</p>
-        <label class="field"><span>New knowledge base</span><input id="uploadKnowledgeNewName" placeholder="Policies, handbook, support…" /></label>
+        <p class="field-hint">To create a new knowledge base, name it here and upload the first document.</p>
+        <label class="field"><span>New knowledge base (optional)</span><input id="uploadKnowledgeNewName" placeholder="Policies, handbook, support…" /></label>
         <label class="field"><span>File</span><input id="uploadKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
         <div id="uploadKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
       </div>
@@ -429,6 +451,29 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="knowledgePreviewDialog" class="dialog knowledge-preview-dialog">
+    <div class="dialog-head">
+      <h2 id="knowledgePreviewTitle">Knowledge base</h2>
+      <button id="knowledgePreviewClose" class="icon-button" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <p id="knowledgePreviewMeta" class="meta"></p>
+      <div class="knowledge-preview-search">
+        <input id="knowledgePreviewQuery" placeholder="Test what this agent would retrieve…" />
+        <button id="knowledgePreviewSearchButton" class="btn secondary" type="button">Search</button>
+      </div>
+      <div id="knowledgePreviewResults" class="knowledge-results"></div>
+      <h3 class="settings-title">Documents</h3>
+      <div id="knowledgePreviewDocuments" class="knowledge-documents"></div>
+    </div>
+    <div class="dialog-foot">
+      <p class="dialog-note">Preview only. Changes are applied when you save the agent.</p>
+      <div class="dialog-actions">
+        <button id="knowledgePreviewCloseButton" class="btn secondary" type="button">Close</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="providerDialog" class="dialog small-dialog">

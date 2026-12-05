@@ -28,6 +28,8 @@ const state = {
   knowledgeBaseId: null,
   knowledgeDroppedFile: null,
   attachKnowledgeSelection: new Set(),
+  attachKnowledgeSearch: "",
+  previewKnowledgeBaseId: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -788,8 +790,15 @@ function renderAgentKnowledgeChoices() {
     name.textContent = kb.name;
     const meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks`;
+    meta.append(knowledgeStatusBadge(kb), document.createTextNode(` · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks`));
     text.append(name, meta);
+    const actions = document.createElement("div");
+    actions.className = "knowledge-actions";
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "text-button";
+    preview.textContent = "Preview";
+    preview.addEventListener("click", () => openKnowledgePreview(kb.id));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "text-button danger";
@@ -800,53 +809,125 @@ function renderAgentKnowledgeChoices() {
       );
       renderAgentKnowledgeChoices();
     });
-    row.append(text, remove);
+    actions.append(preview, remove);
+    row.append(text, actions);
     container.append(row);
   }
   updateAgentKnowledgeSummary();
 }
 
-function renderAttachKnowledgeList() {
-  const container = $("attachKnowledgeList");
-  container.replaceChildren();
+function knowledgeStatusBadge(kb) {
+  const span = document.createElement("span");
+  const status = String(kb.status || "ready").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  span.className = `knowledge-status knowledge-status-${status}`;
+  span.textContent = kb.status || "ready";
+  return span;
+}
+
+function updateAttachKnowledgeFooter() {
+  const current = new Set(selectedAgentKnowledgeIds());
+  const selected = state.attachKnowledgeSelection ?? new Set();
+  const same =
+    current.size === selected.size && [...selected].every((id) => current.has(id));
+  const count = selected.size;
+  const save = $("attachKnowledgeSave");
+  save.disabled = same || state.knowledgeBases.length === 0;
+  save.textContent = count === 0 ? "Detach all" : `Attach selected (${count})`;
+  $("attachKnowledgeNote").textContent =
+    state.knowledgeBases.length === 0
+      ? "Upload documents to create a knowledge base."
+      : same
+        ? "No changes."
+        : count === 0
+          ? "All knowledge bases will be detached."
+          : `${count} selected.`;
+}
+
+function renderAttachKnowledgeTable() {
+  const empty = $("attachKnowledgeEmpty");
+  const picker = $("attachKnowledgePicker");
+  const tbody = $("attachKnowledgeTable");
   if (state.knowledgeBases.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "muted-text";
-    empty.textContent = "No knowledge bases yet. Create one below.";
-    container.append(empty);
+    empty.hidden = false;
+    picker.hidden = true;
+    updateAttachKnowledgeFooter();
+    return;
+  }
+  empty.hidden = true;
+  picker.hidden = false;
+  tbody.replaceChildren();
+  const search = state.attachKnowledgeSearch.trim().toLowerCase();
+  const rows = state.knowledgeBases.filter(
+    (kb) => !search || String(kb.name || "").toLowerCase().includes(search),
+  );
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 7;
+    td.className = "knowledge-empty-row";
+    td.textContent = "No knowledge bases match that search.";
+    tr.append(td);
+    tbody.append(tr);
+    updateAttachKnowledgeFooter();
     return;
   }
   const selected = state.attachKnowledgeSelection ?? new Set();
-  for (const kb of state.knowledgeBases) {
-    const label = document.createElement("label");
-    label.className = "check-row";
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.value = kb.id;
-    input.checked = selected.has(kb.id);
-    input.addEventListener("change", () => {
-      if (input.checked) selected.add(kb.id);
+  for (const kb of rows) {
+    const tr = document.createElement("tr");
+    const checkCell = document.createElement("td");
+    checkCell.className = "knowledge-check-cell";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = selected.has(kb.id);
+    checkbox.setAttribute("aria-label", `Attach ${kb.name}`);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selected.add(kb.id);
       else selected.delete(kb.id);
+      updateAttachKnowledgeFooter();
     });
-    const text = document.createElement("span");
-    const name = document.createElement("span");
+    checkCell.append(checkbox);
+    const nameCell = document.createElement("td");
+    const name = document.createElement("div");
+    name.className = "knowledge-name";
     name.textContent = kb.name;
-    const detail = document.createElement("span");
-    detail.className = "check-sub";
-    detail.textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} docs · ${kb.chunk_count ?? 0} chunks`;
-    text.append(name, detail);
-    label.append(input, text);
-    container.append(label);
+    nameCell.append(name);
+    if (kb.description) {
+      const description = document.createElement("div");
+      description.className = "meta";
+      description.textContent = kb.description;
+      nameCell.append(description);
+    }
+    const documentsCell = document.createElement("td");
+    documentsCell.textContent = String(kb.document_count ?? 0);
+    const chunksCell = document.createElement("td");
+    chunksCell.textContent = String(kb.chunk_count ?? 0);
+    const statusCell = document.createElement("td");
+    statusCell.append(knowledgeStatusBadge(kb));
+    const updatedCell = document.createElement("td");
+    updatedCell.className = "meta";
+    updatedCell.textContent = relativeTime(kb.updated_at) || "—";
+    const actionsCell = document.createElement("td");
+    actionsCell.className = "knowledge-actions-cell";
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "text-button";
+    preview.textContent = "Preview";
+    preview.addEventListener("click", () => openKnowledgePreview(kb.id));
+    actionsCell.append(preview);
+    tr.append(checkCell, nameCell, documentsCell, chunksCell, statusCell, updatedCell, actionsCell);
+    tbody.append(tr);
   }
+  updateAttachKnowledgeFooter();
 }
 
 async function openAttachKnowledgeDialog() {
   try {
     await loadAgentKnowledgeBases();
     state.attachKnowledgeSelection = new Set(selectedAgentKnowledgeIds());
-    renderAttachKnowledgeList();
-    $("attachKnowledgeName").value = "";
+    state.attachKnowledgeSearch = "";
+    $("attachKnowledgeSearch").value = "";
     $("attachKnowledgeStatus").textContent = "";
+    renderAttachKnowledgeTable();
     openDialog("attachKnowledgeDialog");
   } catch (error) {
     setAgentKnowledgeStatus(error.message);
@@ -861,21 +942,88 @@ function saveAttachKnowledge(event) {
   setAgentKnowledgeStatus("Knowledge selection updated. Save changes to apply.");
 }
 
-async function createAttachKnowledgeBase() {
-  const name = $("attachKnowledgeName").value.trim();
-  if (!name) {
-    $("attachKnowledgeStatus").textContent = "Enter a knowledge base name.";
+function renderKnowledgePreviewDocuments(documents) {
+  const container = $("knowledgePreviewDocuments");
+  container.replaceChildren();
+  if (documents.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "meta";
+    empty.textContent = "No documents in this knowledge base yet.";
+    container.append(empty);
     return;
   }
+  for (const doc of documents) {
+    const row = document.createElement("div");
+    row.className = "knowledge-document";
+    const text = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "knowledge-name";
+    name.textContent = doc.filename;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${doc.status} · v${doc.current_version} · ${Math.round((doc.size_bytes || 0) / 1024)} KB`;
+    text.append(name, meta);
+    row.append(text);
+    container.append(row);
+  }
+}
+
+async function openKnowledgePreview(kbId) {
+  const kb = state.knowledgeBases.find((entry) => entry.id === kbId);
+  if (!kb) return;
+  state.previewKnowledgeBaseId = kbId;
+  $("knowledgePreviewTitle").textContent = kb.name;
+  $("knowledgePreviewMeta").textContent = `${kb.status || "ready"} · ${kb.document_count ?? 0} documents · ${kb.chunk_count ?? 0} chunks${kb.description ? ` · ${kb.description}` : ""}`;
+  $("knowledgePreviewQuery").value = "";
+  $("knowledgePreviewResults").replaceChildren();
+  $("knowledgePreviewDocuments").replaceChildren();
+  openDialog("knowledgePreviewDialog");
   try {
-    const result = await api("POST", "/v1/knowledge-bases", { name });
-    state.knowledgeBases = [result.knowledgeBase, ...state.knowledgeBases];
-    state.attachKnowledgeSelection.add(result.knowledgeBase.id);
-    $("attachKnowledgeName").value = "";
-    renderAttachKnowledgeList();
-    $("attachKnowledgeStatus").textContent = `Created ${result.knowledgeBase.name}.`;
+    const payload = await api(
+      "GET",
+      `/v1/knowledge-bases/${encodeURIComponent(kbId)}/documents?limit=20`,
+    );
+    renderKnowledgePreviewDocuments(payload.documents || []);
   } catch (error) {
-    $("attachKnowledgeStatus").textContent = error.message;
+    $("knowledgePreviewDocuments").textContent = error.message;
+  }
+}
+
+async function searchKnowledgePreview() {
+  const kbId = state.previewKnowledgeBaseId;
+  const query = $("knowledgePreviewQuery").value.trim();
+  if (!kbId || !query) return;
+  const container = $("knowledgePreviewResults");
+  container.replaceChildren();
+  try {
+    const result = await api(
+      "POST",
+      `/v1/knowledge-bases/${encodeURIComponent(kbId)}/search`,
+      { query, debug: true },
+    );
+    if (result.noEvidence) {
+      const empty = document.createElement("p");
+      empty.className = "meta";
+      empty.textContent = "No evidence found for that query.";
+      container.append(empty);
+      return;
+    }
+    for (const snippet of result.snippets || []) {
+      const card = document.createElement("article");
+      card.className = "knowledge-result";
+      const title = document.createElement("div");
+      title.className = "knowledge-name";
+      title.textContent = snippet.title || snippet.source;
+      const body = document.createElement("p");
+      body.textContent = snippet.content;
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `${snippet.source}${snippet.score !== undefined ? ` · score ${Number(snippet.score).toFixed(2)}` : ""}`;
+      card.append(title, body, meta);
+      container.append(card);
+    }
+  } catch (error) {
+    container.textContent = error.message;
   }
 }
 
@@ -2129,9 +2277,25 @@ function bindEvents() {
   $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
   $("createKnowledgeBaseButton").addEventListener("click", () => createKnowledgeBase());
   $("openAttachKnowledge").addEventListener("click", () => openAttachKnowledgeDialog());
+  $("attachKnowledgeSearch").addEventListener("input", (event) => {
+    state.attachKnowledgeSearch = event.target.value;
+    renderAttachKnowledgeTable();
+  });
+  $("attachKnowledgeUpload").addEventListener("click", () => {
+    closeDialog("attachKnowledgeDialog");
+    void openUploadKnowledgeDialog();
+  });
+  $("knowledgePreviewClose").addEventListener("click", () => closeDialog("knowledgePreviewDialog"));
+  $("knowledgePreviewCloseButton").addEventListener("click", () => closeDialog("knowledgePreviewDialog"));
+  $("knowledgePreviewSearchButton").addEventListener("click", () => searchKnowledgePreview());
+  $("knowledgePreviewQuery").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      searchKnowledgePreview();
+    }
+  });
   $("openUploadKnowledge").addEventListener("click", () => openUploadKnowledgeDialog());
   $("attachKnowledgeForm").addEventListener("submit", saveAttachKnowledge);
-  $("createAttachKnowledgeButton").addEventListener("click", () => createAttachKnowledgeBase());
   $("attachKnowledgeCancel").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
   $("attachKnowledgeClose").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
   $("uploadKnowledgeForm").addEventListener("submit", uploadKnowledgeFromDialog);
