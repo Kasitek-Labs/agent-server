@@ -11,6 +11,7 @@ import { EngineDispatcher } from "../../../packages/core/src/engine-dispatcher.j
 import { EngineEventProjector } from "../../../packages/core/src/engine-event-projector.js";
 import { EngineReconciler } from "../../../packages/core/src/engine-reconciler.js";
 import { ApprovalDispatcher } from "../../../packages/core/src/approval-dispatcher.js";
+import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
 
 const config = configFromEnv();
 if (config.executionMode !== "engine") {
@@ -24,10 +25,14 @@ const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 
 const client = createEngineClient(config);
+const knowledge = createKnowledgeService(db, config, {
+  workerId: `${config.workerId}-knowledge`,
+});
 const executor = new LocalRunExecutor({
   db,
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
+  knowledge,
 });
 const workerCount = Math.max(
   1,
@@ -66,6 +71,7 @@ await Promise.all([
   projector.start(controller.signal),
   reconciler.start(controller.signal),
   approvals.start(controller.signal),
+  knowledge.start(controller.signal),
 ]);
 await dispatcher.stop();
 approvals.stop();

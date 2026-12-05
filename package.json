@@ -40,10 +40,13 @@
     "cleanup:loop": "tsx apps/api/src/cleanup-main.ts",
     "smoke:compose": "./scripts/compose-smoke.sh",
     "smoke:load": "node scripts/load-smoke.mjs",
-    "chaos:db": "./scripts/chaos-db-down.sh"
+    "chaos:db": "./scripts/chaos-db-down.sh",
+    "dev:knowledge-worker": "tsx apps/worker/src/knowledge-worker-main.ts",
+    "start:knowledge-worker": "node dist/apps/worker/src/knowledge-worker-main.js"
   },
   "dependencies": {
     "fastify": "^5.2.0",
+    "fflate": "^0.8.3",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
     "kysely": "^0.29.9",
     "mammoth": "^1.13.0",

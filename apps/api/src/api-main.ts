@@ -7,6 +7,7 @@ import { createProviderAwareModelFactory } from "../../../packages/core/src/prov
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "../../worker/src/worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
+import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
@@ -26,10 +27,12 @@ await ensureBootstrapAdmin(db, {
 });
 
 const tracer = tracerFromEnv();
+const knowledge = createKnowledgeService(db, config, { workerId: config.workerId });
 const app = buildApp({
   db,
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
+  knowledge,
   logger: true,
   ...(tracer ? { tracer } : {}),
 });
@@ -42,12 +45,16 @@ const worker = new LocalWorker(
     config,
     modelFactory: createProviderAwareModelFactory(db, config),
     ...(config.runSource ? { runSource: config.runSource } : {}),
+    knowledge,
   }),
   config.workerId,
   tracer,
 );
 if (config.executionMode === "queue" && process.env.WORKER_INLINE !== "false") {
   void worker.start(controller.signal);
+}
+if (process.env.KNOWLEDGE_WORKER_INLINE !== "false") {
+  void knowledge.start(controller.signal);
 }
 
 const close = async () => {

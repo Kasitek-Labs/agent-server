@@ -3,9 +3,11 @@ import type {
   HandoffTarget,
   JsonObject,
   JsonSchema,
+  RetrievalConfig,
   RunIdentity,
   ToolDefinition,
 } from "kasitek-agent-runtime";
+import type { CitationMode } from "../../core/src/knowledge/contracts.js";
 
 export interface ToolConfig {
   name: string;
@@ -58,6 +60,12 @@ export interface AgentVersionConfig {
   };
   context?: ContextFork;
   metadata?: JsonObject;
+  /** Knowledge bases attached directly on the agent version config. */
+  knowledgeBaseIds?: readonly string[];
+  /** Runtime retrieval configuration (limit, filters, required evidence). */
+  retrieval?: RetrievalConfig;
+  /** Citation visibility for this agent. */
+  citationMode?: CitationMode;
 }
 
 export interface AgentRow {
