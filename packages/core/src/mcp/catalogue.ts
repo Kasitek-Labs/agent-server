@@ -154,6 +154,18 @@ export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = [
   },
 ];
 
+export function catalogueVerification(entry: McpCatalogueEntry): string[] {
+  return [
+    ...(entry.requiresSetup
+      ? ["Create the provider OAuth app and register the callback URL."]
+      : []),
+    "Connect with OAuth and complete the provider consent screen.",
+    "Confirm tools/list returns the expected tools.",
+    "Call one read-only tool and verify the result.",
+    "Disconnect and reconnect to confirm credentials refresh.",
+  ];
+}
+
 export function catalogueEntry(id: string): McpCatalogueEntry | undefined {
   return MCP_CATALOGUE.find((entry) => entry.id === id);
 }

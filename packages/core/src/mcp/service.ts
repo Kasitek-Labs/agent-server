@@ -4,6 +4,7 @@ import type { JsonObject, JsonSchema } from "kasitek-agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 import type { ToolConfig } from "../../../contracts/src/types.js";
 import type { ServerConfig } from "../config.js";
+import type { ServerTracer } from "../telemetry.js";
 import { resolveMcpConfig } from "../config.js";
 import { secretsKeyFor } from "../providers.js";
 import { catalogueEntry, MCP_CATALOGUE } from "./catalogue.js";
@@ -38,6 +39,7 @@ import { assertMcpUrlAllowed, createGuardedFetch } from "./url.js";
 
 export interface McpConnectionServiceOptions {
   fetch?: typeof fetch;
+  tracer?: ServerTracer;
 }
 
 interface McpCatalogueView extends McpCatalogueEntry {
@@ -103,6 +105,7 @@ export class McpConnectionService {
   private readonly cfg;
   private readonly secret: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly tracer?: ServerTracer;
   private readonly refreshLocks = new Map<string, Promise<void>>();
 
   constructor(
@@ -113,6 +116,7 @@ export class McpConnectionService {
     this.cfg = resolveMcpConfig(config);
     this.secret = secretsKeyFor(config);
     this.fetchImpl = options.fetch ?? fetch;
+    this.tracer = options.tracer;
   }
 
   get enabled(): boolean {
@@ -594,6 +598,7 @@ export class McpConnectionService {
       fetch: createGuardedFetch({ allowPrivateUrls: this.cfg.allowPrivateUrls }, this.fetchImpl),
       timeoutMs: this.cfg.requestTimeoutMs,
       cacheTtlMs: this.cfg.discoveryCacheTtlMs,
+      ...(this.tracer ? { tracer: this.tracer } : {}),
     });
   }
 

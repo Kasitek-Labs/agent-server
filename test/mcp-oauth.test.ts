@@ -109,12 +109,25 @@ function handleMcp(request: IncomingMessage, response: ServerResponse, raw: stri
             description: "Return the authorized account",
             inputSchema: { type: "object", properties: {} },
           },
+          {
+            name: "needs_scope",
+            description: "Requires an additional scope",
+            inputSchema: { type: "object", properties: {} },
+          },
         ],
       }),
     );
     return;
   }
   if (message.method === "tools/call") {
+    if (message.params?.name === "needs_scope" && authorization === "Bearer access-1") {
+      response.writeHead(403, {
+        "content-type": "application/json",
+        "www-authenticate": `Bearer error="insufficient_scope", scope="mcp:write", resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`,
+      });
+      response.end(JSON.stringify({ error: "insufficient_scope" }));
+      return;
+    }
     json(
       response,
       mcpResult(message.id, {
@@ -387,6 +400,41 @@ describe("MCP OAuth", () => {
     }
   }, 40_000);
 
+  it("surfaces an insufficient-scope challenge as a reconnect requirement", async () => {
+    const service = createMcpConnectionService(db, config);
+    const connection = await service.create("tenant-a", "principal-a", {
+      name: "Scope Mock",
+      serverUrl: mcpUrl,
+      authType: "oauth",
+    });
+    const started = await service.startOAuth("tenant-a", "principal-a", connection.id);
+    const authorization = await fetch(started.authorizationUrl!, { redirect: "manual" });
+    const callback = new URL(authorization.headers.get("location")!);
+    await service.finishOAuth(
+      callback.searchParams.get("state")!,
+      callback.searchParams.get("code")!,
+      callback.searchParams.get("iss") ?? undefined,
+    );
+    const row = await db.one<{ encrypted_credentials: string }>(
+      `select encrypted_credentials from mcp_connections where id = $1 and tenant_id = $2`,
+      [connection.id, "tenant-a"],
+    );
+    const credentials = decryptMcpCredentials(secretsKeyFor(config), row?.encrypted_credentials);
+    if (credentials.tokens) delete credentials.tokens.refresh_token;
+    await db.query(
+      `update mcp_connections set encrypted_credentials = $3 where id = $1 and tenant_id = $2`,
+      [connection.id, "tenant-a", encryptMcpCredentials(secretsKeyFor(config), credentials)],
+    );
+    const resolved = await service.resolveToolTransport("tenant-a", connection.id);
+    try {
+      await expect(resolved.transport.callTool("needs_scope", {})).rejects.toMatchObject({
+        code: "MCP_AUTH_REQUIRED",
+      });
+    } finally {
+      await resolved.close();
+    }
+  });
+
   it("uses CIMD instead of dynamic registration when the public URL is HTTPS", async () => {
     const cimdConfig: ServerConfig = { ...config, publicBaseUrl: "https://mcp.example.com" };
     const service = createMcpConnectionService(db, cimdConfig);
@@ -466,7 +514,7 @@ describe("MCP OAuth", () => {
     });
     const connected = await service.get("tenant-a", connection.id);
     expect(connected?.status).toBe("connected");
-    expect(connected?.tool_count).toBe(1);
+    expect(connected?.tool_count).toBe(2);
 
     const resolved = await service.resolveToolTransport("tenant-a", connection.id);
     try {

@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { ServerTracer } from "../telemetry.js";
 import type {
   JsonObject,
   JsonSchema,
@@ -21,6 +22,7 @@ export interface McpSdkTransportOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
   cacheTtlMs?: number;
+  tracer?: ServerTracer;
 }
 
 export const mcpToolMetrics = {
@@ -81,6 +83,10 @@ export class McpSdkTransport implements McpClientTransport {
   ): Promise<McpCallToolResult> {
     const client = await this.connect(signal);
     const started = Date.now();
+    const span = this.options.tracer?.startSpan("mcp.tool.call", {
+      ...(this.options.connectionId ? { connectionId: this.options.connectionId } : {}),
+      toolName: name,
+    });
     try {
       const result = await client.callTool(
         { name, arguments: args },
@@ -91,6 +97,7 @@ export class McpSdkTransport implements McpClientTransport {
         },
       );
       mcpToolMetrics.calls += 1;
+      span?.setAttribute("outcome", result.isError ? "tool_error" : "ok");
       return {
         content: result.content as JsonValue,
         ...(result.isError !== undefined && result.isError !== null
@@ -99,10 +106,14 @@ export class McpSdkTransport implements McpClientTransport {
       };
     } catch (error) {
       mcpToolMetrics.failures += 1;
+      span?.setAttribute("outcome", "error");
+      span?.setAttribute("error", error instanceof Error ? error.message : String(error));
       throw this.mapError(error);
     } finally {
       mcpToolMetrics.latencyMs += Date.now() - started;
       mcpToolMetrics.samples += 1;
+      span?.setAttribute("durationMs", Date.now() - started);
+      span?.end();
     }
   }
 

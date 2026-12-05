@@ -88,6 +88,17 @@ If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgres
 - run one live model smoke test
 - verify backup/restore procedure
 
+## MCP release gate
+
+- [ ] Catalogue entries have been verified against the real provider with a test account.
+- [ ] `PUBLIC_BASE_URL` is HTTPS and the OAuth callback is registered with every provider.
+- [ ] `MCP_ALLOW_PRIVATE_URLS=false` in production.
+- [ ] Migrations `0018` and `0019` are applied.
+- [ ] `pnpm migrate:mcp` has been run and reports the expected legacy tool count.
+- [ ] `pnpm rollback:mcp` has been rehearsed on a database copy.
+- [ ] Mock MCP/OAuth smoke and load tests pass in the target environment.
+- [ ] `MCP_CONNECTIONS_ENABLED` and `MCP_CATALOGUE_ENABLED` match the rollout plan.
+
 ## Tenant quotas and throttling
 
 Quotas are optional and unlimited when unset. Set them through the admin API:

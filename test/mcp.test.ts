@@ -9,6 +9,7 @@ import type { ServerConfig } from "../packages/core/src/config.js";
 import {
   MCP_CATALOGUE,
   McpSdkTransport,
+  catalogueVerification,
   assertMcpUrlAllowed,
   backfillLegacyMcpTools,
   decryptMcpCredentials,
@@ -197,6 +198,9 @@ describe("MCP catalogue", () => {
     const ids = MCP_CATALOGUE.map((entry) => entry.id);
     expect(ids).toEqual(expect.arrayContaining(["linear", "notion", "sentry", "atlassian", "stripe"]));
     expect(MCP_CATALOGUE.find((entry) => entry.id === "slack")?.requiresSetup).toBe(true);
+    for (const entry of MCP_CATALOGUE) {
+      expect(catalogueVerification(entry).length).toBeGreaterThan(0);
+    }
   });
 });
 

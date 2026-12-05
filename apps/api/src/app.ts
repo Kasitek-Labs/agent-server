@@ -399,7 +399,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   const knowledge =
     deps.knowledge ??
     createKnowledgeService(deps.db, deps.config, { workerId: deps.config.workerId });
-  const mcp = deps.mcp ?? createMcpConnectionService(deps.db, deps.config);
+  const mcp =
+    deps.mcp ??
+    createMcpConnectionService(deps.db, deps.config, {
+      ...(deps.tracer ? { tracer: deps.tracer } : {}),
+    });
   const activity = new ActivityStore(deps.db);
   app.addContentTypeParser(
     ["application/octet-stream", "application/pdf"],

@@ -28,7 +28,7 @@ await ensureBootstrapAdmin(db, {
 });
 
 const tracer = tracerFromEnv();
-const mcp = createMcpConnectionService(db, config);
+const mcp = createMcpConnectionService(db, config, { tracer: tracer });
 const knowledge = createKnowledgeService(db, config, {
   workerId: config.workerId,
   ...(tracer ? { tracer } : {}),
