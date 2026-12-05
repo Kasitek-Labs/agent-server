@@ -626,6 +626,17 @@ async function loadOlder() {
   container.scrollTop = container.scrollHeight - previousHeight;
 }
 
+function showAgentTab(tab) {
+  for (const button of document.querySelectorAll(".agent-tab")) {
+    const active = button.dataset.agentTab === tab;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll(".agent-panel")) {
+    panel.hidden = panel.dataset.agentPanel !== tab;
+  }
+}
+
 function openAgentDialog(mode) {
   state.dialogMode = mode;
   const editing = mode === "edit" && state.agent && state.agentDetail;
@@ -643,7 +654,8 @@ function openAgentDialog(mode) {
     : "The agent is deployed and ready to chat.";
   renderToolChoices();
   renderDelegationChoices();
-  $("agentKnowledgeDetails").hidden = !editing;
+  $("agentKnowledgeTab").hidden = !editing;
+  showAgentTab("basics");
   if (editing) {
     renderAgentKnowledgeChoices();
     loadAgentKnowledgeBases()
@@ -2055,6 +2067,9 @@ function bindEvents() {
       searchKnowledgeBase();
     }
   });
+  for (const tab of document.querySelectorAll(".agent-tab")) {
+    tab.addEventListener("click", () => showAgentTab(tab.dataset.agentTab));
+  }
   for (const tab of document.querySelectorAll(".settings-tab")) {
     tab.addEventListener("click", () => {
       showSettingsTab(tab.dataset.settingsTab);

@@ -933,3 +933,45 @@ body { font-size: 14px; }
   padding: 8px;
   transition: background .15s ease, border-color .15s ease;
 }
+
+.agent-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  margin: -4px 0 16px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.agent-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 9px 12px;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.agent-tab:hover {
+  color: var(--ink);
+}
+
+.agent-tab.active {
+  color: var(--ink);
+  border-bottom-color: var(--ink);
+  font-weight: 600;
+}
+
+.agent-panels {
+  min-height: 280px;
+}
+
+.agent-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.agent-panel .meta {
+  margin: 0;
+}

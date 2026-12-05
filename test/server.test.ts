@@ -1194,10 +1194,12 @@ describe("agent server", () => {
       expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
       await page.fill("#instructions", "UI agent.");
-      expect(await page.isVisible("#agentKnowledgeDetails")).toBe(false);
+      expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 15000 });
       await page.click("#configureAgent");
+      expect(await page.isVisible("#agentKnowledgeTab")).toBe(true);
+      await page.click("#agentKnowledgeTab");
       expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
       await page.fill("#agentKnowledgeName", "ui-knowledge");
       await page.click("#createAgentKnowledgeButton");
