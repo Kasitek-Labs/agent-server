@@ -973,30 +973,24 @@ async function loadProvider() {
   try {
     const payload = await api("GET", "/v1/providers");
     state.provider = payload.provider;
-    const summary = $("providerSummary");
-    summary.innerHTML = "";
     if (payload.provider) {
-      $("providerKind").value = payload.provider.provider;
+      $("providerEmpty").hidden = true;
+      $("providerCard").hidden = false;
+      $("configureProvider").textContent = "Configure provider";
+      const names = { openai: "OpenAI", openrouter: "OpenRouter", custom: "Custom endpoint" };
+      $("providerMark").textContent = (names[payload.provider.provider] || "AI").slice(0, 1);
+      $("providerName").textContent = names[payload.provider.provider] || payload.provider.provider;
+      $("providerMeta").textContent = `${payload.provider.model} · key saved`;
+      $("providerEndpointText").textContent = payload.provider.baseUrl;
+      $("providerModelText").textContent = payload.provider.model;
+      $("providerKeyText").textContent = payload.provider.hasApiKey ? "Saved" : "Missing";
+      setProviderSelection(payload.provider.provider);
       $("providerBaseUrl").value = payload.provider.baseUrl;
       $("providerModel").value = payload.provider.model;
-      const rows = [
-        ["Provider", payload.provider.provider],
-        ["Model", payload.provider.model],
-        ["Base URL", payload.provider.baseUrl],
-        ["API key", payload.provider.hasApiKey ? "Saved" : "Missing"],
-      ];
-      for (const [label, value] of rows) {
-        const row = document.createElement("div");
-        row.className = "summary-row";
-        const key = document.createElement("span");
-        key.textContent = label;
-        const val = document.createElement("span");
-        val.textContent = value;
-        row.append(key, val);
-        summary.appendChild(row);
-      }
     } else {
-      summary.textContent = "No provider configured yet.";
+      $("providerEmpty").hidden = false;
+      $("providerCard").hidden = true;
+      $("configureProvider").textContent = "Connect provider";
     }
   } catch {
     // non-admin members cannot read provider settings
@@ -1009,38 +1003,52 @@ function providerDefaults(kind) {
   return { baseUrl: "", model: "" };
 }
 
-async function saveProvider(event) {
-  event?.preventDefault();
-  try {
-    const payload = await api("PUT", "/v1/providers", {
-      provider: $("providerKind").value,
-      baseUrl: $("providerBaseUrl").value.trim(),
-      model: $("providerModel").value.trim(),
-      ...($("providerApiKey").value.trim() ? { apiKey: $("providerApiKey").value.trim() } : {}),
-    });
-    state.provider = payload.provider;
-    $("providerApiKey").value = "";
-    $("providerStatus").textContent = `Saved · ${payload.provider.provider} · ${payload.provider.model}`;
-    await loadProvider();
-    closeDialog("providerDialog");
-    toast("Provider saved.");
-  } catch (error) {
-    $("providerStatus").textContent = `error: ${error.message}`;
-  }
+function selectedProviderKind() {
+  return document.querySelector('input[name="provider"]:checked')?.value || "openai";
 }
 
-async function testProvider() {
+function setProviderSelection(kind) {
+  const input = document.querySelector(`input[name="provider"][value="${kind}"]`);
+  if (input) input.checked = true;
+  $("providerAdvanced").hidden = kind !== "custom";
+  if (kind === "custom") $("providerAdvanced").open = true;
+}
+
+function applyProviderDefaults(kind) {
+  const defaults = providerDefaults(kind);
+  $("providerBaseUrl").value = defaults.baseUrl;
+  $("providerModel").value = defaults.model;
+  $("providerAdvanced").hidden = kind !== "custom";
+  if (kind === "custom") $("providerAdvanced").open = true;
+}
+
+async function saveProvider(event) {
+  event?.preventDefault();
+  const provider = selectedProviderKind();
+  const defaults = providerDefaults(provider);
+  const apiKey = $("providerApiKey").value.trim();
+  if (!apiKey && !state.provider) {
+    $("providerDialogStatus").textContent = "Paste an API key first.";
+    return;
+  }
   try {
-    $("providerStatus").textContent = "Testing provider...";
-    const payload = await api("POST", "/v1/providers/test", {
-      provider: $("providerKind").value,
-      baseUrl: $("providerBaseUrl").value.trim(),
-      model: $("providerModel").value.trim(),
-      ...($("providerApiKey").value.trim() ? { apiKey: $("providerApiKey").value.trim() } : {}),
+    const saved = await api("PUT", "/v1/providers", {
+      provider,
+      baseUrl: $("providerBaseUrl").value.trim() || defaults.baseUrl,
+      model: $("providerModel").value.trim() || defaults.model,
+      ...(apiKey ? { apiKey } : {}),
     });
-    $("providerStatus").textContent = `Connected · ${payload.models} models available`;
+    state.provider = saved.provider;
+    $("providerApiKey").value = "";
+    $("providerDialogStatus").textContent = "Testing connection...";
+    const tested = await api("POST", "/v1/providers/test", {});
+    $("providerStatus").textContent = `Connected · ${tested.models} models available`;
+    $("providerDialogStatus").textContent = "";
+    await loadProvider();
+    closeDialog("providerDialog");
+    toast(`Provider connected · ${tested.models} models`);
   } catch (error) {
-    $("providerStatus").textContent = `error: ${error.message}`;
+    $("providerDialogStatus").textContent = `error: ${error.message}`;
   }
 }
 
@@ -1291,12 +1299,16 @@ function closeDialog(id) {
 }
 
 function openProviderDialog() {
+  const kind = state.provider?.provider || "openai";
+  setProviderSelection(kind);
   if (state.provider) {
-    $("providerKind").value = state.provider.provider;
     $("providerBaseUrl").value = state.provider.baseUrl;
     $("providerModel").value = state.provider.model;
+  } else {
+    applyProviderDefaults(kind);
   }
-  $("providerStatus").textContent = "";
+  $("providerApiKey").value = "";
+  $("providerDialogStatus").textContent = "";
   openDialog("providerDialog");
 }
 
@@ -1355,7 +1367,6 @@ function bindEvents() {
   $("backToLogin").addEventListener("click", () => showAuthView("login"));
   $("backToLoginApi").addEventListener("click", () => showAuthView("login"));
   $("providerForm").addEventListener("submit", saveProvider);
-  $("testProvider").addEventListener("click", testProvider);
   $("apiKeyCreateForm").addEventListener("submit", createApiKey);
   $("credentialForm").addEventListener("submit", createCredential);
   $("inviteForm").addEventListener("submit", createInvite);
@@ -1380,13 +1391,9 @@ function bindEvents() {
   for (const tab of document.querySelectorAll(".settings-tab")) {
     tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
   }
-  $("providerKind").addEventListener("change", () => {
-    const defaults = providerDefaults($("providerKind").value);
-    if (!state.provider || state.provider.provider !== $("providerKind").value) {
-      $("providerBaseUrl").value = defaults.baseUrl;
-      $("providerModel").value = defaults.model;
-    }
-  });
+  for (const input of document.querySelectorAll('input[name="provider"]')) {
+    input.addEventListener("change", () => applyProviderDefaults(input.value));
+  }
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));

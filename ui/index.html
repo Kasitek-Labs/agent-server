@@ -246,8 +246,23 @@
         <div class="settings-panels">
           <section id="providerSection" class="settings-panel" data-settings-panel="provider" hidden>
             <h3 class="settings-title">AI provider</h3>
-            <div id="providerSummary" class="settings-summary">No provider configured.</div>
-            <button id="configureProvider" class="btn primary" type="button">Configure provider</button>
+            <div id="providerEmpty" class="provider-empty">Connect an AI provider to start running agents.</div>
+            <details id="providerCard" class="provider-card" hidden>
+              <summary>
+                <span id="providerMark" class="provider-mark">O</span>
+                <span class="provider-card-text">
+                  <span id="providerName">OpenAI</span>
+                  <span id="providerMeta" class="meta">Configured</span>
+                </span>
+              </summary>
+              <div class="provider-details">
+                <div class="summary-row"><span>Endpoint</span><span id="providerEndpointText"></span></div>
+                <div class="summary-row"><span>Default model</span><span id="providerModelText"></span></div>
+                <div class="summary-row"><span>API key</span><span id="providerKeyText">Saved</span></div>
+              </div>
+            </details>
+            <button id="configureProvider" class="btn secondary" type="button">Connect provider</button>
+            <div id="providerStatus" class="invite-status"></div>
           </section>
 
           <section id="apiKeysSection" class="settings-panel" data-settings-panel="api-keys" hidden>
@@ -300,30 +315,37 @@
   <dialog id="providerDialog" class="dialog small-dialog">
     <form id="providerForm">
       <div class="dialog-head">
-        <h2>AI provider</h2>
+        <h2>Connect AI provider</h2>
         <button id="providerClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <div class="inline-fields">
-          <label class="field"><span>Provider</span>
-            <select id="providerKind">
-              <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="custom">Custom OpenAI-compatible</option>
-            </select>
+        <div id="providerChoices" class="provider-choices">
+          <label class="provider-choice">
+            <input type="radio" name="provider" value="openai" />
+            <span><strong>OpenAI</strong><small>GPT models via api.openai.com</small></span>
           </label>
-          <label class="field"><span>Default model</span><input id="providerModel" placeholder="gpt-4.1-mini" /></label>
+          <label class="provider-choice">
+            <input type="radio" name="provider" value="openrouter" />
+            <span><strong>OpenRouter</strong><small>One key for many models</small></span>
+          </label>
+          <label class="provider-choice">
+            <input type="radio" name="provider" value="custom" />
+            <span><strong>Custom endpoint</strong><small>Any OpenAI-compatible API</small></span>
+          </label>
         </div>
-        <label class="field"><span>Base URL</span><input id="providerBaseUrl" placeholder="https://api.openai.com/v1" /></label>
-        <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Leave blank to keep the saved key" /></label>
-        <div id="providerStatus" class="invite-status"></div>
+        <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Paste the provider API key" /></label>
+        <details id="providerAdvanced" class="provider-advanced" hidden>
+          <summary>Custom endpoint settings</summary>
+          <label class="field"><span>Base URL</span><input id="providerBaseUrl" placeholder="https://api.example.com/v1" /></label>
+          <label class="field"><span>Default model</span><input id="providerModel" placeholder="model-name" /></label>
+        </details>
+        <div id="providerDialogStatus" class="invite-status"></div>
       </div>
       <div class="dialog-foot">
-        <p class="dialog-note">Keys are encrypted at rest.</p>
+        <p class="dialog-note">The key is encrypted and never returned.</p>
         <div class="dialog-actions">
           <button id="providerCancel" class="btn secondary" type="button">Cancel</button>
-          <button id="testProvider" class="btn secondary" type="button">Test</button>
-          <button id="saveProvider" class="btn primary" type="submit">Save provider</button>
+          <button id="saveProvider" class="btn primary" type="submit">Save & test</button>
         </div>
       </div>
     </form>

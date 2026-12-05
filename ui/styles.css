@@ -739,3 +739,62 @@ body { font-size: 14px; }
 .small-dialog { width: min(460px, calc(100vw - 40px)); }
 .small-dialog .dialog-body { max-height: calc(100vh - 200px); }
 .small-dialog .dialog-foot { flex-wrap: wrap; }
+
+/* Provider catalog and collapsed card */
+.provider-empty { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
+.provider-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.provider-card summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.provider-card summary::-webkit-details-marker { display: none; }
+.provider-card summary::after {
+  content: "›";
+  color: var(--muted);
+  font-size: 19px;
+  margin-left: auto;
+}
+.provider-card[open] summary::after { transform: rotate(90deg); }
+.provider-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--soft);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #444;
+}
+.provider-card-text { display: flex; flex-direction: column; gap: 1px; font-size: 13px; }
+.provider-card-text .meta { font-size: 11px; }
+.provider-details { border-top: 1px solid var(--line); padding: 9px 12px 12px; }
+.provider-details .summary-row { display: flex; justify-content: space-between; gap: 14px; padding: 3px 0; font-size: 12px; }
+.provider-details .summary-row span:first-child { color: var(--muted); }
+.provider-choices { display: grid; gap: 6px; margin-bottom: 16px; }
+.provider-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px 11px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.provider-choice:has(input:checked) { border-color: #666; background: var(--soft-2); }
+.provider-choice input { margin-top: 2px; }
+.provider-choice small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+.provider-advanced { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 2px; }
+.provider-advanced summary { cursor: pointer; font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+.provider-advanced .field { margin-bottom: 12px; }
