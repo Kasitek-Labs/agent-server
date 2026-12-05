@@ -263,6 +263,24 @@
         <button id="createApiKey" class="btn secondary" type="button">Create API key</button>
         <div id="apiKeyStatus" class="invite-status"></div>
       </section>
+      <section id="credentialsSection" class="system-section" hidden>
+        <div class="nav-label">Tools & credentials</div>
+        <div id="toolsList" class="team-list"></div>
+        <div id="credentialsList" class="team-list"></div>
+        <div class="inline-fields">
+          <label class="field"><span>Name</span><input id="credentialName" placeholder="stripe-production" /></label>
+          <label class="field"><span>Provider</span>
+            <select id="credentialProvider">
+              <option value="env">Environment variable</option>
+              <option value="file">File</option>
+              <option value="vault">Vault</option>
+            </select>
+          </label>
+        </div>
+        <label class="field"><span>Reference</span><input id="credentialReference" placeholder="STRIPE_API_KEY or /run/secrets/stripe" /></label>
+        <button id="createCredential" class="btn secondary" type="button">Add credential reference</button>
+        <div id="credentialStatus" class="invite-status"></div>
+      </section>
       <section id="systemSection" class="system-section" hidden>
         <div class="nav-label">System</div>
         <div id="systemStatus" class="invite-status"></div>

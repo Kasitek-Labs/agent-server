@@ -1095,6 +1095,69 @@ async function revokeApiKey(hash) {
   }
 }
 
+async function loadCredentials() {
+  const [toolsPayload, secretsPayload] = await Promise.all([
+    api("GET", "/v1/tools"),
+    api("GET", "/v1/secret-refs"),
+  ]);
+  const tools = $("toolsList");
+  tools.innerHTML = "";
+  const toolRows = toolsPayload.tools || [];
+  if (toolRows.length === 0) {
+    tools.textContent = "No tools registered yet.";
+  } else {
+    for (const tool of toolRows) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const name = document.createElement("span");
+      name.textContent = tool.name;
+      const kind = document.createElement("span");
+      kind.textContent = tool.kind || "tool";
+      row.append(name, kind);
+      tools.appendChild(row);
+    }
+  }
+  const secrets = $("credentialsList");
+  secrets.innerHTML = "";
+  const secretRows = secretsPayload.secrets || secretsPayload.secretRefs || secretsPayload.refs || [];
+  if (secretRows.length === 0) {
+    secrets.textContent = "No credential references yet.";
+  } else {
+    for (const secret of secretRows) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const name = document.createElement("span");
+      name.textContent = secret.name;
+      const detail = document.createElement("span");
+      detail.textContent = `${secret.provider} · ${secret.reference}`;
+      row.append(name, detail);
+      secrets.appendChild(row);
+    }
+  }
+}
+
+async function createCredential() {
+  try {
+    const name = $("credentialName").value.trim();
+    const reference = $("credentialReference").value.trim();
+    if (!name || !reference) {
+      $("credentialStatus").textContent = "Name and reference are required.";
+      return;
+    }
+    await api("POST", "/v1/secret-refs", {
+      name,
+      provider: $("credentialProvider").value,
+      reference,
+    });
+    $("credentialName").value = "";
+    $("credentialReference").value = "";
+    $("credentialStatus").textContent = "Credential reference added.";
+    await loadCredentials();
+  } catch (error) {
+    $("credentialStatus").textContent = `error: ${error.message}`;
+  }
+}
+
 async function loadSystem() {
   const payload = await api("GET", "/v1/system");
   $("systemStatus").textContent = [
@@ -1198,11 +1261,13 @@ function openSystem() {
   $("teamSection").hidden = !admin;
   $("providerSection").hidden = !admin;
   $("apiKeysSection").hidden = !admin;
+  $("credentialsSection").hidden = !admin;
   $("systemSection").hidden = !admin;
   if (admin) {
     loadProvider().catch(() => undefined);
     loadTeam().catch(() => undefined);
     loadApiKeys().catch(() => undefined);
+    loadCredentials().catch(() => undefined);
     loadSystem().catch(() => undefined);
   }
   if (!$( "systemDialog").open) $( "systemDialog").showModal();
@@ -1230,6 +1295,7 @@ function bindEvents() {
   $("saveProvider").addEventListener("click", saveProvider);
   $("testProvider").addEventListener("click", testProvider);
   $("createApiKey").addEventListener("click", createApiKey);
+  $("createCredential").addEventListener("click", createCredential);
   $("providerKind").addEventListener("change", () => {
     const defaults = providerDefaults($("providerKind").value);
     if (!state.provider || state.provider.provider !== $("providerKind").value) {
