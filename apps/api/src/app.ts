@@ -2426,6 +2426,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       citationMode?: CitationMode;
       indexBackend?: "pgvector" | "qdrant";
       redactionConfig?: JsonObject;
+      isDefault?: boolean;
     };
     if (!body?.name?.trim()) {
       reply.code(400);
@@ -2444,6 +2445,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         ...(body.citationMode ? { citationMode: body.citationMode } : {}),
         ...(body.indexBackend ? { indexBackend: body.indexBackend } : {}),
         ...(body.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
+        ...(body.isDefault ? { isDefault: true } : {}),
       });
       await audit(deps.db, auth, "knowledge_base.create", "knowledge_base", knowledgeBase.id);
       reply.code(201);
@@ -2456,6 +2458,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.get("/v1/knowledge-bases", async (request) => {
     const auth = request.auth!;
     return { knowledgeBases: await knowledge.listKnowledgeBases(auth.tenantId) };
+  });
+
+  app.post("/v1/knowledge-bases/ensure-default", async (request, reply) => {
+    const auth = request.auth!;
+    try {
+      const knowledgeBase = await knowledge.ensureDefaultCollection(auth.tenantId);
+      return { knowledgeBase };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
   });
 
   app.get("/v1/knowledge/health", async () => ({ health: await knowledge.health() }));
@@ -2577,6 +2589,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       chunkOverlap?: number;
       redactionConfig?: JsonObject;
       status?: string;
+      isDefault?: boolean;
     };
     try {
       const knowledgeBase = await knowledge.updateKnowledgeBase(auth.tenantId, id, {
@@ -2588,6 +2601,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         ...(body?.chunkOverlap !== undefined ? { chunkOverlap: body.chunkOverlap } : {}),
         ...(body?.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
         ...(body?.status ? { status: body.status } : {}),
+        ...(body?.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
       });
       if (!knowledgeBase) {
         reply.code(404);
@@ -2600,9 +2614,23 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
   });
 
-  app.delete("/v1/knowledge-bases/:id", async (request) => {
+  app.delete("/v1/knowledge-bases/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "collection not found" } };
+    }
+    if (knowledgeBase.is_default) {
+      reply.code(409);
+      return {
+        error: {
+          code: "DEFAULT_COLLECTION",
+          message: "Set another collection as default before deleting this one",
+        },
+      };
+    }
     const deleted = await knowledge.deleteKnowledgeBase(auth.tenantId, id);
     if (deleted) await audit(deps.db, auth, "knowledge_base.delete", "knowledge_base", id);
     return { deleted };

@@ -102,6 +102,9 @@
           },
           "chunk_count": {
             "type": "integer"
+          },
+          "is_default": {
+            "type": "boolean"
           }
         },
         "additionalProperties": true
@@ -557,6 +560,9 @@
           },
           "redactionConfig": {
             "type": "object"
+          },
+          "isDefault": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -596,6 +602,9 @@
           },
           "status": {
             "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -4873,6 +4882,51 @@
           },
           "404": {
             "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/knowledge-bases/ensure-default": {
+      "post": {
+        "tags": [
+          "Knowledge"
+        ],
+        "summary": "Ensure the default General collection exists",
+        "responses": {
+          "200": {
+            "description": "ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "knowledgeBase": {
+                      "$ref": "#/components/schemas/KnowledgeBase"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "error",
             "content": {
               "application/json": {
                 "schema": {

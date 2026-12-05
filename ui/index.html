@@ -223,12 +223,16 @@
             <p class="meta" id="delegationSummary">None</p>
           </section>
           <section class="agent-panel" id="agentKnowledgeDetails" data-agent-panel="knowledge" hidden>
-            <p class="field-hint">This agent searches the knowledge bases selected below.</p>
+            <p class="field-hint">Collections this agent can search.</p>
+            <div id="agentKnowledgeEmpty" class="knowledge-empty knowledge-empty-compact" hidden>
+              <h3>No collections attached</h3>
+              <p>This agent can’t search your documents yet. Add documents or attach an existing collection.</p>
+            </div>
             <div id="agentKnowledgeList" class="option-list"></div>
             <p class="meta" id="agentKnowledgeSummary">None</p>
             <div class="button-row">
-              <button id="openAttachKnowledge" class="btn secondary" type="button">Attach knowledge</button>
-              <button id="openUploadKnowledge" class="btn secondary" type="button">Upload document</button>
+              <button id="openUploadKnowledge" class="btn primary" type="button">Add documents</button>
+              <button id="openAttachKnowledge" class="btn secondary" type="button">Attach collection</button>
             </div>
             <div id="agentKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
           </section>
@@ -311,10 +315,12 @@
           </section>
 
           <section id="knowledgeSection" class="settings-panel" data-settings-panel="knowledge" hidden>
-            <h3 class="settings-title">Knowledge</h3>
+            <h3 class="settings-title">Collections</h3>
+            <p class="field-hint">Collections organize documents for search. Agents search the collections attached to them.</p>
             <div class="inline-fields">
-              <label class="field"><span>Name</span><input id="knowledgeName" placeholder="Policies" /></label>
-              <button id="createKnowledgeBaseButton" class="btn primary" type="button">Create</button>
+              <label class="field"><span>Collection name</span><input id="knowledgeName" placeholder="HR, Legal, Support…" /></label>
+              <label class="field"><span>Description</span><input id="knowledgeDescription" placeholder="What belongs here? (optional)" /></label>
+              <button id="createKnowledgeBaseButton" class="btn primary" type="button">Create collection</button>
             </div>
             <div id="knowledgeList" class="knowledge-list"></div>
             <div id="knowledgeDocuments" class="knowledge-documents"></div>
@@ -383,21 +389,24 @@
   <dialog id="attachKnowledgeDialog" class="dialog knowledge-picker-dialog">
     <form id="attachKnowledgeForm">
       <div class="dialog-head">
-        <h2>Attach knowledge</h2>
+        <h2 id="attachKnowledgeTitle">Attach collections</h2>
         <button id="attachKnowledgeClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
         <div id="attachKnowledgeEmpty" class="knowledge-empty" hidden>
           <div class="knowledge-empty-icon" aria-hidden="true">◫</div>
-          <h3>No knowledge bases to attach</h3>
-          <p>This agent can’t search your documents until you add a knowledge base.</p>
-          <button id="attachKnowledgeUpload" class="btn primary" type="button">Upload documents</button>
+          <h3>No collections available</h3>
+          <p>Create a collection first, then attach it to this agent.</p>
+          <div class="button-row">
+            <button id="attachKnowledgeCreateEmpty" class="btn primary" type="button">New collection</button>
+            <button id="attachKnowledgeUpload" class="btn secondary" type="button">Add documents</button>
+          </div>
         </div>
         <div id="attachKnowledgePicker" hidden>
-          <label class="field knowledge-search-field">
-            <span>Search knowledge bases</span>
-            <input id="attachKnowledgeSearch" placeholder="Search by name…" autocomplete="off" />
-          </label>
+          <div class="knowledge-picker-toolbar">
+            <input id="attachKnowledgeSearch" placeholder="Search collections…" autocomplete="off" />
+            <button id="attachKnowledgeCreate" class="btn secondary" type="button">New collection</button>
+          </div>
           <div class="knowledge-table-wrap">
             <table class="knowledge-table">
               <thead>
@@ -418,7 +427,7 @@
         </div>
       </div>
       <div class="dialog-foot">
-        <p class="dialog-note" id="attachKnowledgeNote">Select knowledge bases to attach.</p>
+        <p class="dialog-note" id="attachKnowledgeNote">Select collections to attach.</p>
         <div class="dialog-actions">
           <button id="attachKnowledgeCancel" class="btn secondary" type="button">Cancel</button>
           <button id="attachKnowledgeSave" class="btn primary" type="submit" disabled>Attach selected</button>
@@ -430,24 +439,49 @@
   <dialog id="uploadKnowledgeDialog" class="dialog small-dialog">
     <form id="uploadKnowledgeForm">
       <div class="dialog-head">
-        <h2>Upload document</h2>
+        <h2>Add documents</h2>
         <button id="uploadKnowledgeClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <label class="field">
-          <span>Add to knowledge base</span>
-          <select id="uploadKnowledgeTarget"></select>
-        </label>
-        <p class="field-hint">To create a new knowledge base, name it here and upload the first document.</p>
-        <label class="field"><span>New knowledge base (optional)</span><input id="uploadKnowledgeNewName" placeholder="Policies, handbook, support…" /></label>
-        <label class="field"><span>File</span><input id="uploadKnowledgeFile" type="file" accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
+        <div class="knowledge-destination">
+          <div>
+            <div class="nav-label">Destination</div>
+            <div class="knowledge-name" id="uploadKnowledgeDestinationName">General</div>
+            <div class="meta" id="uploadKnowledgeDestinationMeta"></div>
+          </div>
+          <button id="changeUploadKnowledgeDestination" class="btn secondary" type="button">Change</button>
+        </div>
+        <p class="field-hint">Documents are indexed into this collection. Change the destination before uploading if needed.</p>
+        <label class="field"><span>Files</span><input id="uploadKnowledgeFile" type="file" multiple accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
         <div id="uploadKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
       </div>
       <div class="dialog-foot">
-        <p class="dialog-note">The document is indexed in the background.</p>
+        <p class="dialog-note">Documents are indexed in the background.</p>
         <div class="dialog-actions">
           <button id="uploadKnowledgeCancel" class="btn secondary" type="button">Cancel</button>
-          <button id="uploadKnowledgeSubmit" class="btn primary" type="submit">Upload and index</button>
+          <button id="uploadKnowledgeSubmit" class="btn primary" type="submit">Add documents</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="createCollectionDialog" class="dialog small-dialog">
+    <form id="createCollectionForm">
+      <div class="dialog-head">
+        <h2>New collection</h2>
+        <button id="createCollectionClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field"><span>Name</span><input id="createCollectionName" autocomplete="off" placeholder="HR, Legal, Support…" required /></label>
+        <label class="field"><span>Description</span><input id="createCollectionDescription" placeholder="What belongs in this collection?" /></label>
+        <label class="check-row"><input id="createCollectionDefault" type="checkbox" /> Make this the default collection</label>
+        <div id="createCollectionStatus" class="invite-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Collections organize documents for search.</p>
+        <div class="dialog-actions">
+          <button id="createCollectionCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="createCollectionSubmit" class="btn primary" type="submit">Create collection</button>
         </div>
       </div>
     </form>

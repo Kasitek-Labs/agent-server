@@ -1125,3 +1125,34 @@ body { font-size: 14px; }
 .knowledge-preview-search .btn {
   flex-shrink: 0;
 }
+
+.knowledge-picker-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.knowledge-picker-toolbar input {
+  flex: 1;
+}
+
+.knowledge-destination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--soft-2);
+}
+
+.knowledge-empty-compact {
+  padding: 24px 12px;
+}
+
+.knowledge-status-default {
+  background: #e8eefc;
+  color: #2f4fa3;
+}

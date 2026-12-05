@@ -510,6 +510,11 @@ export const openapiOperations = [
     "method": "PATCH",
     "path": "/v1/knowledge-bases/{id}/feedback/{feedbackId}",
     "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/knowledge-bases/ensure-default",
+    "description": null
   }
 ] as const;
 

@@ -1203,12 +1203,21 @@ describe("agent server", () => {
       expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
       await page.click("#openAttachKnowledge");
       await page.waitForFunction(
-        () => document.querySelector("#attachKnowledgeEmpty")?.textContent?.includes("No knowledge bases to attach"),
+        () => document.querySelector("#attachKnowledgeEmpty")?.textContent?.includes("No collections available"),
         null,
         { timeout: 15000 },
       );
       await page.click("#attachKnowledgeUpload");
-      await page.fill("#uploadKnowledgeNewName", "ui-knowledge");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDestinationName")?.textContent?.includes("General"),
+        null,
+        { timeout: 15000 },
+      );
       await page.setInputFiles("#uploadKnowledgeFile", {
         name: "ui-policy.md",
         mimeType: "text/markdown",
@@ -1216,13 +1225,19 @@ describe("agent server", () => {
       });
       await page.click("#uploadKnowledgeSubmit");
       await page.waitForFunction(
-        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Indexing"),
+        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Uploading"),
         null,
         { timeout: 15000 },
       );
-      const knowledgeJob = await db.one<{ id: string }>(
-        `select id from knowledge_jobs order by created_at desc limit 1`,
-      );
+      let knowledgeJob: { id: string } | undefined;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        knowledgeJob = await db.one<{ id: string }>(
+          `select id from knowledge_jobs order by created_at desc limit 1`,
+        );
+        if (knowledgeJob) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(knowledgeJob).toBeTruthy();
       await (app as unknown as { knowledge: { processJob(id: string): Promise<boolean> } }).knowledge.processJob(
         knowledgeJob!.id,
       );
@@ -1233,9 +1248,9 @@ describe("agent server", () => {
       );
       await page.click("#openAttachKnowledge");
       await page.waitForSelector("#attachKnowledgeTable tr");
-      await page.fill("#attachKnowledgeSearch", "ui-knowledge");
+      await page.fill("#attachKnowledgeSearch", "General");
       await page.waitForFunction(
-        () => document.querySelector("#attachKnowledgeTable")?.textContent?.includes("ui-knowledge"),
+        () => document.querySelector("#attachKnowledgeTable")?.textContent?.includes("General"),
         null,
         { timeout: 15000 },
       );

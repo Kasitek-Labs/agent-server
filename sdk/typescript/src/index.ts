@@ -263,6 +263,7 @@ export class AgentServerClient {
     return this.request<{ knowledgeBase: KnowledgeBase }>("POST", "/v1/knowledge-bases", { name, ...options });
   }
   listKnowledgeBases() { return this.request<{ knowledgeBases: KnowledgeBase[] }>("GET", "/v1/knowledge-bases"); }
+  ensureDefaultKnowledgeBase() { return this.request<{ knowledgeBase: KnowledgeBase }>("POST", "/v1/knowledge-bases/ensure-default", {}); }
   getKnowledgeBase(id: string) { return this.request<{ knowledgeBase: KnowledgeBase; stats: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
   updateKnowledgeBase(id: string, patch: Record<string, unknown>) { return this.request<{ knowledgeBase: KnowledgeBase }>("PATCH", `/v1/knowledge-bases/${encodeURIComponent(id)}`, patch); }
   deleteKnowledgeBase(id: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
