@@ -2528,9 +2528,14 @@ export class KnowledgeService {
             tenantId,
             principalId: identity.principalId,
           });
-    const kbRows = (
-      await Promise.all(kbIds.map((kbId) => this.getKnowledgeBase(tenantId, kbId)))
-    ).filter((row): row is KnowledgeBaseRow => Boolean(row));
+    let kbRows: KnowledgeBaseRow[];
+    try {
+      kbRows = (
+        await Promise.all(kbIds.map((kbId) => this.getKnowledgeBase(tenantId, kbId)))
+      ).filter((row): row is KnowledgeBaseRow => Boolean(row));
+    } catch {
+      return this.emptyResult(started, true);
+    }
     if (query.length === 0) {
       return this.emptyResult(started, true);
     }
@@ -3909,7 +3914,7 @@ export class KnowledgeService {
       index,
       embeddings,
       queue: {
-        ok: dead === 0 && oldestPendingSeconds < 900,
+        ok: Boolean(queue) && dead === 0 && oldestPendingSeconds < 900,
         pending,
         dead,
         oldestPendingSeconds,

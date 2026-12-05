@@ -804,6 +804,55 @@ describe("knowledge ingestion and retrieval", () => {
     expect(health.index.ok).toBe(false);
   });
 
+  it("degrades safely when the database is unavailable", async () => {
+    const failingDb = {
+      pool: {},
+      async query() {
+        throw new Error("database unavailable");
+      },
+      async one() {
+        throw new Error("database unavailable");
+      },
+      async tx() {
+        throw new Error("database unavailable");
+      },
+    } as unknown as Database;
+    const degraded = createKnowledgeService(failingDb, config(), {
+      workerId: "database-failure-test",
+    });
+    const result = await degraded.search("tenant-a", ["missing"], "anything");
+    expect(result.noEvidence).toBe(true);
+    const health = await degraded.health();
+    expect(health.queue.ok).toBe(false);
+  });
+
+  it("fails an upload when object storage cannot be read", async () => {
+    const failingStorage = {
+      id: "failing-storage",
+      async put() {},
+      async get() {
+        throw new Error("object storage unavailable");
+      },
+      async delete() {},
+      async health() {
+        return { ok: false, detail: "object storage unavailable" };
+      },
+    };
+    const degraded = createKnowledgeService(db, config(), {
+      workerId: "storage-failure-test",
+      storage: failingStorage,
+    });
+    const kb = await degraded.createKnowledgeBase("tenant-a", { name: "Storage failure" });
+    await expect(
+      degraded.createDocumentFromBuffer("tenant-a", kb.id, {
+        filename: "storage.md",
+        mimeType: "text/markdown",
+        data: Buffer.from("# Storage\n\nThis should fail."),
+        process: false,
+      }),
+    ).rejects.toThrow("object storage unavailable");
+  });
+
   it("marks ingestion failed when the embedding provider is down", async () => {
     const failingEmbeddings = {
       id: "failing-embeddings",

@@ -33,6 +33,9 @@ Additional measured runs:
 | 10k, rerank off, concurrency 1 | 99 ms | 144 ms | 181 ms | 1.0 | 142 chunks/s |
 | 10k, rerank on, concurrency 10 | 346 ms | 408 ms | 429 ms | 1.0 | 181 chunks/s |
 | 10k, 100-query batch (`retrieveBatch`) | — | — | — | 1.0 | 24.4 ms/query |
+| 10k, 20s soak (241 queries) | — | 104 ms | 158 ms | — | 0 errors |
+| 10k, 100-query burst | — | 2,488 ms | 2,489 ms | — | 0 errors |
+| 2 workers × 5k chunks, 2 tenants | — | 124–143 ms | 129–152 ms | 1.0 | 175 chunks/s each |
 
 Component benchmark (`pnpm bench:knowledge:components`):
 
@@ -46,6 +49,8 @@ Component benchmark (`pnpm bench:knowledge:components`):
 ```
 
 The upload number is local object storage, not a network S3/R2 round trip. The embedding number uses the deterministic provider; hosted providers are network-bound and billed per token. Use the provider rate card to convert tokens/second into cost per 1,000 pages.
+
+The two-worker run used two separate benchmark processes and two tenants; each sustained 175 chunks/s, or roughly 350 chunks/s combined, with recall@10 1.0. The burst run is intentionally beyond the API's normal concurrency guard and shows queueing, not a capacity target; it completed with zero errors but p95 rose to 2.5 s. The soak run sustained 241 queries over 20 seconds with p95 104 ms and zero errors. Use these as load-shape evidence, not as production SLOs.
 
 The batch result runs 100 independent queries through `retrieveBatch` with `Promise.all`. It improves throughput per query in this benchmark but does not change the runtime's default single-query path, because a normal agent turn has one retrieval query. The optional `KnowledgePort.retrieveBatch` contract is available for callers that genuinely have multiple queries; adopt it only after measuring the caller's own latency and provider cost.
 

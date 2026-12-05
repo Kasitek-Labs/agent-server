@@ -28,8 +28,10 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const chunkCount = Math.max(100, argument("chunks", 10_000));
 const queryCount = Math.max(10, argument("queries", 100));
 const concurrency = Math.max(1, argument("concurrency", 1));
+const soakSeconds = Math.max(0, argument("soak-seconds", 0));
+const burst = Math.max(0, argument("burst", 0));
 const rerank = !process.argv.includes("--no-rerank");
-const tenantId = `tenant-bench-${Date.now()}`;
+const tenantId = `tenant-bench-${Date.now()}-${process.pid}`;
 const storageDir = await mkdtemp(join(tmpdir(), "kasitek-bench-"));
 
 const config: ServerConfig = {
@@ -196,6 +198,50 @@ const batchHits = batchResults.filter((entry, index) => {
   const target = queryTargets[index]!;
   return entry.result.provenance.some((item) => item.chunkId === chunkIds[target]);
 }).length;
+const soakLatencies: number[] = [];
+let soakErrors = 0;
+if (soakSeconds > 0) {
+  const deadline = Date.now() + soakSeconds * 1000;
+  let soakCursor = 0;
+  while (Date.now() < deadline) {
+    const target = Math.floor(Math.random() * chunkCount);
+    const started = Date.now();
+    try {
+      await knowledge.search(tenantId, [kb.id], `token${target}`, {
+        limit: 10,
+        rerank,
+        identity: { principalId: "bench", grants: [] },
+      });
+    } catch {
+      soakErrors += 1;
+    }
+    soakLatencies.push(Date.now() - started);
+    soakCursor += 1;
+    if (soakCursor % 20 === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+}
+const burstLatencies: number[] = [];
+let burstErrors = 0;
+if (burst > 0) {
+  const burstStarted = Date.now();
+  await Promise.all(
+    Array.from({ length: burst }, async () => {
+      const target = Math.floor(Math.random() * chunkCount);
+      const started = Date.now();
+      try {
+        await knowledge.search(tenantId, [kb.id], `token${target}`, {
+          limit: 10,
+          rerank,
+          identity: { principalId: "bench", grants: [] },
+        });
+      } catch {
+        burstErrors += 1;
+      }
+      burstLatencies.push(Date.now() - started);
+    }),
+  );
+  void burstStarted;
+}
 const rssAfter = process.memoryUsage().rss;
 
 const output = {
@@ -217,6 +263,19 @@ const output = {
     totalMs: batchMs,
     perQueryMs: batchMs / queryCount,
     recallAt10: batchHits / queryCount,
+  },
+  soak: {
+    seconds: soakSeconds,
+    queries: soakLatencies.length,
+    errors: soakErrors,
+    p95: percentile(soakLatencies, 95),
+    p99: percentile(soakLatencies, 99),
+  },
+  burst: {
+    queries: burst,
+    errors: burstErrors,
+    p95: percentile(burstLatencies, 95),
+    p99: percentile(burstLatencies, 99),
   },
 };
 console.log(JSON.stringify(output, null, 2));
