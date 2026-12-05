@@ -1,6 +1,7 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
 import { seedIdentity } from "../../../packages/core/src/auth.js";
+import { ensureBootstrapAdmin } from "../../../packages/core/src/accounts.js";
 import { buildApp } from "./app.js";
 import { createDefaultModelFactory } from "../../../packages/core/src/runtime.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
@@ -16,6 +17,12 @@ await seedIdentity(db, {
   principalId: config.principalId,
   principalName: config.principalName,
   apiKey: config.apiKey,
+});
+await ensureBootstrapAdmin(db, {
+  tenantId: config.tenantId,
+  email: config.bootstrapAdminEmail,
+  password: config.bootstrapAdminPassword,
+  displayName: config.bootstrapAdminName,
 });
 
 const tracer = tracerFromEnv();

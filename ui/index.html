@@ -10,18 +10,63 @@
 </head>
 <body>
   <div id="auth" class="auth">
-    <form id="loginForm" class="auth-card">
+    <div class="auth-card">
       <div class="auth-brand">kasitek</div>
-      <h1>Sign in</h1>
-      <p class="auth-sub">Open the workspace with your Agent Server API key.</p>
-      <label class="field">
-        <span>API key</span>
-        <input id="apiKey" type="password" autocomplete="off" placeholder="sk_..." />
-      </label>
-      <button id="saveKey" class="btn primary auth-submit" type="submit">Sign in</button>
+      <div id="loginView">
+        <h1>Sign in</h1>
+        <p class="auth-sub">Open the workspace with your account.</p>
+        <form id="loginForm">
+          <label class="field">
+            <span>Email</span>
+            <input id="email" type="email" autocomplete="username" placeholder="you@company.com" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="password" type="password" autocomplete="current-password" required />
+          </label>
+          <button id="loginButton" class="btn primary auth-submit" type="submit">Sign in</button>
+        </form>
+        <div class="auth-links">
+          <button id="showRegister" class="text-button" type="button" hidden>Create account</button>
+          <button id="useApiKey" class="text-button" type="button">Use an API key</button>
+        </div>
+      </div>
+      <div id="registerView" hidden>
+        <h1>Create account</h1>
+        <p id="inviteNotice" class="auth-sub" hidden>You were invited to this workspace. Create your account below.</p>
+        <form id="registerForm">
+          <label class="field">
+            <span>Name</span>
+            <input id="registerName" autocomplete="name" placeholder="Your name" />
+          </label>
+          <label class="field">
+            <span>Email</span>
+            <input id="registerEmail" type="email" autocomplete="username" placeholder="you@company.com" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="registerPassword" type="password" autocomplete="new-password" minlength="10" required />
+            <span class="field-hint">At least 10 characters.</span>
+          </label>
+          <button id="registerButton" class="btn primary auth-submit" type="submit">Create account</button>
+        </form>
+        <button id="backToLogin" class="text-button auth-back" type="button">Back to sign in</button>
+      </div>
+      <div id="apiKeyView" hidden>
+        <h1>Developer access</h1>
+        <p class="auth-sub">Use a server API key for automation or bootstrap access.</p>
+        <form id="apiKeyForm">
+          <label class="field">
+            <span>API key</span>
+            <input id="apiKey" type="password" autocomplete="off" placeholder="sk_..." />
+          </label>
+          <button id="saveKey" class="btn primary auth-submit" type="submit">Sign in with key</button>
+        </form>
+        <button id="backToLoginApi" class="text-button auth-back" type="button">Back to sign in</button>
+      </div>
       <p id="authError" class="form-error"></p>
-      <p class="auth-hint">The key is exchanged for an HttpOnly session and is never stored in the browser.</p>
-    </form>
+      <p class="auth-hint">Your API key or password is exchanged for an HttpOnly session and is never stored in the browser.</p>
+    </div>
   </div>
 
   <div id="app" class="app" hidden>
@@ -189,6 +234,21 @@
       <button id="systemClose" class="icon-button" type="button" aria-label="Close">×</button>
     </div>
     <div class="dialog-body">
+      <section id="teamSection" class="system-section" hidden>
+        <div class="nav-label">Team</div>
+        <div id="teamList" class="team-list"></div>
+        <div class="inline-fields">
+          <label class="field"><span>Invite email</span><input id="inviteEmail" type="email" placeholder="teammate@company.com" /></label>
+          <label class="field"><span>Role</span>
+            <select id="inviteRole">
+              <option value="user">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+        </div>
+        <button id="inviteButton" class="btn secondary" type="button">Create invite link</button>
+        <div id="inviteStatus" class="invite-status"></div>
+      </section>
       <section class="system-section">
         <div class="nav-label">Session</div>
         <p id="sessionInfo" class="meta"></p>

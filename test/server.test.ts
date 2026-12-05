@@ -95,6 +95,7 @@ async function createConversation(deploymentId: string, key = "test-key") {
 }
 
 async function signIn(page: import("playwright").Page): Promise<void> {
+  await page.click("#useApiKey");
   await page.fill("#apiKey", "test-key");
   await page.click("#saveKey");
   await page.waitForFunction(
@@ -1209,6 +1210,35 @@ describe("agent server", () => {
         null,
         { timeout: 15000 },
       );
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
+
+  it("registers and signs in a user through the workspace UI", async () => {
+    await start([], { registrationMode: "open" });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await page.waitForSelector("#showRegister:not([hidden])", { timeout: 10000 });
+      await page.click("#showRegister");
+      await page.fill("#registerName", "Workspace Owner");
+      await page.fill("#registerEmail", "owner@example.com");
+      await page.fill("#registerPassword", "correct-horse-battery");
+      await page.click("#registerButton");
+      await page.waitForSelector("#app:not([hidden])", { timeout: 15000 });
+      await page.waitForFunction(
+        () => document.querySelector("#status")?.textContent?.includes("signed in as owner@example.com"),
+        null,
+        { timeout: 15000 },
+      );
+      expect(await page.textContent("#sessionInfo")).toContain("owner@example.com");
+      expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
     } finally {
       await browser.close();
     }

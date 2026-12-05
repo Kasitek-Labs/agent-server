@@ -765,6 +765,43 @@
           }
         }
       }
+    },
+    "/v1/users": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Tenant user accounts"
+          }
+        }
+      }
+    },
+    "/v1/users/invitations": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Pending user invitations"
+          }
+        }
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Invitation created"
+          },
+          "409": {
+            "description": "Account exists"
+          }
+        }
+      }
     }
   }
 }

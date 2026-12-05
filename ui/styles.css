@@ -538,3 +538,43 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .dialog-head, .dialog-foot { padding-left: 20px; padding-right: 20px; }
   .dialog-foot { align-items: flex-end; }
 }
+
+.auth-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+}
+.auth-links .text-button, .auth-back { font-size: 13px; }
+.auth-back { margin-top: 20px; }
+.auth-card select {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: white;
+  padding: 10px 14px;
+  font-size: 16px;
+}
+.team-list { display: flex; flex-direction: column; gap: 1px; margin-bottom: 16px; }
+.team-member {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.team-member span:last-child { color: var(--muted); text-transform: capitalize; }
+.invite-status { margin-top: 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.invite-link-row { display: flex; gap: 8px; margin-top: 8px; }
+.invite-link-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #555;
+  background: var(--soft-2);
+}

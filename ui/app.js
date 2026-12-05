@@ -19,6 +19,8 @@ const state = {
   dialogConfig: {},
   saving: false,
   toastTimer: null,
+  authConfig: null,
+  inviteToken: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +32,7 @@ function setStatus(text) {
   const value = text || "";
   $("status").textContent =
     state.authenticated && state.session && !value.toLowerCase().includes("signed in")
-      ? `signed in · ${value}`
+      ? `signed in as ${state.session.email || state.session.principalId} · ${value}`
       : value;
 }
 
@@ -99,8 +101,9 @@ async function signedIn(session) {
   state.csrfToken = session.csrfToken;
   $("auth").hidden = true;
   $("app").hidden = false;
-  $("status").textContent = `signed in as ${session.principalId} (${session.role}) in ${session.tenantId}`;
-  $("sessionInfo").textContent = `${session.principalId} · ${session.role} · ${session.tenantId}`;
+  const identity = session.email || session.principalId;
+  $("status").textContent = `signed in as ${identity} (${session.role}) in ${session.tenantId}`;
+  $("sessionInfo").textContent = `${identity} · ${session.role} · ${session.tenantId}`;
   await bootWorkspace();
 }
 
@@ -109,12 +112,13 @@ async function restoreSession() {
   if (!response.ok) {
     $("auth").hidden = false;
     $("app").hidden = true;
+    await loadAuthConfig();
     return;
   }
   await signedIn(await response.json());
 }
 
-async function login(event) {
+async function apiKeyLogin(event) {
   event?.preventDefault();
   const apiKey = $("apiKey").value.trim();
   if (!apiKey) {
@@ -136,6 +140,87 @@ async function login(event) {
   } catch (error) {
     $("authError").textContent = error.message;
   }
+}
+
+async function emailLogin(event) {
+  event?.preventDefault();
+  const email = $("email").value.trim();
+  const password = $("password").value;
+  if (!email || !password) {
+    $("authError").textContent = "Email and password are required.";
+    return;
+  }
+  $("authError").textContent = "";
+  try {
+    const response = await fetch("/ui/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ email, password }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    $("password").value = "";
+    await signedIn(payload);
+  } catch (error) {
+    $("authError").textContent = error.message;
+  }
+}
+
+async function registerAccount(event) {
+  event?.preventDefault();
+  const email = $("registerEmail").value.trim();
+  const password = $("registerPassword").value;
+  const name = $("registerName").value.trim();
+  if (!email || !password) {
+    $("authError").textContent = "Email and password are required.";
+    return;
+  }
+  $("authError").textContent = "";
+  try {
+    const response = await fetch("/ui/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        email,
+        password,
+        ...(name ? { name } : {}),
+        ...(state.inviteToken ? { inviteToken: state.inviteToken } : {}),
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    await signedIn(payload);
+  } catch (error) {
+    $("authError").textContent = error.message;
+  }
+}
+
+function showAuthView(view) {
+  $("loginView").hidden = view !== "login";
+  $("registerView").hidden = view !== "register";
+  $("apiKeyView").hidden = view !== "apiKey";
+  $("authError").textContent = "";
+  if (view === "register") {
+    $("inviteNotice").hidden = !state.inviteToken;
+    $("registerEmail").value =
+      new URLSearchParams(location.search).get("email") || "";
+    setTimeout(() => $("registerName").focus(), 10);
+  }
+}
+
+async function loadAuthConfig() {
+  try {
+    const response = await fetch("/ui/auth/config", { credentials: "same-origin" });
+    if (response.ok) state.authConfig = await response.json();
+  } catch {
+    state.authConfig = null;
+  }
+  const params = new URLSearchParams(location.search);
+  state.inviteToken = params.get("invite");
+  $("showRegister").hidden = !(state.authConfig?.registrationOpen || state.inviteToken);
+  if (state.inviteToken) showAuthView("register");
 }
 
 async function logout() {
@@ -866,10 +951,95 @@ async function replayJob() {
   }
 }
 
+async function loadTeam() {
+  if (state.session?.role !== "admin") return;
+  const [usersPayload, invitesPayload] = await Promise.all([
+    api("GET", "/v1/users"),
+    api("GET", "/v1/users/invitations"),
+  ]);
+  const list = $("teamList");
+  list.innerHTML = "";
+  const users = usersPayload.users || [];
+  for (const user of users) {
+    const row = document.createElement("div");
+    row.className = "team-member";
+    const email = document.createElement("span");
+    email.textContent = user.email;
+    const role = document.createElement("span");
+    role.textContent = user.role;
+    row.append(email, role);
+    list.appendChild(row);
+  }
+  if (users.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No accounts yet.";
+    list.appendChild(empty);
+  }
+  const invites = invitesPayload.invitations || [];
+  if (invites.length > 0) {
+    const heading = document.createElement("div");
+    heading.className = "muted-text";
+    heading.textContent = "Pending invites";
+    list.appendChild(heading);
+    for (const invite of invites) {
+      const row = document.createElement("div");
+      row.className = "team-member";
+      const email = document.createElement("span");
+      email.textContent = invite.email;
+      const role = document.createElement("span");
+      role.textContent = `${invite.role} · pending`;
+      row.append(email, role);
+      list.appendChild(row);
+    }
+  }
+}
+
+async function createInvite() {
+  const email = $("inviteEmail").value.trim();
+  if (!email) {
+    $("inviteStatus").textContent = "Enter an email address.";
+    return;
+  }
+  try {
+    const payload = await api("POST", "/v1/users/invitations", {
+      email,
+      role: $("inviteRole").value,
+    });
+    $("inviteStatus").innerHTML = "";
+    const label = document.createElement("div");
+    label.textContent = `Invite for ${payload.email} (${payload.role}). Share this link:`;
+    const row = document.createElement("div");
+    row.className = "invite-link-row";
+    const input = document.createElement("input");
+    input.readOnly = true;
+    input.value = payload.inviteUrl;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn secondary";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => {
+      void navigator.clipboard?.writeText(payload.inviteUrl);
+      copy.textContent = "Copied";
+      setTimeout(() => {
+        copy.textContent = "Copy";
+      }, 1500);
+    });
+    row.append(input, copy);
+    $("inviteStatus").append(label, row);
+    $("inviteEmail").value = "";
+    await loadTeam();
+  } catch (error) {
+    $("inviteStatus").textContent = `error: ${error.message}`;
+  }
+}
+
 function openSystem() {
   $("sessionInfo").textContent = state.session
-    ? `${state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
+    ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
+  $("teamSection").hidden = state.session?.role !== "admin";
+  if (state.session?.role === "admin") loadTeam().catch(() => undefined);
   if (!$( "systemDialog").open) $( "systemDialog").showModal();
 }
 
@@ -884,7 +1054,14 @@ function autosize() {
 }
 
 function bindEvents() {
-  $("loginForm").addEventListener("submit", login);
+  $("loginForm").addEventListener("submit", emailLogin);
+  $("registerForm").addEventListener("submit", registerAccount);
+  $("apiKeyForm").addEventListener("submit", apiKeyLogin);
+  $("showRegister").addEventListener("click", () => showAuthView("register"));
+  $("useApiKey").addEventListener("click", () => showAuthView("apiKey"));
+  $("backToLogin").addEventListener("click", () => showAuthView("login"));
+  $("backToLoginApi").addEventListener("click", () => showAuthView("login"));
+  $("inviteButton").addEventListener("click", createInvite);
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));
@@ -922,4 +1099,5 @@ function bindEvents() {
 bindEvents();
 restoreSession().catch((error) => {
   $("authError").textContent = error.message;
+  loadAuthConfig().catch(() => undefined);
 });

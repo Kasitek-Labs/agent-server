@@ -6,6 +6,19 @@ import type { AgentVersionConfig, RunRow, ToolConfig } from "../../../packages/c
 import type { Database } from "../../../packages/db/src/db.js";
 import type { ServerConfig } from "../../../packages/core/src/config.js";
 import { authenticate, hashApiKey } from "../../../packages/core/src/auth.js";
+import {
+  AccountError,
+  acceptInvitation,
+  countAccounts,
+  createAccount,
+  createInvitation,
+  createLoginKey,
+  findAccountByEmail,
+  findAccountByPrincipal,
+  listAccounts,
+  listPendingInvitations,
+  verifyPassword,
+} from "../../../packages/core/src/accounts.js";
 import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
 import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
@@ -343,6 +356,21 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     ttlSeconds: deps.config.ui?.sessionTtlSeconds ?? 28_800,
   });
   const uiSecureCookies = deps.config.ui?.secureCookies ?? false;
+  const sessionPayload = (
+    session: { csrfToken: string; expiresAt: Date },
+    auth: { tenantId: string; principalId: string; role: "admin" | "user" },
+    account?: { email: string; display_name: string | null },
+  ) => ({
+    authenticated: true,
+    tenantId: auth.tenantId,
+    principalId: auth.principalId,
+    role: auth.role,
+    ...(account ? { email: account.email, displayName: account.display_name } : {}),
+    csrfToken: session.csrfToken,
+    expiresAt: session.expiresAt.toISOString(),
+  });
+  const loginLimited = (request: FastifyRequest, key: string) =>
+    uiLoginLimiter.check(`ui-login:${request.ip}:${key}`, 10, 60_000);
   const uiSessionCleanup = setInterval(() => {
     void uiSessions.cleanupExpired().catch(() => undefined);
   }, 3_600_000);
@@ -378,6 +406,119 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return readUiAsset("styles.css");
   });
 
+  app.get("/ui/auth/config", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return {
+      registrationMode: deps.config.registrationMode ?? "invite",
+      registrationOpen: (deps.config.registrationMode ?? "invite") === "open",
+    };
+  });
+
+  app.post("/ui/login", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const body = (request.body ?? {}) as { email?: string; password?: string };
+    const email = String(body.email ?? "").trim();
+    const password = String(body.password ?? "");
+    if (!email || !password) {
+      return uiError(reply, 400, "INVALID_CREDENTIALS", "Email and password are required");
+    }
+    const limit = loginLimited(request, email.toLowerCase());
+    if (!limit.allowed) {
+      reply.header("retry-after", String(limit.retryAfterSeconds));
+      return uiError(reply, 429, "RATE_LIMITED", "Too many sign-in attempts");
+    }
+    const account = await findAccountByEmail(deps.db, deps.config.tenantId, email);
+    if (
+      !account ||
+      account.status !== "active" ||
+      !(await verifyPassword(password, account.password_hash))
+    ) {
+      return uiError(reply, 401, "UNAUTHORIZED", "Invalid email or password");
+    }
+    const ttl = deps.config.ui?.sessionTtlSeconds ?? 28_800;
+    const { apiKey, auth } = await createLoginKey(deps.db, account, ttl);
+    const session = await uiSessions.create(apiKey, auth);
+    await audit(deps.db, auth, "ui.login", "ui_session", account.id);
+    reply.header(
+      "set-cookie",
+      serializeSessionCookie(session.token, {
+        maxAgeSeconds: ttl,
+        secure: uiSecureCookies,
+      }),
+    );
+    return sessionPayload(session, auth, account);
+  });
+
+  app.post("/ui/register", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const body = (request.body ?? {}) as {
+      email?: string;
+      password?: string;
+      name?: string;
+      inviteToken?: string;
+    };
+    const email = String(body.email ?? "").trim();
+    const password = String(body.password ?? "");
+    if (!email || !password) {
+      return uiError(reply, 400, "INVALID_REGISTRATION", "Email and password are required");
+    }
+    const limit = loginLimited(request, `register:${email.toLowerCase()}`);
+    if (!limit.allowed) {
+      reply.header("retry-after", String(limit.retryAfterSeconds));
+      return uiError(reply, 429, "RATE_LIMITED", "Too many registration attempts");
+    }
+    try {
+      let account;
+      if (body.inviteToken) {
+        account = await acceptInvitation(deps.db, {
+          token: body.inviteToken,
+          email,
+          password,
+          ...(body.name ? { displayName: body.name } : {}),
+        });
+      } else {
+        const mode = deps.config.registrationMode ?? "invite";
+        if (mode !== "open") {
+          return uiError(
+            reply,
+            403,
+            "REGISTRATION_CLOSED",
+            mode === "invite"
+              ? "Registration requires an invitation"
+              : "Registration is closed on this server",
+          );
+        }
+        const firstAccount = (await countAccounts(deps.db, deps.config.tenantId)) === 0;
+        account = await createAccount(deps.db, {
+          tenantId: deps.config.tenantId,
+          email,
+          password,
+          ...(body.name ? { displayName: body.name } : {}),
+          role: firstAccount ? "admin" : "user",
+        });
+      }
+      const ttl = deps.config.ui?.sessionTtlSeconds ?? 28_800;
+      const { apiKey, auth } = await createLoginKey(deps.db, account, ttl);
+      const session = await uiSessions.create(apiKey, auth);
+      await audit(deps.db, auth, "ui.register", "ui_session", account.id);
+      reply.header(
+        "set-cookie",
+        serializeSessionCookie(session.token, {
+          maxAgeSeconds: ttl,
+          secure: uiSecureCookies,
+        }),
+      );
+      return sessionPayload(session, auth, account);
+    } catch (error) {
+      if (error instanceof AccountError) {
+        const status =
+          error.code === "ACCOUNT_EXISTS" ? 409 : error.code === "INVALID_INVITATION" ? 400 : 400;
+        return uiError(reply, status, error.code, error.message);
+      }
+      throw error;
+    }
+  });
+
   app.post("/ui/session", async (request, reply) => {
     reply.header("cache-control", "no-store");
     const loginLimit = uiLoginLimiter.check(`ui-login:${request.ip}`, 10, 60_000);
@@ -393,6 +534,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const session = await uiSessions.create(apiKey, auth);
     await uiSessions.cleanupExpired();
     await audit(deps.db, auth, "ui.login", "ui_session", session.token.slice(0, 8));
+    const account = await findAccountByPrincipal(deps.db, auth.tenantId, auth.principalId);
     reply.header(
       "set-cookie",
       serializeSessionCookie(session.token, {
@@ -400,14 +542,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         secure: uiSecureCookies,
       }),
     );
-    return {
-      authenticated: true,
-      tenantId: auth.tenantId,
-      principalId: auth.principalId,
-      role: auth.role,
-      csrfToken: session.csrfToken,
-      expiresAt: session.expiresAt.toISOString(),
-    };
+    return sessionPayload(session, auth, account);
   });
 
   app.get("/ui/session", async (request, reply) => {
@@ -415,14 +550,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
     const session = token ? await uiSessions.verify(token) : undefined;
     if (!session) return uiError(reply, 401, "UNAUTHORIZED", "No active UI session");
-    return {
-      authenticated: true,
-      tenantId: session.tenantId,
-      principalId: session.principalId,
-      role: session.role,
-      csrfToken: session.csrfToken,
-      expiresAt: session.expiresAt.toISOString(),
-    };
+    const account = await findAccountByPrincipal(deps.db, session.tenantId, session.principalId);
+    return sessionPayload(session, session, account);
   });
 
   app.delete("/ui/session", async (request, reply) => {
@@ -1191,6 +1320,66 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     await loaded.handle.cancel(body.reason ?? "Cancelled by client");
     return { sessionId: id, status: "cancelled" };
+  });
+
+  app.get("/v1/users", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { users: await listAccounts(deps.db, auth.tenantId) };
+  });
+
+  app.get("/v1/users/invitations", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { invitations: await listPendingInvitations(deps.db, auth.tenantId) };
+  });
+
+  app.post("/v1/users/invitations", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = (request.body ?? {}) as { email?: string; role?: string };
+    if (!body.email) {
+      reply.code(400);
+      return { error: { code: "INVALID_INVITATION", message: "email is required" } };
+    }
+    const role = body.role === "admin" ? "admin" : "user";
+    try {
+      const invitation = await createInvitation(deps.db, {
+        tenantId: auth.tenantId,
+        email: body.email,
+        role,
+        invitedBy: auth.principalId,
+      });
+      const baseUrl = (deps.config.publicBaseUrl ?? "http://localhost:3100").replace(/\/$/, "");
+      const inviteUrl = `${baseUrl}/ui?invite=${encodeURIComponent(invitation.token)}&email=${encodeURIComponent(invitation.email)}`;
+      await audit(deps.db, auth, "user.invite", "user_invitation", invitation.id, {
+        email: invitation.email,
+        role: invitation.role,
+      });
+      return {
+        id: invitation.id,
+        email: invitation.email,
+        role: invitation.role,
+        expiresAt: invitation.expiresAt.toISOString(),
+        inviteUrl,
+        inviteToken: invitation.token,
+      };
+    } catch (error) {
+      if (error instanceof AccountError) {
+        reply.code(error.code === "ACCOUNT_EXISTS" ? 409 : 400);
+        return { error: { code: error.code, message: error.message } };
+      }
+      throw error;
+    }
   });
 
   app.get("/v1/quotas", async (request, reply) => {

@@ -21,6 +21,7 @@ export default tseslint.config(
         location: "readonly",
         history: "readonly",
         structuredClone: "readonly",
+        navigator: "readonly",
         console: "readonly",
       },
     },

@@ -25,6 +25,11 @@ services:
       UI_SESSION_SECRET: dev-ui-session-secret-change-me-32chars
       UI_SECURE_COOKIES: "false"
       EXECUTION_MODE: ${EXECUTION_MODE:-queue}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@kasitek.local}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-dev-admin-password}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Admin}
       ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
       ENGINE_TOKEN: ${ENGINE_TOKEN:-dev-engine-token}
       ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-dev}
@@ -51,6 +56,11 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       EXECUTION_MODE: ${EXECUTION_MODE:-queue}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-invite}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@kasitek.local}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-dev-admin-password}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Admin}
       ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
       ENGINE_TOKEN: ${ENGINE_TOKEN:-dev-engine-token}
       ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-dev}
