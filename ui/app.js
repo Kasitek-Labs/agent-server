@@ -1524,7 +1524,6 @@ function populateAgentRole(config, editing) {
   $("agentDescription").value = role.description || "";
   $("agentPurpose").value = role.purpose || "";
   $("agentCapabilities").value = (role.capabilities || []).join("\n");
-  $("agentEscalation").value = role.escalation || "";
   $("agentTuning").value = config.tuning || "";
   $("instructions").value = config.instructions || "";
   $("legacyInstructionsField").hidden = !editing || Boolean(role.role || role.purpose);
@@ -2924,7 +2923,6 @@ async function saveAgent(event) {
   const description = $("agentDescription").value.trim();
   const purpose = $("agentPurpose").value.trim();
   const capabilities = splitCapabilities($("agentCapabilities").value);
-  const escalation = $("agentEscalation").value.trim();
   const legacyInstructions = $("instructions").value.trim();
   const tuning = $("agentTuning").value.trim();
   const model = $("model").value.trim();
@@ -2958,7 +2956,6 @@ async function saveAgent(event) {
         ...(description ? { description } : {}),
         purpose,
         ...(capabilities.length > 0 ? { capabilities } : {}),
-        ...(escalation ? { escalation } : {}),
       };
       delete config.instructions;
     } else {

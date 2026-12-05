@@ -127,7 +127,6 @@ const agentRoleSchema = z.object({
   description: z.string().optional(),
   purpose: z.string().min(1),
   capabilities: z.array(z.string().min(1)).optional(),
-  escalation: z.string().optional(),
 });
 
 const agentConfigSchema = z.object({

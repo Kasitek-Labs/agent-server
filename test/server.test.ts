@@ -534,7 +534,6 @@ describe("agent server", () => {
         description: "A support assistant.",
         purpose: "help customers with orders and returns",
         capabilities: ["Order status", "Returns"],
-        escalation: "Refunds over R1,000 go to a human.",
       },
       tuning: "Keep answers short.",
       model: { model: "scripted" },
@@ -545,7 +544,6 @@ describe("agent server", () => {
     expect(config.instructions).toContain("You are role-agent, support specialist for Acme.");
     expect(config.instructions).toContain("Your job is to help customers with orders and returns.");
     expect(config.instructions).toContain("- Order status");
-    expect(config.instructions).toContain("Escalate when:");
     expect(config.role.role).toBe("support specialist");
     expect(config.tuning).toBe("Keep answers short.");
 

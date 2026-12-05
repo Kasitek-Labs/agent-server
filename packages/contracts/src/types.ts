@@ -55,8 +55,6 @@ export interface AgentRoleConfig {
   purpose: string;
   /** Business capabilities, not tool names. */
   capabilities?: readonly string[];
-  /** When to hand off, and to whom. */
-  escalation?: string;
 }
 
 export interface AgentVersionConfig {
