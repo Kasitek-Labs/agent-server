@@ -3,14 +3,18 @@ import {
   createLocalExecutionAdapter,
   createOpenAICompatibleFetchAdapter,
   createDelegateTool,
+  createKnowledgeSearchTool,
   createSessionTaskTool,
   type AgentDefinition,
   type AgentSessionPort,
   type AgentSessionPolicy,
   type AgentSessionStore,
   type ExecutionAdapter,
+  type JsonObject,
   type JsonValue,
+  type KnowledgePort,
   type ModelProviderPort,
+  type RetrievalConfig,
   type RunEvent,
   type ToolDefinition,
 } from "kasitek-agent-runtime";
@@ -20,6 +24,7 @@ import { createResilientModelProvider } from "./resilience.js";
 import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
 import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
+import type { CitationMode } from "./knowledge/contracts.js";
 
 export type ModelFactory = (
   config: AgentVersionConfig,
@@ -145,6 +150,14 @@ async function invokeTool(
   throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
 }
 
+export interface AgentKnowledgeOptions {
+  knowledge?: KnowledgePort;
+  retrieval?: RetrievalConfig;
+  citationMode?: CitationMode;
+  knowledgeLimit?: number;
+  knowledgeFilter?: JsonObject;
+}
+
 export function buildAgentDefinition(
   agentId: string,
   config: AgentVersionConfig,
@@ -152,8 +165,24 @@ export function buildAgentDefinition(
   delegates: readonly DelegateConfig[] = [],
   sessionPort?: AgentSessionPort,
   effectStore?: ToolEffectStore,
+  knowledgeOptions?: AgentKnowledgeOptions,
 ): AgentDefinition {
   const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
+  if (
+    knowledgeOptions?.knowledge &&
+    !definitions.some((definition) => definition.name === "search_knowledge")
+  ) {
+    definitions.push(
+      createKnowledgeSearchTool(knowledgeOptions.knowledge, {
+        ...(knowledgeOptions.knowledgeLimit !== undefined
+          ? { limit: knowledgeOptions.knowledgeLimit }
+          : {}),
+        ...(knowledgeOptions.knowledgeFilter
+          ? { filter: knowledgeOptions.knowledgeFilter }
+          : {}),
+      }),
+    );
+  }
   if (sessionPort) {
     for (const delegate of delegates) {
       if (delegate.mode === "session") {
@@ -179,6 +208,7 @@ export function buildAgentDefinition(
       }
     }
   }
+  const retrieval = knowledgeOptions?.retrieval ?? config.retrieval;
   return {
     id: agentId,
     instructions: config.instructions,
@@ -186,6 +216,7 @@ export function buildAgentDefinition(
     tools: definitions,
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
     ...(config.limits ? { limits: config.limits as AgentDefinition["limits"] } : {}),
+    ...(retrieval ? { retrieval } : {}),
   };
 }
 
@@ -199,12 +230,14 @@ export function createSessionPort(input: {
   policy?: AgentSessionPolicy;
   onEvent?: (event: RunEvent) => void;
   executionAdapter?: ExecutionAdapter;
+  knowledge?: KnowledgePort;
 }): AgentSessionPort {
   return createLocalAgentSessionPort({
     model: input.model,
     executionAdapter: input.executionAdapter ?? createLocalExecutionAdapter(),
     identity: { tenantId: input.tenantId, principalId: input.principalId, grants: input.grants ?? [] },
     agents: input.agents,
+    ...(input.knowledge ? { knowledge: input.knowledge } : {}),
     ...(input.store ? { store: input.store } : {}),
     ...(input.policy ? { policy: input.policy } : {}),
     ...(input.onEvent ? { onEvent: input.onEvent } : {}),

@@ -74,10 +74,42 @@ describe("OpenAPI contract", () => {
       ["/v1/approval-outbox", "get"],
       ["/v1/approval-outbox/{id}/replay", "post"],
       ["/ui/session", "post"],
+      ["/v1/knowledge-bases", "get"],
+      ["/v1/knowledge-bases", "post"],
+      ["/v1/knowledge-bases/{id}", "get"],
+      ["/v1/knowledge-bases/{id}", "patch"],
+      ["/v1/knowledge-bases/{id}", "delete"],
+      ["/v1/knowledge-bases/{id}/upload-sessions", "post"],
+      ["/v1/knowledge-bases/{id}/upload-sessions/{sessionId}", "put"],
+      ["/v1/knowledge-bases/{id}/upload-sessions/{sessionId}/complete", "post"],
+      ["/v1/knowledge-bases/{id}/documents", "get"],
+      ["/v1/knowledge-bases/{id}/documents/{documentId}", "get"],
+      ["/v1/knowledge-bases/{id}/documents/{documentId}/reindex", "post"],
+      ["/v1/knowledge-bases/{id}/jobs", "get"],
+      ["/v1/knowledge-bases/{id}/search", "post"],
+      ["/v1/knowledge-bases/{id}/retrieve", "post"],
+      ["/v1/knowledge-bases/{id}/stats", "get"],
+      ["/v1/knowledge-bases/{id}/evaluate", "post"],
+      ["/v1/knowledge-bases/{id}/feedback", "post"],
+      ["/v1/knowledge-bases/{id}/events/stream", "get"],
+      ["/v1/agents/{id}/knowledge-bases", "get"],
+      ["/v1/agents/{id}/knowledge-bases", "post"],
+      ["/v1/agents/{id}/knowledge-bases/{kbId}", "delete"],
+      ["/v1/runs/{id}/activity", "get"],
+      ["/v1/conversations/{id}/activity", "get"],
+      ["/v1/activity", "get"],
+      ["/v1/activity/stream", "get"],
     ];
     for (const [path, method] of expected) {
       expect(spec.paths[path], path).toBeTruthy();
       expect(spec.paths[path]![method], `${method} ${path}`).toBeTruthy();
+    }
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!path.startsWith("/v1/knowledge") && !path.startsWith("/v1/activity")) continue;
+      const operations = Object.keys(methods).filter((method) =>
+        ["get", "post", "put", "patch", "delete"].includes(method),
+      );
+      expect(operations.length, path).toBeGreaterThan(0);
     }
   });
 

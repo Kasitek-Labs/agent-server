@@ -4,26 +4,37 @@ import { createProviderAwareModelFactory } from "../../../packages/core/src/prov
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "./worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
+import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
+const workerTracer = tracerFromEnv();
+const knowledge = createKnowledgeService(db, config, {
+  workerId: `${config.workerId}-knowledge`,
+  ...(workerTracer ? { tracer: workerTracer } : {}),
+});
 const executor = new LocalRunExecutor({
   db,
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
   ...(config.runSource ? { runSource: config.runSource } : {}),
+  knowledge,
 });
 const worker = new LocalWorker(
   db,
   executor,
   config.workerId,
-  tracerFromEnv(),
+  workerTracer,
 );
 const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());
 process.on("SIGTERM", () => controller.abort());
 console.log(`agent-server worker ${config.workerId} started`);
-await worker.start(controller.signal);
+const knowledgeStart =
+  process.env.KNOWLEDGE_WORKER_INLINE === "false"
+    ? Promise.resolve()
+    : knowledge.start(controller.signal);
+await Promise.all([worker.start(controller.signal), knowledgeStart]);
 await worker.stop();
 await db.pool.end();

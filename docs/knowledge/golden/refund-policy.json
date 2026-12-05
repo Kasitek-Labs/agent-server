@@ -1,0 +1,29 @@
+{
+  "name": "refund policy golden set",
+  "topK": 10,
+  "gate": {
+    "minRecallAtK": 0.9,
+    "minCitationCorrectness": 0.9,
+    "minNoEvidencePrecision": 0.9,
+    "maxP95LatencyMs": 500
+  },
+  "cases": [
+    {
+      "id": "refund-window",
+      "question": "How many days do customers have to request a refund?",
+      "expectedSources": ["refund-policy.md"],
+      "expectedAnswer": "30 days"
+    },
+    {
+      "id": "digital-goods",
+      "question": "Are digital goods refundable when the download is faulty?",
+      "expectedSources": ["refund-policy.md"],
+      "expectedAnswer": "yes"
+    },
+    {
+      "id": "out-of-corpus",
+      "question": "What is the share price of Kasitek?",
+      "unanswerable": true
+    }
+  ]
+}

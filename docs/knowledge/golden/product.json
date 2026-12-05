@@ -1,0 +1,10 @@
+{
+  "name": "product golden set",
+  "topK": 10,
+  "gate": { "minRecallAtK": 0.9, "minCitationCorrectness": 0.9, "minNoEvidencePrecision": 0.9 },
+  "cases": [
+    { "id": "product-limits", "question": "What are the API rate limits?", "expectedSources": ["api.md"], "expectedAnswer": "rate limit" },
+    { "id": "product-webhook", "question": "How do webhooks retry failures?", "expectedSources": ["api.md"] },
+    { "id": "product-unknown", "question": "What is the roadmap for next year?", "unanswerable": true }
+  ]
+}

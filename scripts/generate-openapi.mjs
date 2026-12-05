@@ -12,6 +12,7 @@ if (!spec.openapi || !spec.info?.title || !spec.paths) {
 for (const [url, methods] of Object.entries(spec.paths)) {
   if (!url.startsWith("/")) throw new Error(`invalid path ${url}`);
   for (const method of Object.keys(methods)) {
+    if (["parameters", "summary", "description", "servers"].includes(method)) continue;
     if (!["get", "post", "put", "patch", "delete"].includes(method)) {
       throw new Error(`invalid method ${method} on ${url}`);
     }

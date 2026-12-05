@@ -1,0 +1,10 @@
+{
+  "name": "security golden set",
+  "topK": 10,
+  "gate": { "minRecallAtK": 0.9, "minCitationCorrectness": 0.9, "minNoEvidencePrecision": 0.9 },
+  "cases": [
+    { "id": "security-mfa", "question": "Is multi-factor authentication required?", "expectedSources": ["security.md"], "expectedAnswer": "required" },
+    { "id": "security-incident", "question": "How quickly must a security incident be reported?", "expectedSources": ["security.md"] },
+    { "id": "security-unknown", "question": "What is the office wifi password?", "unanswerable": true }
+  ]
+}

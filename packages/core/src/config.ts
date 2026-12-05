@@ -1,5 +1,6 @@
 import type { RunSource } from "kasitek-agent-runtime";
 import { z } from "zod";
+import type { CitationMode } from "./knowledge/contracts.js";
 
 export interface EngineConnectionConfig {
   baseUrl: string;
@@ -12,6 +13,55 @@ export interface UiConfig {
   sessionSecret: string;
   sessionTtlSeconds: number;
   secureCookies: boolean;
+}
+
+export interface KnowledgeConfig {
+  storage: {
+    backend: "local" | "s3";
+    dir: string;
+    s3?: {
+      endpoint?: string;
+      bucket: string;
+      region: string;
+      accessKeyId: string;
+      secretAccessKey: string;
+      forcePathStyle: boolean;
+      signedUrlTtlSeconds: number;
+    };
+  };
+  embedding: {
+    provider: "openai" | "deterministic" | "gemini" | "cohere" | "local";
+    baseUrl?: string;
+    apiKey?: string;
+    model: string;
+    dimensions: number;
+    batchSize: number;
+    concurrency: number;
+    maxRetries: number;
+    maxInputTokens: number;
+  };
+  chunkSize: number;
+  chunkOverlap: number;
+  maxFileBytes: number;
+  allowedMimeTypes: string[];
+  ocr?: { endpoint: string; apiKey?: string; timeoutMs: number };
+  malwareScan?: { endpoint: string; apiKey?: string; timeoutMs: number };
+  queryRewrite?: { endpoint: string; apiKey?: string; timeoutMs: number };
+  reranker?: {
+    provider: "lexical" | "http";
+    endpoint?: string;
+    apiKey?: string;
+    model?: string;
+    timeoutMs: number;
+  };
+  cache: { ttlMs: number; maxEntries: number };
+  redaction: { enabled: boolean; pii: boolean; secrets: boolean };
+  citationMode: CitationMode;
+  maxSearchLimit: number;
+  retentionDays: number;
+  exactSearchThreshold: number;
+  indexBackend: "pgvector" | "qdrant";
+  qdrant?: { url: string; apiKey?: string; collectionPrefix: string };
 }
 
 export interface ServerConfig {
@@ -46,6 +96,7 @@ export interface ServerConfig {
   ui?: UiConfig;
   registrationMode: "setup" | "invite" | "open" | "closed";
   secretsKey?: string;
+  knowledge?: KnowledgeConfig;
   publicBaseUrl?: string;
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
@@ -96,6 +147,85 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().min(32).optional(),
   ),
+  KNOWLEDGE_STORAGE_BACKEND: z.enum(["local", "s3"]).default("local"),
+  KNOWLEDGE_STORAGE_DIR: z.string().min(1).default("./data/knowledge"),
+  KNOWLEDGE_S3_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_S3_BUCKET: z.string().optional(),
+  KNOWLEDGE_S3_REGION: z.string().default("us-east-1"),
+  KNOWLEDGE_S3_ACCESS_KEY_ID: z.string().optional(),
+  KNOWLEDGE_S3_SECRET_ACCESS_KEY: z.string().optional(),
+  KNOWLEDGE_S3_FORCE_PATH_STYLE: z.enum(["true", "false"]).default("true"),
+  KNOWLEDGE_S3_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().default(900),
+  KNOWLEDGE_EMBEDDING_PROVIDER: z
+    .enum(["openai", "deterministic", "gemini", "cohere", "local"])
+    .default("openai"),
+  KNOWLEDGE_EMBEDDING_BASE_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_EMBEDDING_API_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  KNOWLEDGE_EMBEDDING_MODEL: z.string().min(1).default("text-embedding-3-small"),
+  KNOWLEDGE_EMBEDDING_DIM: z.coerce.number().int().positive().default(1536),
+  KNOWLEDGE_EMBEDDING_BATCH_SIZE: z.coerce.number().int().positive().default(64),
+  KNOWLEDGE_EMBEDDING_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  KNOWLEDGE_EMBEDDING_MAX_RETRIES: z.coerce.number().int().nonnegative().default(3),
+  KNOWLEDGE_EMBEDDING_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(8191),
+  KNOWLEDGE_CHUNK_SIZE: z.coerce.number().int().positive().default(700),
+  KNOWLEDGE_CHUNK_OVERLAP: z.coerce.number().int().nonnegative().default(100),
+  KNOWLEDGE_MAX_FILE_BYTES: z.coerce.number().int().positive().default(104_857_600),
+  KNOWLEDGE_ALLOWED_MIME_TYPES: z
+    .string()
+    .default(
+      "application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/markdown,text/html,text/csv,application/json,message/rfc822,text/x-markdown,application/xml,text/xml,image/png,image/jpeg,image/tiff,image/webp",
+    ),
+  KNOWLEDGE_OCR_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_OCR_API_KEY: z.string().optional(),
+  KNOWLEDGE_OCR_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  KNOWLEDGE_MALWARE_SCAN_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_MALWARE_SCAN_API_KEY: z.string().optional(),
+  KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  KNOWLEDGE_QUERY_REWRITE_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_QUERY_REWRITE_API_KEY: z.string().optional(),
+  KNOWLEDGE_QUERY_REWRITE_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  KNOWLEDGE_RERANKER_PROVIDER: z.enum(["lexical", "http"]).default("lexical"),
+  KNOWLEDGE_RERANKER_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_RERANKER_API_KEY: z.string().optional(),
+  KNOWLEDGE_RERANKER_MODEL: z.string().optional(),
+  KNOWLEDGE_RERANKER_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
+  KNOWLEDGE_CACHE_TTL_MS: z.coerce.number().int().nonnegative().default(30_000),
+  KNOWLEDGE_CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(1000),
+  KNOWLEDGE_REDACTION_ENABLED: z.enum(["true", "false"]).default("true"),
+  KNOWLEDGE_REDACTION_PII: z.enum(["true", "false"]).default("true"),
+  KNOWLEDGE_REDACTION_SECRETS: z.enum(["true", "false"]).default("true"),
+  KNOWLEDGE_CITATION_MODE: z.enum(["none", "document", "link", "detailed"]).default("document"),
+  KNOWLEDGE_MAX_SEARCH_LIMIT: z.coerce.number().int().positive().max(100).default(20),
+  KNOWLEDGE_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  KNOWLEDGE_EXACT_SEARCH_THRESHOLD: z.coerce.number().int().nonnegative().default(5000),
+  KNOWLEDGE_INDEX_BACKEND: z.enum(["pgvector", "qdrant"]).default("pgvector"),
+  KNOWLEDGE_QDRANT_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_QDRANT_API_KEY: z.string().optional(),
+  KNOWLEDGE_QDRANT_COLLECTION_PREFIX: z.string().default("kasitek"),
   PUBLIC_BASE_URL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().url().optional(),
@@ -175,6 +305,115 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     },
     registrationMode: parsed.REGISTRATION_MODE,
     ...(parsed.SECRETS_KEY ? { secretsKey: parsed.SECRETS_KEY } : {}),
+    knowledge: {
+      storage: {
+        backend: parsed.KNOWLEDGE_STORAGE_BACKEND,
+        dir: parsed.KNOWLEDGE_STORAGE_DIR,
+        ...(parsed.KNOWLEDGE_STORAGE_BACKEND === "s3"
+          ? {
+              s3: {
+                ...(parsed.KNOWLEDGE_S3_ENDPOINT ? { endpoint: parsed.KNOWLEDGE_S3_ENDPOINT } : {}),
+                bucket: parsed.KNOWLEDGE_S3_BUCKET ?? "",
+                region: parsed.KNOWLEDGE_S3_REGION,
+                accessKeyId: parsed.KNOWLEDGE_S3_ACCESS_KEY_ID ?? "",
+                secretAccessKey: parsed.KNOWLEDGE_S3_SECRET_ACCESS_KEY ?? "",
+                forcePathStyle: parsed.KNOWLEDGE_S3_FORCE_PATH_STYLE === "true",
+                signedUrlTtlSeconds: parsed.KNOWLEDGE_S3_SIGNED_URL_TTL_SECONDS,
+              },
+            }
+          : {}),
+      },
+      embedding: {
+        provider: parsed.KNOWLEDGE_EMBEDDING_PROVIDER,
+        ...(parsed.KNOWLEDGE_EMBEDDING_BASE_URL
+          ? { baseUrl: parsed.KNOWLEDGE_EMBEDDING_BASE_URL }
+          : {}),
+        ...(parsed.KNOWLEDGE_EMBEDDING_API_KEY
+          ? { apiKey: parsed.KNOWLEDGE_EMBEDDING_API_KEY }
+          : {}),
+        model: parsed.KNOWLEDGE_EMBEDDING_MODEL,
+        dimensions: parsed.KNOWLEDGE_EMBEDDING_DIM,
+        batchSize: parsed.KNOWLEDGE_EMBEDDING_BATCH_SIZE,
+        concurrency: parsed.KNOWLEDGE_EMBEDDING_CONCURRENCY,
+        maxRetries: parsed.KNOWLEDGE_EMBEDDING_MAX_RETRIES,
+        maxInputTokens: parsed.KNOWLEDGE_EMBEDDING_MAX_INPUT_TOKENS,
+      },
+      chunkSize: parsed.KNOWLEDGE_CHUNK_SIZE,
+      chunkOverlap: parsed.KNOWLEDGE_CHUNK_OVERLAP,
+      maxFileBytes: parsed.KNOWLEDGE_MAX_FILE_BYTES,
+      allowedMimeTypes: parsed.KNOWLEDGE_ALLOWED_MIME_TYPES.split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      ...(parsed.KNOWLEDGE_OCR_ENDPOINT
+        ? {
+            ocr: {
+              endpoint: parsed.KNOWLEDGE_OCR_ENDPOINT,
+              ...(parsed.KNOWLEDGE_OCR_API_KEY ? { apiKey: parsed.KNOWLEDGE_OCR_API_KEY } : {}),
+              timeoutMs: parsed.KNOWLEDGE_OCR_TIMEOUT_MS,
+            },
+          }
+        : {}),
+      ...(parsed.KNOWLEDGE_MALWARE_SCAN_ENDPOINT
+        ? {
+            malwareScan: {
+              endpoint: parsed.KNOWLEDGE_MALWARE_SCAN_ENDPOINT,
+              ...(parsed.KNOWLEDGE_MALWARE_SCAN_API_KEY
+                ? { apiKey: parsed.KNOWLEDGE_MALWARE_SCAN_API_KEY }
+                : {}),
+              timeoutMs: parsed.KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS,
+            },
+          }
+        : {}),
+      ...(parsed.KNOWLEDGE_QUERY_REWRITE_ENDPOINT
+        ? {
+            queryRewrite: {
+              endpoint: parsed.KNOWLEDGE_QUERY_REWRITE_ENDPOINT,
+              ...(parsed.KNOWLEDGE_QUERY_REWRITE_API_KEY
+                ? { apiKey: parsed.KNOWLEDGE_QUERY_REWRITE_API_KEY }
+                : {}),
+              timeoutMs: parsed.KNOWLEDGE_QUERY_REWRITE_TIMEOUT_MS,
+            },
+          }
+        : {}),
+      reranker: {
+        provider: parsed.KNOWLEDGE_RERANKER_PROVIDER,
+        ...(parsed.KNOWLEDGE_RERANKER_ENDPOINT
+          ? { endpoint: parsed.KNOWLEDGE_RERANKER_ENDPOINT }
+          : {}),
+        ...(parsed.KNOWLEDGE_RERANKER_API_KEY
+          ? { apiKey: parsed.KNOWLEDGE_RERANKER_API_KEY }
+          : {}),
+        ...(parsed.KNOWLEDGE_RERANKER_MODEL
+          ? { model: parsed.KNOWLEDGE_RERANKER_MODEL }
+          : {}),
+        timeoutMs: parsed.KNOWLEDGE_RERANKER_TIMEOUT_MS,
+      },
+      cache: {
+        ttlMs: parsed.KNOWLEDGE_CACHE_TTL_MS,
+        maxEntries: parsed.KNOWLEDGE_CACHE_MAX_ENTRIES,
+      },
+      redaction: {
+        enabled: parsed.KNOWLEDGE_REDACTION_ENABLED === "true",
+        pii: parsed.KNOWLEDGE_REDACTION_PII === "true",
+        secrets: parsed.KNOWLEDGE_REDACTION_SECRETS === "true",
+      },
+      citationMode: parsed.KNOWLEDGE_CITATION_MODE,
+      maxSearchLimit: parsed.KNOWLEDGE_MAX_SEARCH_LIMIT,
+      retentionDays: parsed.KNOWLEDGE_RETENTION_DAYS,
+      exactSearchThreshold: parsed.KNOWLEDGE_EXACT_SEARCH_THRESHOLD,
+      indexBackend: parsed.KNOWLEDGE_INDEX_BACKEND,
+      ...(parsed.KNOWLEDGE_QDRANT_URL
+        ? {
+            qdrant: {
+              url: parsed.KNOWLEDGE_QDRANT_URL,
+              ...(parsed.KNOWLEDGE_QDRANT_API_KEY
+                ? { apiKey: parsed.KNOWLEDGE_QDRANT_API_KEY }
+                : {}),
+              collectionPrefix: parsed.KNOWLEDGE_QDRANT_COLLECTION_PREFIX,
+            },
+          }
+        : {}),
+    },
     publicBaseUrl: parsed.PUBLIC_BASE_URL ?? `http://localhost:${parsed.PORT}`,
     ...(parsed.BOOTSTRAP_ADMIN_EMAIL
       ? { bootstrapAdminEmail: parsed.BOOTSTRAP_ADMIN_EMAIL }

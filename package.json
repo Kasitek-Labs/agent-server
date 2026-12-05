@@ -40,13 +40,25 @@
     "cleanup:loop": "tsx apps/api/src/cleanup-main.ts",
     "smoke:compose": "./scripts/compose-smoke.sh",
     "smoke:load": "node scripts/load-smoke.mjs",
-    "chaos:db": "./scripts/chaos-db-down.sh"
+    "chaos:db": "./scripts/chaos-db-down.sh",
+    "dev:knowledge-worker": "tsx apps/worker/src/knowledge-worker-main.ts",
+    "start:knowledge-worker": "node dist/apps/worker/src/knowledge-worker-main.js",
+    "bench:knowledge": "tsx scripts/knowledge-benchmark.ts",
+    "eval:knowledge": "tsx scripts/knowledge-eval.ts",
+    "compare:knowledge": "tsx scripts/knowledge-compare.ts",
+    "bench:knowledge:components": "tsx scripts/knowledge-component-bench.ts",
+    "bench:knowledge:s3": "tsx scripts/knowledge-s3-bench.ts",
+    "rehearse:knowledge:backend": "tsx scripts/knowledge-backend-rehearsal.ts",
+    "rehearse:knowledge:restore": "tsx scripts/knowledge-rehearsal.ts"
   },
   "dependencies": {
     "fastify": "^5.2.0",
+    "fflate": "^0.8.3",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
     "kysely": "^0.29.9",
+    "mammoth": "^1.13.0",
     "pg": "^8.13.1",
+    "unpdf": "^2.2.3",
     "zod": "^3.24.1"
   },
   "devDependencies": {

@@ -1,0 +1,10 @@
+{
+  "name": "support golden set",
+  "topK": 10,
+  "gate": { "minRecallAtK": 0.9, "minCitationCorrectness": 0.9, "minNoEvidencePrecision": 0.9 },
+  "cases": [
+    { "id": "support-hours", "question": "When is support available?", "expectedSources": ["support.md"], "expectedAnswer": "weekdays" },
+    { "id": "support-escalation", "question": "How do I escalate a critical incident?", "expectedSources": ["support.md"] },
+    { "id": "support-unknown", "question": "What is the CEO's home address?", "unanswerable": true }
+  ]
+}

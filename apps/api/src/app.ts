@@ -29,7 +29,7 @@ import {
 } from "../../../packages/core/src/providers.js";
 import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
-import type { AgentMessage, AgentSessionDescriptor } from "kasitek-agent-runtime";
+import type { AgentMessage, AgentSessionDescriptor, JsonObject } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
@@ -55,6 +55,14 @@ import {
   serializeSessionCookie,
   sessionCookieName,
 } from "../../../packages/core/src/ui-auth.js";
+import {
+  ActivityStore,
+  KnowledgeNoEvidenceError,
+  KnowledgeQuotaError,
+  createKnowledgeService,
+  type CitationMode,
+  type KnowledgeService,
+} from "../../../packages/core/src/knowledge/index.js";
 
 export interface AppDependencies {
   db: Database;
@@ -62,6 +70,7 @@ export interface AppDependencies {
   modelFactory: ModelFactory;
   logger?: boolean;
   tracer?: ServerTracer;
+  knowledge?: KnowledgeService;
 }
 
 interface AgentBody {
@@ -156,6 +165,90 @@ function hashConfig(config: unknown): string {
   return createHash("sha256").update(JSON.stringify(config)).digest("hex");
 }
 
+async function resolveAgentVersion(
+  db: Database,
+  tenantId: string,
+  agentId: string,
+  versionId?: string,
+): Promise<{ id: string; config: AgentVersionConfig } | undefined> {
+  if (versionId) {
+    return db.one<{ id: string; config: AgentVersionConfig }>(
+      `select av.id, av.config
+       from agent_versions av join agents a on a.id = av.agent_id
+       where av.id = $1 and av.agent_id = $2 and a.tenant_id = $3`,
+      [versionId, agentId, tenantId],
+    );
+  }
+  return db.one<{ id: string; config: AgentVersionConfig }>(
+    `select av.id, av.config
+     from agent_versions av join agents a on a.id = av.agent_id
+     where a.tenant_id = $1 and av.agent_id = $2
+     order by av.version desc limit 1`,
+    [tenantId, agentId],
+  );
+}
+
+async function agentKnowledgeFor(
+  knowledge: KnowledgeService,
+  tenantId: string,
+  agentVersionId: string,
+  config: AgentVersionConfig,
+): Promise<{
+  port?: import("kasitek-agent-runtime").KnowledgePort;
+  retrieval?: import("kasitek-agent-runtime").RetrievalConfig;
+  citationMode?: CitationMode;
+}> {
+  const attachment = await knowledge.agentKnowledgeConfig(tenantId, agentVersionId);
+  const targets = [...attachment.targets];
+  for (const kbId of config.knowledgeBaseIds ?? []) {
+    if (!targets.some((target) => target.knowledgeBaseId === kbId)) {
+      targets.push({ knowledgeBaseId: kbId });
+    }
+  }
+  const citationMode = config.citationMode ?? attachment.citationMode;
+  const retrieval = config.retrieval ?? attachment.retrieval;
+  if (targets.length === 0) {
+    return {
+      ...(retrieval ? { retrieval } : {}),
+      ...(citationMode ? { citationMode } : {}),
+    };
+  }
+  return {
+    port: knowledge.knowledgePort(tenantId, targets, { citationMode }),
+    ...(retrieval ? { retrieval } : {}),
+    ...(citationMode ? { citationMode } : {}),
+  };
+}
+
+function knowledgeError(
+  reply: FastifyReply,
+  error: unknown,
+): { error: { code: string; message: string } } {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof KnowledgeQuotaError) {
+    reply.code(429);
+    return { error: { code: error.code, message } };
+  }
+  if (error instanceof KnowledgeNoEvidenceError) {
+    reply.code(422);
+    return { error: { code: "NO_EVIDENCE", message } };
+  }
+  if (/not found|no longer exists/i.test(message)) {
+    reply.code(404);
+    return { error: { code: "NOT_FOUND", message } };
+  }
+  if (
+    /required|invalid|unsupported|checksum|expired|incomplete|cancelled|exceeds|must be|empty|not pending/i.test(
+      message,
+    )
+  ) {
+    reply.code(400);
+    return { error: { code: "INVALID_KNOWLEDGE_REQUEST", message } };
+  }
+  reply.code(500);
+  return { error: { code: "KNOWLEDGE_ERROR", message } };
+}
+
 async function audit(
   db: Database,
   auth: { tenantId: string; principalId: string },
@@ -181,7 +274,7 @@ async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promis
 }
 
 async function sessionHandle(
-  deps: AppDependencies,
+  deps: AppDependencies & { knowledge: KnowledgeService },
   auth: { tenantId: string; principalId: string; grants: readonly string[]; role: "admin" | "user" },
   sessionId: string,
 ) {
@@ -190,8 +283,8 @@ async function sessionHandle(
     [sessionId, auth.tenantId],
   );
   if (!row) return undefined;
-  const version = await deps.db.one<{ config: AgentVersionConfig }>(
-    `select av.config from agent_versions av join agents a on a.id = av.agent_id
+  const version = await deps.db.one<{ id: string; config: AgentVersionConfig }>(
+    `select av.id, av.config from agent_versions av join agents a on a.id = av.agent_id
      where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
      order by av.version desc limit 1`,
     [auth.tenantId, row.descriptor.agentId],
@@ -211,6 +304,12 @@ async function sessionHandle(
     return { handle, store, descriptor: row.descriptor, conversationId: row.conversation_id };
   }
   const model = await deps.modelFactory(version.config, auth.tenantId);
+  const agentKnowledge = await agentKnowledgeFor(
+    deps.knowledge,
+    auth.tenantId,
+    version.id,
+    version.config,
+  );
   const agent = buildAgentDefinition(
     row.descriptor.agentId,
     version.config,
@@ -218,6 +317,11 @@ async function sessionHandle(
     [],
     undefined,
     new PgToolEffectStore(deps.db, auth.tenantId, { owner: sessionId }),
+    {
+      ...(agentKnowledge.port ? { knowledge: agentKnowledge.port } : {}),
+      ...(agentKnowledge.retrieval ? { retrieval: agentKnowledge.retrieval } : {}),
+      ...(agentKnowledge.citationMode ? { citationMode: agentKnowledge.citationMode } : {}),
+    },
   );
   const port = createSessionPort({
     model,
@@ -227,9 +331,15 @@ async function sessionHandle(
     principalId: auth.principalId,
     grants: auth.grants,
     ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+    ...(agentKnowledge.port ? { knowledge: agentKnowledge.port } : {}),
   });
   const handle = await port.attach(sessionId);
   return { handle, store, descriptor: row.descriptor, conversationId: row.conversation_id };
+}
+
+function idempotencyKey(request: FastifyRequest): string | undefined {
+  const value = request.headers["idempotency-key"];
+  return typeof value === "string" ? value : Array.isArray(value) ? value[0] : undefined;
 }
 
 function sessionMessage(sessionId: string, agentId: string, content: string, type: AgentMessage["type"] = "message"): AgentMessage {
@@ -253,6 +363,20 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     throw new Error("UI_SESSION_SECRET (32+ characters) is required in production");
   }
   const app = Fastify({ logger: deps.logger ?? false, bodyLimit: 1024 * 1024 });
+  const knowledge =
+    deps.knowledge ??
+    createKnowledgeService(deps.db, deps.config, { workerId: deps.config.workerId });
+  const activity = new ActivityStore(deps.db);
+  app.addContentTypeParser(
+    ["application/octet-stream", "application/pdf"],
+    {
+      parseAs: "buffer",
+      bodyLimit: deps.config.knowledge?.maxFileBytes ?? 104_857_600,
+    },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
   app.server.requestTimeout = deps.config.requestTimeoutMs ?? 30_000;
   app.server.headersTimeout = deps.config.requestTimeoutMs ?? 30_000;
   app.server.timeout = deps.config.requestTimeoutMs ?? 30_000;
@@ -300,6 +424,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     modelFactory: deps.modelFactory,
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
     ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
+    knowledge,
     logger: app.log,
   });
   const limiter: RateLimiter =
@@ -626,7 +751,23 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select status, count(*)::text as count from runs where tenant_id = $1 group by status`,
       [auth.tenantId],
     );
-    const [queue, conversations, sessions, queueStats, approvals, toolEffects, deadJobs, expiredLeases] = await Promise.all([
+    const [
+      queue,
+      conversations,
+      sessions,
+      queueStats,
+      approvals,
+      toolEffects,
+      deadJobs,
+      expiredLeases,
+      knowledgePending,
+      knowledgeDead,
+      knowledgeFailed,
+      knowledgeOldest,
+      knowledgeSearches,
+      knowledgeNoEvidence,
+      knowledgeLatency,
+    ] = await Promise.all([
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from sessions where tenant_id = $1`, [auth.tenantId]),
@@ -635,6 +776,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       deps.db.query<{ status: string; count: string }>(`select status, count(*)::text as count from tool_effects where tenant_id = $1 group by status`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'dead'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'running' and lease_expires_at < now()`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status in ('pending', 'running')`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status = 'dead'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_documents where tenant_id = $1 and status = 'failed'`, [auth.tenantId]),
+      deps.db.one<{ age: string }>(`select coalesce(max(extract(epoch from now() - created_at)), 0)::text as age from knowledge_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now())`, [auth.tenantId]),
+      deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now()) and selected_chunk_ids = '[]'::jsonb`, [auth.tenantId]),
+      deps.db.one<{ avg: string | null }>(`select avg(latency_ms)::text as avg from knowledge_retrieval_logs where tenant_id = $1 and created_at >= now() - interval '1 day'`, [auth.tenantId]),
     ]);
     const lines = [
       "# HELP kasitek_runs_total Runs by status",
@@ -671,6 +819,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `kasitek_provider_timeouts_total ${providerMetrics.timeouts}`,
       `kasitek_provider_circuit_opens_total ${providerMetrics.circuitOpens}`,
       `kasitek_provider_fallbacks_total ${providerMetrics.fallbacks}`,
+      `kasitek_knowledge_jobs_pending ${knowledgePending?.count ?? "0"}`,
+      `kasitek_knowledge_jobs_dead ${knowledgeDead?.count ?? "0"}`,
+      `kasitek_knowledge_documents_failed ${knowledgeFailed?.count ?? "0"}`,
+      `kasitek_knowledge_oldest_pending_job_seconds ${knowledgeOldest?.age ?? "0"}`,
+      `kasitek_knowledge_searches_today ${knowledgeSearches?.count ?? "0"}`,
+      `kasitek_knowledge_no_evidence_today ${knowledgeNoEvidence?.count ?? "0"}`,
+      `kasitek_knowledge_search_latency_ms_avg ${knowledgeLatency?.avg ? Number(knowledgeLatency.avg).toFixed(2) : "0"}`,
+      `kasitek_knowledge_cache_entries ${knowledge.cacheStats().size}`,
+      `kasitek_knowledge_cache_hits ${knowledge.cacheStats().hits}`,
+      `kasitek_knowledge_cache_misses ${knowledge.cacheStats().misses}`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -1147,8 +1305,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "conversation not found" } };
     }
-    const version = await deps.db.one<{ config: AgentVersionConfig }>(
-      `select av.config from agent_versions av join agents a on a.id = av.agent_id
+    const version = await deps.db.one<{ id: string; config: AgentVersionConfig }>(
+      `select av.id, av.config from agent_versions av join agents a on a.id = av.agent_id
        where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
        order by av.version desc limit 1`,
       [auth.tenantId, agentId],
@@ -1181,6 +1339,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         })
       : await (async () => {
           const model = await deps.modelFactory(version.config, auth.tenantId);
+          const agentKnowledge = await agentKnowledgeFor(
+            knowledge,
+            auth.tenantId,
+            version.id,
+            version.config,
+          );
           const agent = buildAgentDefinition(
             agentId,
             version.config,
@@ -1188,6 +1352,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
             [],
             undefined,
             new PgToolEffectStore(deps.db, auth.tenantId),
+            {
+              ...(agentKnowledge.port ? { knowledge: agentKnowledge.port } : {}),
+              ...(agentKnowledge.retrieval ? { retrieval: agentKnowledge.retrieval } : {}),
+              ...(agentKnowledge.citationMode ? { citationMode: agentKnowledge.citationMode } : {}),
+            },
           );
           const port = createSessionPort({
             model,
@@ -1197,6 +1366,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
             principalId: auth.principalId,
             grants: auth.grants,
             ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
+            ...(agentKnowledge.port ? { knowledge: agentKnowledge.port } : {}),
           });
           return port.spawn({
             agentId,
@@ -1235,7 +1405,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
     }
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1252,7 +1422,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
     }
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1269,7 +1439,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_QUESTION", message: "question is required" } };
     }
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1282,7 +1452,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as { for?: "message" | "completion"; timeoutMs?: number };
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1302,7 +1472,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_DECISION", message: "approved must be boolean" } };
     }
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1314,7 +1484,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.post("/v1/sessions/:id/close", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1327,7 +1497,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
     const body = (request.body ?? {}) as { reason?: string };
-    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory }, auth, id);
+    const loaded = await sessionHandle({ db: deps.db, config: deps.config, modelFactory: deps.modelFactory, knowledge }, auth, id);
     if (!loaded) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "session not found" } };
@@ -1510,7 +1680,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     return {
       quota: await deps.db.one(
-        `select max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at
+        `select max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+           max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+           max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd, updated_at
          from tenant_quotas where tenant_id = $1`,
         [auth.tenantId],
       ) ?? null,
@@ -1531,6 +1703,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (!Number.isInteger(number) || number < 0) throw new Error(`${key} must be a non-negative integer`);
       return number === 0 ? null : number;
     };
+    const cost = (key: string): number | null => {
+      const raw = body[key];
+      if (raw === undefined || raw === null) return null;
+      const number = Number(raw);
+      if (!Number.isFinite(number) || number < 0) {
+        throw new Error(`${key} must be a non-negative number`);
+      }
+      return number === 0 ? null : number;
+    };
     let limits: Record<string, number | null>;
     try {
       limits = {
@@ -1539,22 +1720,37 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         max_runs: value("maxRuns"),
         max_sessions: value("maxSessions"),
         max_tool_calls: value("maxToolCalls"),
+        max_knowledge_bases: value("maxKnowledgeBases"),
+        max_knowledge_documents: value("maxKnowledgeDocuments"),
+        max_knowledge_storage_bytes: value("maxKnowledgeStorageBytes"),
+        max_knowledge_queries_per_day: value("maxKnowledgeQueriesPerDay"),
+        max_knowledge_embedding_cost_usd: cost("maxKnowledgeEmbeddingCostUsd"),
       };
     } catch (error) {
       reply.code(400);
       return { error: { code: "INVALID_QUOTA", message: error instanceof Error ? error.message : String(error) } };
     }
     const saved = await deps.db.one(
-      `insert into tenant_quotas(tenant_id, max_agents, max_conversations, max_runs, max_sessions, max_tool_calls)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into tenant_quotas(
+         tenant_id, max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+         max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+         max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (tenant_id) do update
          set max_agents = excluded.max_agents,
              max_conversations = excluded.max_conversations,
              max_runs = excluded.max_runs,
              max_sessions = excluded.max_sessions,
              max_tool_calls = excluded.max_tool_calls,
+             max_knowledge_bases = excluded.max_knowledge_bases,
+             max_knowledge_documents = excluded.max_knowledge_documents,
+             max_knowledge_storage_bytes = excluded.max_knowledge_storage_bytes,
+             max_knowledge_queries_per_day = excluded.max_knowledge_queries_per_day,
+             max_knowledge_embedding_cost_usd = excluded.max_knowledge_embedding_cost_usd,
              updated_at = now()
-       returning max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at`,
+       returning max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+         max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+         max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd, updated_at`,
       [
         auth.tenantId,
         limits.max_agents,
@@ -1562,6 +1758,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         limits.max_runs,
         limits.max_sessions,
         limits.max_tool_calls,
+        limits.max_knowledge_bases,
+        limits.max_knowledge_documents,
+        limits.max_knowledge_storage_bytes,
+        limits.max_knowledge_queries_per_day,
+        limits.max_knowledge_embedding_cost_usd,
       ],
     );
     await audit(deps.db, auth, "quota.update", "tenant_quota", auth.tenantId, limits);
@@ -1751,6 +1952,17 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       ["toolSecretRefs", `select tsr.* from tool_secret_refs tsr join tools t on t.id = tsr.tool_id where t.tenant_id = $1 limit $2`],
       ["uiSessions", `select id, tenant_id, principal_id, role, expires_at, created_at, last_used_at from ui_sessions where tenant_id = $1 order by created_at limit $2`],
       ["quotas", `select * from tenant_quotas where tenant_id = $1 limit $2`],
+      ["knowledgeBases", `select * from knowledge_bases where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeDocuments", `select * from knowledge_documents where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeDocumentVersions", `select * from knowledge_document_versions where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeChunks", `select id, tenant_id, kb_id, document_id, document_version_id, parent_chunk_id, ordinal, content, token_count, metadata, index_version, content_hash, source_span, section_path, language from knowledge_chunks where tenant_id = $1 order by document_id, ordinal limit $2`],
+      ["knowledgeJobs", `select * from knowledge_jobs where tenant_id = $1 order by created_at limit $2`],
+      ["agentKnowledgeBases", `select akb.* from agent_knowledge_bases akb join agent_versions av on av.id = akb.agent_version_id join agents a on a.id = av.agent_id where a.tenant_id = $1 limit $2`],
+      ["knowledgeRetrievalLogs", `select * from knowledge_retrieval_logs where tenant_id = $1 order by id limit $2`],
+      ["knowledgeFeedback", `select * from knowledge_feedback where tenant_id = $1 order by id limit $2`],
+      ["knowledgeEvaluations", `select * from knowledge_evaluations where tenant_id = $1 order by created_at limit $2`],
+      ["knowledgeEvents", `select * from knowledge_events where tenant_id = $1 order by id limit $2`],
+      ["activityEvents", `select * from activity_events where tenant_id = $1 order by id limit $2`],
     ];
     const data: Record<string, unknown[]> = {};
     for (const [name, sql] of tables) {
@@ -1797,6 +2009,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (Number(active?.count ?? 0) > 0) {
       reply.code(409);
       return { error: { code: "ACTIVE_RUNS", message: "tenant has active runs" } };
+    }
+    for (const knowledgeBase of await knowledge.listKnowledgeBases(auth.tenantId)) {
+      await knowledge.deleteKnowledgeBase(auth.tenantId, knowledgeBase.id).catch(() => undefined);
     }
     await deps.db.query(`delete from tenants where id = $1`, [auth.tenantId]);
     return { deleted: true, tenantId: auth.tenantId };
@@ -2192,6 +2407,930 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return streamEvents(request, reply, deps.db, auth.tenantId, "conversation_id", id, metrics);
   });
 
+  // ---------------------------------------------------------------------------
+  // Knowledge API
+  // ---------------------------------------------------------------------------
+
+  app.post("/v1/knowledge-bases", async (request, reply) => {
+    const auth = request.auth!;
+    const body = request.body as {
+      name?: string;
+      description?: string;
+      embeddingProvider?: string;
+      embeddingModel?: string;
+      embeddingDim?: number;
+      chunkSize?: number;
+      chunkOverlap?: number;
+      retrievalDefaults?: JsonObject;
+      citationMode?: CitationMode;
+      indexBackend?: "pgvector" | "qdrant";
+      redactionConfig?: JsonObject;
+    };
+    if (!body?.name?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_KNOWLEDGE_BASE", message: "name is required" } };
+    }
+    try {
+      const knowledgeBase = await knowledge.createKnowledgeBase(auth.tenantId, {
+        name: body.name,
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.embeddingProvider ? { embeddingProvider: body.embeddingProvider } : {}),
+        ...(body.embeddingModel ? { embeddingModel: body.embeddingModel } : {}),
+        ...(body.embeddingDim ? { embeddingDim: body.embeddingDim } : {}),
+        ...(body.chunkSize ? { chunkSize: body.chunkSize } : {}),
+        ...(body.chunkOverlap !== undefined ? { chunkOverlap: body.chunkOverlap } : {}),
+        ...(body.retrievalDefaults ? { retrievalDefaults: body.retrievalDefaults } : {}),
+        ...(body.citationMode ? { citationMode: body.citationMode } : {}),
+        ...(body.indexBackend ? { indexBackend: body.indexBackend } : {}),
+        ...(body.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
+      });
+      await audit(deps.db, auth, "knowledge_base.create", "knowledge_base", knowledgeBase.id);
+      reply.code(201);
+      return { knowledgeBase };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge-bases", async (request) => {
+    const auth = request.auth!;
+    return { knowledgeBases: await knowledge.listKnowledgeBases(auth.tenantId) };
+  });
+
+  app.get("/v1/knowledge/health", async () => ({ health: await knowledge.health() }));
+
+  app.get("/v1/knowledge/dashboard", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { dashboard: await knowledge.dashboard(auth.tenantId) };
+  });
+
+  app.post("/v1/knowledge/webhooks", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as {
+      url?: string;
+      kbId?: string;
+      secret?: string;
+      events?: string[];
+    };
+    if (!body?.url) {
+      reply.code(400);
+      return { error: { code: "INVALID_WEBHOOK", message: "url is required" } };
+    }
+    try {
+      const webhook = await knowledge.createWebhook(auth.tenantId, {
+        url: body.url,
+        ...(body.kbId ? { kbId: body.kbId } : {}),
+        ...(body.secret ? { secret: body.secret } : {}),
+        ...(body.events ? { events: body.events } : {}),
+      });
+      await audit(deps.db, auth, "knowledge.webhook.create", "knowledge_webhook", String(webhook.id));
+      reply.code(201);
+      return { webhook };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge/webhooks", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { webhooks: await knowledge.listWebhooks(auth.tenantId) };
+  });
+
+  app.delete("/v1/knowledge/webhooks/:webhookId", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { webhookId } = request.params as { webhookId: string };
+    const deleted = await knowledge.deleteWebhook(auth.tenantId, webhookId);
+    if (deleted) {
+      await audit(deps.db, auth, "knowledge.webhook.delete", "knowledge_webhook", webhookId);
+    }
+    return { deleted };
+  });
+
+  app.get("/v1/knowledge/webhooks/:webhookId/deliveries", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { webhookId } = request.params as { webhookId: string };
+    const query = request.query as { limit?: string };
+    return {
+      deliveries: await knowledge.listWebhookDeliveries(
+        auth.tenantId,
+        webhookId,
+        query.limit ? Number(query.limit) : 100,
+      ),
+    };
+  });
+
+  app.post("/v1/knowledge/retention", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as { days?: number };
+    const result = await knowledge.cleanupRetention(
+      body?.days && body.days > 0 ? body.days : undefined,
+    );
+    await audit(deps.db, auth, "knowledge.retention", "tenant", auth.tenantId, result);
+    return { retention: result };
+  });
+
+  app.get("/v1/knowledge-bases/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+    }
+    return { knowledgeBase, stats: await knowledge.stats(auth.tenantId, id) };
+  });
+
+  app.patch("/v1/knowledge-bases/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      name?: string;
+      description?: string;
+      retrievalDefaults?: JsonObject;
+      citationMode?: CitationMode;
+      chunkSize?: number;
+      chunkOverlap?: number;
+      redactionConfig?: JsonObject;
+      status?: string;
+    };
+    try {
+      const knowledgeBase = await knowledge.updateKnowledgeBase(auth.tenantId, id, {
+        ...(body?.name !== undefined ? { name: body.name } : {}),
+        ...(body?.description !== undefined ? { description: body.description } : {}),
+        ...(body?.retrievalDefaults ? { retrievalDefaults: body.retrievalDefaults } : {}),
+        ...(body?.citationMode ? { citationMode: body.citationMode } : {}),
+        ...(body?.chunkSize ? { chunkSize: body.chunkSize } : {}),
+        ...(body?.chunkOverlap !== undefined ? { chunkOverlap: body.chunkOverlap } : {}),
+        ...(body?.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
+        ...(body?.status ? { status: body.status } : {}),
+      });
+      if (!knowledgeBase) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+      }
+      await audit(deps.db, auth, "knowledge_base.update", "knowledge_base", id);
+      return { knowledgeBase };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.delete("/v1/knowledge-bases/:id", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const deleted = await knowledge.deleteKnowledgeBase(auth.tenantId, id);
+    if (deleted) await audit(deps.db, auth, "knowledge_base.delete", "knowledge_base", id);
+    return { deleted };
+  });
+
+  app.get("/v1/knowledge-bases/:id/health", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+    }
+    return { health: await knowledge.health() };
+  });
+
+  app.post("/v1/knowledge-bases/:id/upload-sessions", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      filename?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      documentId?: string;
+      partsTotal?: number;
+      checksum?: string;
+      metadata?: JsonObject;
+    };
+    if (!body?.filename || !body.mimeType || !body.sizeBytes) {
+      reply.code(400);
+      return {
+        error: {
+          code: "INVALID_UPLOAD",
+          message: "filename, mimeType, and sizeBytes are required",
+        },
+      };
+    }
+    try {
+      const uploadSession = await knowledge.createUploadSession(auth.tenantId, id, {
+        filename: body.filename,
+        mimeType: body.mimeType,
+        sizeBytes: body.sizeBytes,
+        ...(body.documentId ? { documentId: body.documentId } : {}),
+        ...(body.partsTotal ? { partsTotal: body.partsTotal } : {}),
+        ...(body.checksum ? { checksum: body.checksum } : {}),
+        ...(body.metadata ? { metadata: body.metadata } : {}),
+      });
+      await audit(deps.db, auth, "knowledge.upload.start", "knowledge_base", id, {
+        sessionId: uploadSession.id,
+        filename: body.filename,
+      });
+      reply.code(201);
+      return { uploadSession };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge-bases/:id/upload-sessions/:sessionId", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    const uploadSession = await knowledge.getUploadSession(auth.tenantId, id, sessionId);
+    if (!uploadSession) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "upload session not found" } };
+    }
+    return { uploadSession };
+  });
+
+  app.put(
+    "/v1/knowledge-bases/:id/upload-sessions/:sessionId",
+    { bodyLimit: deps.config.knowledge?.maxFileBytes ?? 104_857_600 },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { id, sessionId } = request.params as { id: string; sessionId: string };
+      const part = Number((request.query as { part?: string }).part ?? 1);
+      const body = request.body;
+      const data = Buffer.isBuffer(body)
+        ? body
+        : body instanceof Uint8Array
+          ? Buffer.from(body)
+          : Buffer.from(JSON.stringify(body ?? {}));
+      try {
+        await knowledge.writeUpload(auth.tenantId, id, sessionId, data, part);
+        reply.code(204);
+        return reply.send();
+      } catch (error) {
+        return knowledgeError(reply, error);
+      }
+    },
+  );
+
+  app.post("/v1/knowledge-bases/:id/upload-sessions/:sessionId/complete", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    const body = request.body as { metadata?: JsonObject; checksum?: string };
+    try {
+      const result = await knowledge.completeUpload(auth.tenantId, id, sessionId, {
+        ...(body?.metadata ? { metadata: body.metadata } : {}),
+        ...(body?.checksum ? { checksum: body.checksum } : {}),
+        ...(idempotencyKey(request) ? { idempotencyKey: idempotencyKey(request) } : {}),
+      });
+      await audit(deps.db, auth, "knowledge.upload.complete", "knowledge_document", result.document.id, {
+        sessionId,
+        deduplicated: result.deduplicated,
+      });
+      reply.code(201);
+      return result;
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.post("/v1/knowledge-bases/:id/upload-sessions/:sessionId/cancel", async (request) => {
+    const auth = request.auth!;
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    return { cancelled: await knowledge.cancelUpload(auth.tenantId, id, sessionId) };
+  });
+
+  app.delete("/v1/knowledge-bases/:id/upload-sessions/:sessionId", async (request) => {
+    const auth = request.auth!;
+    const { id, sessionId } = request.params as { id: string; sessionId: string };
+    return { cancelled: await knowledge.cancelUpload(auth.tenantId, id, sessionId) };
+  });
+
+  app.get("/v1/knowledge-bases/:id/documents", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string; cursor?: string; status?: string; q?: string };
+    return knowledge.listDocuments(auth.tenantId, id, {
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.q ? { q: query.q } : {}),
+    });
+  });
+
+  app.get("/v1/knowledge-bases/:id/documents/:documentId", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, documentId } = request.params as { id: string; documentId: string };
+    const document = await knowledge.getDocument(auth.tenantId, id, documentId);
+    if (!document) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "document not found" } };
+    }
+    return {
+      document,
+      versions: await knowledge.listDocumentVersions(auth.tenantId, id, documentId),
+    };
+  });
+
+  app.get("/v1/knowledge-bases/:id/documents/:documentId/chunks", async (request) => {
+    const auth = request.auth!;
+    const { id, documentId } = request.params as { id: string; documentId: string };
+    const query = request.query as { limit?: string; cursor?: string; includeParents?: string };
+    return knowledge.getDocumentChunks(auth.tenantId, id, documentId, {
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+      ...(query.cursor ? { cursor: Number(query.cursor) } : {}),
+      ...(query.includeParents ? { includeParents: query.includeParents === "true" } : {}),
+    });
+  });
+
+  app.get("/v1/knowledge-bases/:id/documents/:documentId/download", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, documentId } = request.params as { id: string; documentId: string };
+    const content = await knowledge.getDocumentContent(auth.tenantId, id, documentId);
+    if (!content) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "document not found" } };
+    }
+    await audit(deps.db, auth, "knowledge.document.download", "knowledge_document", documentId);
+    reply
+      .header(
+        "content-disposition",
+        `attachment; filename="${encodeURIComponent(content.filename)}"`,
+      )
+      .type(content.mimeType)
+      .send(content.data);
+    return reply;
+  });
+
+  app.patch(
+    "/v1/knowledge-bases/:id/documents/:documentId/acl",
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { id, documentId } = request.params as { id: string; documentId: string };
+      const body = request.body as { acl?: JsonObject };
+      if (!body?.acl || typeof body.acl !== "object" || Array.isArray(body.acl)) {
+        reply.code(400);
+        return { error: { code: "INVALID_ACL", message: "acl must be an object" } };
+      }
+      const document = await knowledge.updateDocumentAcl(
+        auth.tenantId,
+        id,
+        documentId,
+        body.acl,
+      );
+      if (!document) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "document not found" } };
+      }
+      await audit(deps.db, auth, "knowledge.document.acl", "knowledge_document", documentId, {
+        acl: body.acl,
+      });
+      return { document };
+    },
+  );
+
+  app.get("/v1/knowledge-bases/:id/retrieval-logs", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string; cursor?: string };
+    return knowledge.listRetrievalLogs(auth.tenantId, id, {
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+    });
+  });
+
+  app.delete("/v1/knowledge-bases/:id/documents/:documentId", async (request) => {
+    const auth = request.auth!;
+    const { id, documentId } = request.params as { id: string; documentId: string };
+    const deleted = await knowledge.deleteDocument(auth.tenantId, id, documentId);
+    if (deleted) {
+      await audit(deps.db, auth, "knowledge.document.delete", "knowledge_document", documentId);
+    }
+    return { deleted };
+  });
+
+  app.post("/v1/knowledge-bases/:id/documents/:documentId/reindex", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, documentId } = request.params as { id: string; documentId: string };
+    try {
+      const job = await knowledge.reindexDocument(auth.tenantId, id, documentId, {
+        ...(idempotencyKey(request) ? { idempotencyKey: idempotencyKey(request) } : {}),
+      });
+      if (!job) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "document not found" } };
+      }
+      await audit(deps.db, auth, "knowledge.document.reindex", "knowledge_document", documentId);
+      reply.code(202);
+      return { job };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge-bases/:id/jobs", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string; cursor?: string; status?: string; type?: string };
+    return knowledge.listJobs(auth.tenantId, id, {
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+      ...(query.cursor ? { cursor: query.cursor } : {}),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.type ? { type: query.type } : {}),
+    });
+  });
+
+  app.post("/v1/knowledge-bases/:id/jobs/:jobId/cancel", async (request) => {
+    const auth = request.auth!;
+    const { id, jobId } = request.params as { id: string; jobId: string };
+    return { cancelled: await knowledge.cancelJob(auth.tenantId, id, jobId) };
+  });
+
+  app.post("/v1/knowledge-bases/:id/compact", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+    }
+    const result = await knowledge.compactKnowledgeBase(auth.tenantId, id);
+    await audit(deps.db, auth, "knowledge.compact", "knowledge_base", id, result);
+    return { compacted: result };
+  });
+
+  app.post("/v1/knowledge-bases/:id/reembed", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      embeddingModel?: string;
+      embeddingProvider?: string;
+      dimensions?: number;
+    };
+    try {
+      const job = await knowledge.reembedKnowledgeBase(auth.tenantId, id, {
+        ...(body?.embeddingModel ? { embeddingModel: body.embeddingModel } : {}),
+        ...(body?.embeddingProvider ? { embeddingProvider: body.embeddingProvider } : {}),
+        ...(body?.dimensions ? { dimensions: body.dimensions } : {}),
+        ...(idempotencyKey(request) ? { idempotencyKey: idempotencyKey(request) } : {}),
+      });
+      if (!job) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+      }
+      reply.code(202);
+      return { job };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.post(
+    "/v1/knowledge-bases/:id/index-versions/:version/activate",
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { id, version } = request.params as { id: string; version: string };
+      try {
+        const knowledgeBase = await knowledge.rollbackIndexVersion(
+          auth.tenantId,
+          id,
+          Number(version),
+        );
+        if (!knowledgeBase) {
+          reply.code(404);
+          return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+        }
+        await audit(deps.db, auth, "knowledge.index.activate", "knowledge_base", id, {
+          indexVersion: Number(version),
+        });
+        return { knowledgeBase };
+      } catch (error) {
+        return knowledgeError(reply, error);
+      }
+    },
+  );
+
+  app.post("/v1/knowledge-bases/:id/search", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      query?: string;
+      limit?: number;
+      filter?: JsonObject;
+      citationMode?: CitationMode;
+      rerank?: boolean;
+      diversity?: number;
+      tokenBudget?: number;
+      debug?: boolean;
+      noEvidenceThreshold?: number;
+    };
+    if (!body?.query?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_QUERY", message: "query is required" } };
+    }
+    try {
+      await knowledge.assertQueryQuota(auth.tenantId);
+      const result = await knowledge.search(auth.tenantId, [id], body.query, {
+        ...(body.limit ? { limit: body.limit } : {}),
+        ...(body.filter ? { filter: body.filter } : {}),
+        ...(body.citationMode ? { citationMode: body.citationMode } : {}),
+        ...(body.rerank !== undefined ? { rerank: body.rerank } : {}),
+        ...(body.diversity !== undefined ? { diversity: body.diversity } : {}),
+        ...(body.tokenBudget ? { tokenBudget: body.tokenBudget } : {}),
+        ...(body.noEvidenceThreshold !== undefined
+          ? { noEvidenceThreshold: body.noEvidenceThreshold }
+          : {}),
+        debug: body.debug === true,
+        identity: { principalId: auth.principalId, grants: auth.grants },
+        emitActivity: body.debug === true,
+      });
+      await audit(deps.db, auth, "knowledge.search", "knowledge_base", id, {
+        queryLength: body.query.length,
+        noEvidence: result.noEvidence,
+        citations: result.citations.length,
+      });
+      if (body.debug === true) return result;
+      const { provenance: _provenance, diagnostics: _diagnostics, ...publicResult } = result;
+      return publicResult;
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.post("/v1/knowledge-bases/:id/retrieve", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      query?: string;
+      limit?: number;
+      filter?: JsonObject;
+      citationMode?: CitationMode;
+      rerank?: boolean;
+    };
+    if (!body?.query?.trim()) {
+      reply.code(400);
+      return { error: { code: "INVALID_QUERY", message: "query is required" } };
+    }
+    try {
+      await knowledge.assertQueryQuota(auth.tenantId);
+      const result = await knowledge.search(auth.tenantId, [id], body.query, {
+        ...(body.limit ? { limit: body.limit } : {}),
+        ...(body.filter ? { filter: body.filter } : {}),
+        ...(body.citationMode ? { citationMode: body.citationMode } : {}),
+        ...(body.rerank !== undefined ? { rerank: body.rerank } : {}),
+        identity: { principalId: auth.principalId, grants: auth.grants },
+      });
+      await audit(deps.db, auth, "knowledge.retrieve", "knowledge_base", id, {
+        queryLength: body.query.length,
+        noEvidence: result.noEvidence,
+      });
+      return {
+        snippets: result.snippets,
+        citations: result.citations,
+        noEvidence: result.noEvidence,
+        latencyMs: result.latencyMs,
+      };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge-bases/:id/stats", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    return { stats: await knowledge.stats(auth.tenantId, id) };
+  });
+
+  app.get("/v1/knowledge-bases/:id/events", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { after?: string; limit?: string };
+    return {
+      events: await knowledge.listEvents(auth.tenantId, {
+        kbId: id,
+        ...(query.after ? { after: query.after } : {}),
+        ...(query.limit ? { limit: Number(query.limit) } : {}),
+      }),
+    };
+  });
+
+  app.get("/v1/knowledge-bases/:id/events/stream", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+    }
+    return streamKnowledgeEvents(request, reply, deps.db, auth.tenantId, id, metrics);
+  });
+
+  app.post("/v1/knowledge-bases/:id/evaluate", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      name?: string;
+      dataset?: unknown[];
+      gate?: Record<string, number>;
+      topK?: number;
+      rerank?: boolean;
+      datasetVersion?: string;
+    };
+    if (!body?.name || !Array.isArray(body.dataset) || body.dataset.length === 0) {
+      reply.code(400);
+      return {
+        error: {
+          code: "INVALID_EVALUATION",
+          message: "name and a non-empty dataset are required",
+        },
+      };
+    }
+    try {
+      const evaluation = await knowledge.evaluate(auth.tenantId, id, {
+        name: body.name,
+        dataset: body.dataset as never,
+        ...(body.gate ? { gate: body.gate as never } : {}),
+        ...(body.topK ? { topK: body.topK } : {}),
+        ...(body.rerank !== undefined ? { rerank: body.rerank } : {}),
+        ...(body.datasetVersion ? { datasetVersion: body.datasetVersion } : {}),
+        identity: { principalId: auth.principalId, grants: auth.grants },
+      });
+      await audit(deps.db, auth, "knowledge.evaluate", "knowledge_base", id, {
+        evaluationId: evaluation.id,
+        passed: evaluation.passed,
+      });
+      return { evaluation };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.get("/v1/knowledge-bases/:id/evaluations", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string };
+    return {
+      evaluations: await knowledge.listEvaluations(
+        auth.tenantId,
+        id,
+        query.limit ? Number(query.limit) : 50,
+      ),
+    };
+  });
+
+  app.get("/v1/knowledge-bases/:id/evaluations/:evaluationId", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, evaluationId } = request.params as { id: string; evaluationId: string };
+    const evaluation = await knowledge.getEvaluation(auth.tenantId, id, evaluationId);
+    if (!evaluation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "evaluation not found" } };
+    }
+    return { evaluation };
+  });
+
+  app.post("/v1/knowledge-bases/:id/feedback", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      runId?: string;
+      rating?: number;
+      comment?: string;
+      answerId?: string;
+      citationIds?: string[];
+    };
+    return {
+      feedback: await knowledge.submitFeedback(auth.tenantId, {
+        kbId: id,
+        principalId: auth.principalId,
+        ...(body?.runId ? { runId: body.runId } : {}),
+        ...(body?.rating !== undefined ? { rating: body.rating } : {}),
+        ...(body?.comment ? { comment: body.comment } : {}),
+        ...(body?.answerId ? { answerId: body.answerId } : {}),
+        ...(body?.citationIds ? { citationIds: body.citationIds } : {}),
+      }),
+    };
+  });
+
+  app.patch(
+    "/v1/knowledge-bases/:id/feedback/:feedbackId",
+    async (request, reply) => {
+      const auth = request.auth!;
+      if (auth.role !== "admin") {
+        reply.code(403);
+        return { error: { code: "FORBIDDEN", message: "admin role required" } };
+      }
+      const { id, feedbackId } = request.params as { id: string; feedbackId: string };
+      const body = request.body as { status?: string };
+      if (!body?.status) {
+        reply.code(400);
+        return { error: { code: "INVALID_FEEDBACK", message: "status is required" } };
+      }
+      const feedback = await knowledge.updateFeedback(
+        auth.tenantId,
+        id,
+        feedbackId,
+        body.status,
+      );
+      if (!feedback) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "feedback not found" } };
+      }
+      await audit(deps.db, auth, "knowledge.feedback.triage", "knowledge_feedback", feedbackId, {
+        status: body.status,
+      });
+      return { feedback };
+    },
+  );
+
+  app.get("/v1/knowledge-bases/:id/feedback", async (request) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { limit?: string; cursor?: string };
+    return {
+      feedback: await knowledge.listFeedback(auth.tenantId, {
+        kbId: id,
+        ...(query.limit ? { limit: Number(query.limit) } : {}),
+        ...(query.cursor ? { cursor: query.cursor } : {}),
+      }),
+    };
+  });
+
+  app.get("/v1/agents/:id/knowledge-bases", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const query = request.query as { versionId?: string };
+    const version = await resolveAgentVersion(deps.db, auth.tenantId, id, query.versionId);
+    if (!version) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent version not found" } };
+    }
+    return {
+      versionId: version.id,
+      knowledgeBases: await knowledge.listAgentKnowledgeBases(auth.tenantId, version.id),
+    };
+  });
+
+  app.post("/v1/agents/:id/knowledge-bases", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as {
+      kbId?: string;
+      versionId?: string;
+      limit?: number;
+      filters?: JsonObject;
+      required?: boolean;
+      citationMode?: CitationMode;
+      retrievalConfig?: JsonObject;
+    };
+    if (!body?.kbId) {
+      reply.code(400);
+      return { error: { code: "INVALID_ATTACHMENT", message: "kbId is required" } };
+    }
+    const version = await resolveAgentVersion(deps.db, auth.tenantId, id, body.versionId);
+    if (!version) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent version not found" } };
+    }
+    try {
+      const attachment = await knowledge.attachKnowledgeBase(
+        auth.tenantId,
+        version.id,
+        body.kbId,
+        {
+          ...(body.limit ? { limit: body.limit } : {}),
+          ...(body.filters ? { filters: body.filters } : {}),
+          ...(body.required !== undefined ? { required: body.required } : {}),
+          ...(body.citationMode ? { citationMode: body.citationMode } : {}),
+          ...(body.retrievalConfig ? { retrievalConfig: body.retrievalConfig } : {}),
+        },
+      );
+      await audit(deps.db, auth, "knowledge.attach", "agent_version", version.id, {
+        kbId: body.kbId,
+      });
+      return { versionId: version.id, attachment };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
+  });
+
+  app.delete("/v1/agents/:id/knowledge-bases/:kbId", async (request, reply) => {
+    const auth = request.auth!;
+    const { id, kbId } = request.params as { id: string; kbId: string };
+    const query = request.query as { versionId?: string };
+    const version = await resolveAgentVersion(deps.db, auth.tenantId, id, query.versionId);
+    if (!version) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "agent version not found" } };
+    }
+    const detached = await knowledge.detachKnowledgeBase(auth.tenantId, version.id, kbId);
+    if (detached) {
+      await audit(deps.db, auth, "knowledge.detach", "agent_version", version.id, { kbId });
+    }
+    return { detached };
+  });
+
+  app.get("/v1/runs/:id/activity", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const run = await deps.db.one(`select id from runs where id = $1 and tenant_id = $2`, [
+      id,
+      auth.tenantId,
+    ]);
+    if (!run) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "run not found" } };
+    }
+    const query = request.query as { after?: string; limit?: string; includeInternal?: string };
+    return {
+      events: await activity.list(auth.tenantId, {
+        runId: id,
+        ...(query.after ? { after: query.after } : {}),
+        ...(query.limit ? { limit: Number(query.limit) } : {}),
+        includeInternal: auth.role === "admin" && query.includeInternal === "true",
+      }),
+    };
+  });
+
+  app.get("/v1/conversations/:id/activity", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const conversation = await deps.db.one(
+      `select id from conversations where id = $1 and tenant_id = $2`,
+      [id, auth.tenantId],
+    );
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    const query = request.query as { after?: string; limit?: string; includeInternal?: string };
+    return {
+      events: await activity.list(auth.tenantId, {
+        conversationId: id,
+        ...(query.after ? { after: query.after } : {}),
+        ...(query.limit ? { limit: Number(query.limit) } : {}),
+        includeInternal: auth.role === "admin" && query.includeInternal === "true",
+      }),
+    };
+  });
+
+  app.get("/v1/activity", async (request) => {
+    const auth = request.auth!;
+    const query = request.query as {
+      runId?: string;
+      conversationId?: string;
+      kind?: string;
+      after?: string;
+      limit?: string;
+      includeInternal?: string;
+    };
+    return {
+      events: await activity.list(auth.tenantId, {
+        ...(query.runId ? { runId: query.runId } : {}),
+        ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+        ...(query.kind ? { kind: query.kind as never } : {}),
+        ...(query.after ? { after: query.after } : {}),
+        ...(query.limit ? { limit: Number(query.limit) } : {}),
+        includeInternal: auth.role === "admin" && query.includeInternal === "true",
+      }),
+    };
+  });
+
+  app.get("/v1/activity/stream", async (request, reply) => {
+    const auth = request.auth!;
+    const query = request.query as {
+      runId?: string;
+      conversationId?: string;
+      includeInternal?: string;
+    };
+    return streamActivityEvents(request, reply, deps.db, auth.tenantId, {
+      ...(query.runId ? { runId: query.runId } : {}),
+      ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+      includeInternal: auth.role === "admin" && query.includeInternal === "true",
+    }, metrics);
+  });
+
   return app;
 }
 
@@ -2230,6 +3369,124 @@ function streamEvents(
   void send();
   const timer = setInterval(() => { void send(); }, 250);
   const heartbeat = setInterval(() => { if (!closed) reply.raw.write(": ping\n\n"); }, 15000);
+  request.raw.on("close", () => {
+    if (closed) return;
+    closed = true;
+    metrics.sseConnections = Math.max(0, metrics.sseConnections - 1);
+    clearInterval(timer);
+    clearInterval(heartbeat);
+    reply.raw.end();
+  });
+}
+
+function streamKnowledgeEvents(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  db: Database,
+  tenantId: string,
+  kbId: string,
+  metrics: { sseConnections: number },
+): void {
+  const query = request.query as { after?: string };
+  let lastId = Number(request.headers["last-event-id"] ?? query.after ?? 0);
+  reply.raw.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  reply.raw.write(`retry: 1000\n\n`);
+  metrics.sseConnections += 1;
+  let closed = false;
+  const send = async () => {
+    if (closed) return;
+    const events = await db.query<{ id: string; type: string; summary: string; data: unknown; created_at: Date }>(
+      `select id, type, summary, data, created_at from knowledge_events
+       where tenant_id = $1 and kb_id = $2 and id > $3 order by id asc limit 100`,
+      [tenantId, kbId, lastId],
+    );
+    for (const event of events) {
+      lastId = Number(event.id);
+      reply.raw.write(
+        `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+      );
+    }
+  };
+  void send();
+  const timer = setInterval(() => {
+    void send();
+  }, 500);
+  const heartbeat = setInterval(() => {
+    if (!closed) reply.raw.write(": ping\n\n");
+  }, 15000);
+  request.raw.on("close", () => {
+    if (closed) return;
+    closed = true;
+    metrics.sseConnections = Math.max(0, metrics.sseConnections - 1);
+    clearInterval(timer);
+    clearInterval(heartbeat);
+    reply.raw.end();
+  });
+}
+
+function streamActivityEvents(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  db: Database,
+  tenantId: string,
+  filter: { runId?: string; conversationId?: string; includeInternal?: boolean },
+  metrics: { sseConnections: number },
+): void {
+  const query = request.query as { after?: string };
+  let lastId = Number(request.headers["last-event-id"] ?? query.after ?? 0);
+  reply.raw.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  reply.raw.write(`retry: 1000\n\n`);
+  metrics.sseConnections += 1;
+  let closed = false;
+  const send = async () => {
+    if (closed) return;
+    const events = await db.query<{
+      id: string;
+      kind: string;
+      type: string;
+      summary: string;
+      visibility: string;
+      data: unknown;
+      created_at: Date;
+    }>(
+      `select id, kind, type, summary, visibility, data, created_at from activity_events
+       where tenant_id = $1 and id > $2
+         and ($3::text is null or run_id = $3)
+         and ($4::text is null or conversation_id = $4)
+         and ($5::boolean or visibility = 'user')
+       order by id asc limit 100`,
+      [
+        tenantId,
+        lastId,
+        filter.runId ?? null,
+        filter.conversationId ?? null,
+        filter.includeInternal ?? false,
+      ],
+    );
+    for (const event of events) {
+      lastId = Number(event.id);
+      reply.raw.write(
+        `id: ${event.id}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`,
+      );
+    }
+  };
+  void send();
+  const timer = setInterval(() => {
+    void send();
+  }, 500);
+  const heartbeat = setInterval(() => {
+    if (!closed) reply.raw.write(": ping\n\n");
+  }, 15000);
   request.raw.on("close", () => {
     if (closed) return;
     closed = true;

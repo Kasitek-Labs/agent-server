@@ -7,6 +7,8 @@ import {
   type AgentMessage,
   type ApprovalDecision,
   type ExecutionAdapter,
+  type KnowledgePort,
+  type RetrievalConfig,
   type RunEvent,
   type RunInput,
   type RunOutcome,
@@ -38,6 +40,8 @@ import { PgToolEffectStore } from "./tool-effects.js";
 import { resolveStoredSecret } from "./secrets.js";
 import { ResilientModelProvider } from "./resilience.js";
 import { parseTraceparent } from "./telemetry.js";
+import type { CitationMode } from "./knowledge/contracts.js";
+import type { KnowledgeService, KnowledgeTarget } from "./knowledge/service.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -46,6 +50,13 @@ interface ExecutorOptions {
   tracer?: ServerTracer;
   logger?: { info(obj: Record<string, unknown>, message?: string): void };
   runSource?: RunSource;
+  knowledge?: KnowledgeService;
+}
+
+interface AgentKnowledgeResolution {
+  port?: KnowledgePort;
+  retrieval?: RetrievalConfig;
+  citationMode?: CitationMode;
 }
 
 interface LoadedAgent {
@@ -229,6 +240,46 @@ export class LocalRunExecutor implements RunExecutor {
 
   constructor(private readonly options: ExecutorOptions) {}
 
+  private async knowledgeFor(
+    tenantId: string,
+    agentVersionId: string,
+    config: AgentVersionConfig,
+  ): Promise<AgentKnowledgeResolution> {
+    const knowledge = this.options.knowledge;
+    if (!knowledge) {
+      return {
+        ...(config.retrieval ? { retrieval: config.retrieval } : {}),
+        ...(config.citationMode ? { citationMode: config.citationMode } : {}),
+      };
+    }
+    const attachment = await knowledge
+      .agentKnowledgeConfig(tenantId, agentVersionId)
+      .catch(() => ({
+        targets: [] as KnowledgeTarget[],
+        retrieval: undefined,
+        citationMode: config.citationMode ?? "document",
+      }));
+    const targets: KnowledgeTarget[] = [...attachment.targets];
+    for (const kbId of config.knowledgeBaseIds ?? []) {
+      if (!targets.some((target) => target.knowledgeBaseId === kbId)) {
+        targets.push({ knowledgeBaseId: kbId });
+      }
+    }
+    const citationMode = config.citationMode ?? attachment.citationMode;
+    const retrieval = config.retrieval ?? attachment.retrieval;
+    if (targets.length === 0) {
+      return {
+        ...(retrieval ? { retrieval } : {}),
+        ...(citationMode ? { citationMode } : {}),
+      };
+    }
+    return {
+      port: knowledge.knowledgePort(tenantId, targets, { citationMode }),
+      ...(retrieval ? { retrieval } : {}),
+      ...(citationMode ? { citationMode } : {}),
+    };
+  }
+
   async executeRun(
     runId: string,
     executionAdapter?: ExecutionAdapter,
@@ -291,6 +342,11 @@ export class LocalRunExecutor implements RunExecutor {
     try {
       const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
       const effectStore = new PgToolEffectStore(db, run.tenant_id, { owner: run.id });
+      const mainKnowledge = await this.knowledgeFor(
+        run.tenant_id,
+        run.agent_version_id,
+        version.config,
+      );
       const targetConfigs = new Map<string, LoadedAgent>();
       for (const delegate of version.config.delegates ?? []) {
         const target = await loadLatestAgent(db, run.tenant_id, delegate.agentId);
@@ -321,6 +377,11 @@ export class LocalRunExecutor implements RunExecutor {
       const targetDefinitions: Record<string, AgentDefinition> = {};
       for (const [agentId, target] of targetConfigs) {
         const targetTools = await loadTools(db, run.tenant_id, target.config, target.versionId);
+        const targetKnowledge = await this.knowledgeFor(
+          run.tenant_id,
+          target.versionId,
+          target.config,
+        );
         targetDefinitions[agentId] = buildAgentDefinition(
           agentId,
           target.config,
@@ -328,9 +389,15 @@ export class LocalRunExecutor implements RunExecutor {
           [],
           undefined,
           effectStore,
+          {
+            ...(targetKnowledge.port ? { knowledge: targetKnowledge.port } : {}),
+            ...(targetKnowledge.retrieval ? { retrieval: targetKnowledge.retrieval } : {}),
+            ...(targetKnowledge.citationMode ? { citationMode: targetKnowledge.citationMode } : {}),
+          },
         );
       }
 
+      const citationMode = mainKnowledge.citationMode ?? "document";
       const onEvent = (event: RunEvent) => {
         if (
           event.type === "run.failed" &&
@@ -338,6 +405,26 @@ export class LocalRunExecutor implements RunExecutor {
         ) {
           return;
         }
+        let activityEvent = event;
+        if (
+          event.type === "run.completed" &&
+          event.citations &&
+          this.options.knowledge
+        ) {
+          activityEvent = {
+            ...event,
+            citations: this.options.knowledge.sanitizeRuntimeCitations(
+              event.citations,
+              citationMode,
+            ) as unknown as typeof event.citations,
+          };
+        }
+        void this.options.knowledge?.recordActivity(activityEvent, {
+          tenantId: run.tenant_id,
+          conversationId: run.conversation_id,
+          agentId: run.agent_id,
+          ...(claim ? { attempt: claim.attempt } : {}),
+        });
         pendingEvents.push(this.projectRunStatus(runId, run.tenant_id, event, claim));
         if (event.type.startsWith("session.")) {
           this.options.logger?.info(
@@ -350,7 +437,21 @@ export class LocalRunExecutor implements RunExecutor {
             "session.event",
           );
         }
-        const publicEvent = toPublicRunEvent(event);
+        let publicEvent = toPublicRunEvent(event);
+        if (
+          publicEvent &&
+          publicEvent.type === "run.completed" &&
+          publicEvent.citations &&
+          this.options.knowledge
+        ) {
+          publicEvent = {
+            ...publicEvent,
+            citations: this.options.knowledge.sanitizeRuntimeCitations(
+              publicEvent.citations,
+              citationMode,
+            ) as unknown as typeof publicEvent.citations,
+          };
+        }
         if (publicEvent && publicEvent.type !== "text.delta") {
           pendingEvents.push(
             this.appendEvent(
@@ -379,6 +480,7 @@ export class LocalRunExecutor implements RunExecutor {
               ...(version.config.sessionPolicy ? { policy: version.config.sessionPolicy } : {}),
               onEvent,
               ...(executionAdapter ? { executionAdapter } : {}),
+              ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
             });
 
       const agent = buildAgentDefinition(
@@ -388,6 +490,11 @@ export class LocalRunExecutor implements RunExecutor {
         version.config.delegates ?? [],
         sessionPort,
         effectStore,
+        {
+          ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
+          ...(mainKnowledge.retrieval ? { retrieval: mainKnowledge.retrieval } : {}),
+          ...(mainKnowledge.citationMode ? { citationMode: mainKnowledge.citationMode } : {}),
+        },
       );
       // Attach concrete target definitions so delegated sessions can start.
       for (const tool of agent.tools ?? []) {
@@ -413,6 +520,7 @@ export class LocalRunExecutor implements RunExecutor {
           identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
           signal: controller.signal,
           onEvent,
+          ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
         },
       );
       span?.setAttribute("run.status", outcome.status);
@@ -423,7 +531,17 @@ export class LocalRunExecutor implements RunExecutor {
       ) {
         throw new WorkerCrashError(outcome.error.message);
       }
-      await this.commitOutcome(run, outcome, claim);
+      const sanitizedOutcome =
+        outcome.status === "Completed" && outcome.citations && this.options.knowledge
+          ? {
+              ...outcome,
+              citations: this.options.knowledge.sanitizeRuntimeCitations(
+                outcome.citations,
+                citationMode,
+              ) as unknown as typeof outcome.citations,
+            }
+          : outcome;
+      await this.commitOutcome(run, sanitizedOutcome, claim);
       if (run.session_id) {
         await this.commitSessionTurn(run, sessionStore, outcome);
       }
@@ -467,6 +585,11 @@ export class LocalRunExecutor implements RunExecutor {
     if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
     const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
     const model = await this.options.modelFactory(version.config, run.tenant_id);
+    const resumeKnowledge = await this.knowledgeFor(
+      run.tenant_id,
+      run.agent_version_id,
+      version.config,
+    );
     const agent = buildAgentDefinition(
       run.agent_id,
       version.config,
@@ -474,6 +597,11 @@ export class LocalRunExecutor implements RunExecutor {
       [],
       undefined,
       new PgToolEffectStore(db, run.tenant_id, { owner: run.id }),
+      {
+        ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
+        ...(resumeKnowledge.retrieval ? { retrieval: resumeKnowledge.retrieval } : {}),
+        ...(resumeKnowledge.citationMode ? { citationMode: resumeKnowledge.citationMode } : {}),
+      },
     );
     const runtime = createAgentRuntime({
       model,
@@ -483,11 +611,22 @@ export class LocalRunExecutor implements RunExecutor {
     const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
       identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
       approvalDecision: decision,
+      ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
       onEvent: (event) => {
         void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
       },
     });
-    await this.commitOutcome(run, outcome);
+    const sanitizedOutcome =
+      outcome.status === "Completed" && outcome.citations && this.options.knowledge
+        ? {
+            ...outcome,
+            citations: this.options.knowledge.sanitizeRuntimeCitations(
+              outcome.citations,
+              resumeKnowledge.citationMode ?? "document",
+            ) as unknown as typeof outcome.citations,
+          }
+        : outcome;
+    await this.commitOutcome(run, sanitizedOutcome);
   }
 
   async cancelRun(runId: string, reason: string): Promise<void> {
@@ -633,6 +772,7 @@ export class LocalRunExecutor implements RunExecutor {
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
     const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
+    const { state: _internalState, ...publicOutcome } = outcome as unknown as Record<string, unknown>;
     const committed = await db.tx(async (client) => {
       if (claim) {
         const held = await client.query(
@@ -652,7 +792,7 @@ export class LocalRunExecutor implements RunExecutor {
         [
           run.id,
           status,
-          JSON.stringify(outcome),
+          JSON.stringify(publicOutcome),
           error ? JSON.stringify(error) : null,
           state,
           pending,

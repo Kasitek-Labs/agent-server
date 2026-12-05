@@ -1,0 +1,10 @@
+{
+  "name": "hr golden set",
+  "topK": 10,
+  "gate": { "minRecallAtK": 0.9, "minCitationCorrectness": 0.9, "minNoEvidencePrecision": 0.9 },
+  "cases": [
+    { "id": "hr-leave", "question": "How many days of annual leave do employees get?", "expectedSources": ["handbook.md"], "expectedAnswer": "25 days" },
+    { "id": "hr-remote", "question": "What is the remote work policy?", "expectedSources": ["handbook.md"] },
+    { "id": "hr-unknown", "question": "What is the salary of the CFO?", "unanswerable": true }
+  ]
+}
