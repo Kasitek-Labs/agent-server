@@ -112,6 +112,16 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .agent-item:hover, .chat-item:hover { background: rgba(0,0,0,.035); }
 .agent-item.active, .chat-item.active { background: #e9e9e6; }
 .item-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-meta {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
 .item-sub {
   display: block;
   color: var(--muted);
@@ -165,6 +175,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   letter-spacing: -.015em;
 }
 .chevron { width: 18px; height: 18px; color: #535350; }
+.agent-model {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
 .header-actions { display: flex; align-items: center; gap: 22px; }
 .header-action {
   display: flex;

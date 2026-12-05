@@ -24,6 +24,8 @@ const state = {
   inviteToken: null,
   provider: null,
   providerPresets: [],
+  models: [],
+  modelsCurrent: "",
   selectedProviderId: "",
   knowledgeBases: [],
   knowledgeBaseId: null,
@@ -383,6 +385,12 @@ function renderAgents() {
     title.className = "item-title";
     title.textContent = agent.name;
     button.appendChild(title);
+    if (agent.model) {
+      const meta = document.createElement("span");
+      meta.className = "item-meta";
+      meta.textContent = agent.model;
+      button.appendChild(meta);
+    }
     button.addEventListener("click", () => {
       selectAgent(agent.id, { loadRecent: true }).catch((error) => toast(error.message));
     });
@@ -426,6 +434,9 @@ async function loadAgentDetail(agentId) {
   state.agentDetail = detail;
   state.deploymentId = detail.deployments?.[0]?.id ?? null;
   $("agentTitle").textContent = state.agent.name;
+  const model = detail.versions?.[0]?.config?.model?.model || "";
+  $("agentModel").textContent = model;
+  $("agentModel").hidden = !model;
   $("message").placeholder = `Message ${state.agent.name}...`;
   $("configureAgent").disabled = false;
   renderAgents();
@@ -1524,6 +1535,72 @@ function populateAgentRole(config, isNew) {
   $("agentTuning").value = config.tuning || (isNew ? DEFAULT_TUNING : "");
 }
 
+async function loadModels() {
+  if (state.models.length > 0) return state.models;
+  try {
+    const payload = await api("GET", "/v1/models");
+    state.models = Array.isArray(payload.models) ? payload.models : [];
+    state.modelsCurrent = payload.current || "";
+  } catch {
+    state.models = [];
+    state.modelsCurrent = "";
+  }
+  return state.models;
+}
+
+function renderModelPicker(currentModel) {
+  const select = $("modelSelect");
+  const custom = $("model");
+  select.replaceChildren();
+  const models = state.models;
+  const selected = currentModel || state.modelsCurrent || state.provider?.model || "";
+  if (models.length === 0) {
+    const option = document.createElement("option");
+    option.value = "__custom__";
+    option.textContent = selected ? `${selected} (custom)` : "Custom model";
+    select.append(option);
+    select.value = "__custom__";
+    custom.hidden = false;
+    custom.value = selected;
+    return;
+  }
+  const addOption = (value, label) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  };
+  if (selected && !models.some((model) => model.id === selected)) {
+    addOption(selected, `${selected} (current)`);
+  }
+  const free = models.filter((model) => model.free);
+  const paid = models.filter((model) => !model.free);
+  const addGroup = (label, items) => {
+    if (items.length === 0) return;
+    const group = document.createElement("optgroup");
+    group.label = label;
+    for (const model of items) {
+      const option = document.createElement("option");
+      option.value = model.id;
+      option.textContent = model.name ? `${model.name} — ${model.id}` : model.id;
+      group.append(option);
+    }
+    select.append(group);
+  };
+  addGroup("Free", free);
+  addGroup("Paid", paid);
+  addOption("__custom__", "Custom model…");
+  if (selected) select.value = selected;
+  else select.value = free[0]?.id || paid[0]?.id || "__custom__";
+  custom.hidden = select.value !== "__custom__";
+  custom.value = select.value === "__custom__" ? selected : "";
+  select.onchange = () => {
+    const isCustom = select.value === "__custom__";
+    custom.hidden = !isCustom;
+    if (!isCustom) custom.value = "";
+  };
+}
+
 function openAgentDialog(mode) {
   state.dialogMode = mode;
   const editing = mode === "edit" && state.agent && state.agentDetail;
@@ -1532,7 +1609,10 @@ function openAgentDialog(mode) {
   $("agentDialogTitle").textContent = editing ? `Configure ${state.agent.name}` : "New agent";
   $("agentName").value = editing ? state.agent.name : "";
   populateAgentRole(config, !editing);
-  $("model").value = config.model?.model || "";
+  $("modelSelect").innerHTML = '<option value="__custom__">Loading models…</option>';
+  $("model").hidden = true;
+  const currentModel = config.model?.model || state.provider?.model || state.modelsCurrent || "";
+  loadModels().then(() => renderModelPicker(currentModel));
   $("maxTurns").value = config.limits?.maxTurns ?? "";
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
   $("createAgent").textContent = editing ? "Save changes" : "Create agent";
@@ -2915,7 +2995,10 @@ async function saveAgent(event) {
   const name = $("agentName").value.trim();
   const instructions = $("instructions").value.trim();
   const tuning = $("agentTuning").value.trim();
-  const model = $("model").value.trim();
+  const model =
+    $("modelSelect").value === "__custom__"
+      ? $("model").value.trim()
+      : $("modelSelect").value;
   if (!name || !instructions) {
     toast("Name and instructions are required.");
     return;

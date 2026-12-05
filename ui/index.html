@@ -102,6 +102,7 @@
       <header class="main-header">
         <button id="agentMenu" class="agent-heading" type="button">
           <span id="agentTitle">No agent</span>
+          <span id="agentModel" class="agent-model" hidden></span>
           <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
         </button>
         <div class="header-actions">
@@ -222,13 +223,9 @@
             </label>
             <label class="field">
               <span>Model</span>
-              <input id="model" autocomplete="off" list="modelOptions" placeholder="Default model" />
-              <datalist id="modelOptions">
-                <option value="openrouter/free"></option>
-                <option value="gpt-4.1-mini"></option>
-                <option value="gpt-4.1"></option>
-              </datalist>
-              <span class="field-hint">Leave blank to use the model configured on your server.</span>
+              <select id="modelSelect"></select>
+              <input id="model" autocomplete="off" placeholder="Custom model ID" hidden />
+              <span class="field-hint">Choose a model from the provider, or enter a custom ID.</span>
             </label>
           </section>
           <section class="agent-panel" data-agent-panel="tools" hidden>

@@ -177,6 +177,92 @@ export async function getProviderCredential(
   };
 }
 
+export interface ProviderModel {
+  id: string;
+  name?: string;
+  contextLength?: number;
+  free?: boolean;
+}
+
+function modelListUrl(credential: ProviderCredential): string {
+  const base = credential.baseUrl.replace(/\/$/, "");
+  if (credential.provider === "anthropic") return `${base}/v1/models`;
+  if (credential.provider === "google") {
+    return `${base}/v1beta/models?key=${encodeURIComponent(credential.apiKey)}`;
+  }
+  return `${base}/models`;
+}
+
+export async function listProviderModels(
+  credential: ProviderCredential,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ProviderModel[]> {
+  const headers: Record<string, string> = {};
+  if (credential.provider === "anthropic") {
+    headers["x-api-key"] = credential.apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  } else if (credential.provider !== "google") {
+    headers.authorization = `Bearer ${credential.apiKey}`;
+  }
+  const response = await fetchImpl(modelListUrl(credential), {
+    headers,
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`model list returned HTTP ${response.status}`);
+  const payload = (await response.json()) as {
+    data?: Array<Record<string, unknown>>;
+    models?: Array<Record<string, unknown>>;
+  };
+
+  if (credential.provider === "google") {
+    return (payload.models ?? [])
+      .filter((model) => {
+        const methods = model.supportedGenerationMethods;
+        return !Array.isArray(methods) || methods.includes("generateContent");
+      })
+      .map((model) => ({
+        id: String(model.name ?? "").replace(/^models\//, ""),
+        ...(typeof model.displayName === "string" ? { name: model.displayName } : {}),
+        ...(typeof model.inputTokenLimit === "number" ? { contextLength: model.inputTokenLimit } : {}),
+      }))
+      .filter((model) => model.id);
+  }
+
+  const rows = credential.provider === "openai"
+    ? (payload.data ?? []).filter(
+        (model) => !/embedding|tts|whisper|dall-e|moderation|audio|realtime|transcribe/i.test(String(model.id ?? "")),
+      )
+    : (payload.data ?? []);
+
+  if (credential.provider === "openrouter") {
+    return rows
+      .filter((model) => {
+        const params = model.supported_parameters;
+        return !Array.isArray(params) || params.includes("tools");
+      })
+      .map((model) => {
+        const pricing = (model.pricing ?? {}) as Record<string, unknown>;
+        const free = String(pricing.prompt) === "0" && String(pricing.completion) === "0";
+        return {
+          id: String(model.id ?? ""),
+          ...(typeof model.name === "string" ? { name: model.name } : {}),
+          ...(typeof model.context_length === "number" ? { contextLength: model.context_length } : {}),
+          ...(free ? { free: true } : {}),
+        };
+      })
+      .filter((model) => model.id);
+  }
+
+  return rows
+    .map((model) => ({
+      id: String(model.id ?? ""),
+      ...(typeof model.display_name === "string" ? { name: model.display_name } : {}),
+      ...(typeof model.name === "string" ? { name: model.name } : {}),
+      ...(typeof model.context_length === "number" ? { contextLength: model.context_length } : {}),
+    }))
+    .filter((model) => model.id);
+}
+
 export async function getMaskedProvider(
   db: Database,
   tenantId: string,

@@ -22,6 +22,7 @@ import {
 import {
   getMaskedProvider,
   getProviderCredential,
+  listProviderModels,
   listProviderPresets,
   saveProviderCredential,
   secretsKeyFor,
@@ -1824,6 +1825,24 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     await loaded.handle.cancel(body.reason ?? "Cancelled by client");
     return { sessionId: id, status: "cancelled" };
+  });
+
+  app.get("/v1/models", async (request, reply) => {
+    const auth = request.auth!;
+    const credential = await getProviderCredential(deps.db, auth.tenantId, secretsKeyFor(deps.config));
+    if (!credential) return { provider: null, current: null, models: [] };
+    try {
+      const models = await listProviderModels(credential);
+      return { provider: credential.provider, current: credential.model, models };
+    } catch (error) {
+      reply.code(502);
+      return {
+        error: {
+          code: "MODEL_LIST_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   });
 
   app.get("/v1/providers", async (request, reply) => {
