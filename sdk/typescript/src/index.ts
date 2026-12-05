@@ -91,6 +91,66 @@ export interface KnowledgeBase {
   [key: string]: unknown;
 }
 
+export interface McpConnection {
+  id: string;
+  name: string;
+  description?: string | null;
+  server_url: string;
+  transport: "streamable_http" | "sse";
+  auth_type: "none" | "bearer" | "oauth";
+  status: "pending" | "connected" | "needs_auth" | "error" | "disabled";
+  tool_count: number;
+  last_error?: string | null;
+  tools?: McpTool[];
+  [key: string]: unknown;
+}
+
+export interface McpTool {
+  name: string;
+  title?: string | null;
+  description?: string | null;
+  input_schema: Record<string, unknown>;
+  output_schema?: Record<string, unknown> | null;
+  annotations?: Record<string, unknown>;
+  security_schemes?: Record<string, unknown>[];
+  [key: string]: unknown;
+}
+
+export interface McpCatalogueEntry {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  serverUrl: string;
+  auth: "oauth" | "none";
+  registration: "auto" | "pre_registered";
+  scopes?: string[];
+  docsUrl?: string;
+  risk: "low" | "medium" | "high";
+  requiresSetup: boolean;
+  setupNote?: string;
+  icon: { text: string; color: string };
+  connection?: McpConnection | null;
+  [key: string]: unknown;
+}
+
+export interface McpConnectionInput {
+  name: string;
+  serverUrl: string;
+  authType: "none" | "bearer" | "oauth";
+  description?: string;
+  iconData?: string;
+  transport?: "streamable_http" | "sse";
+  catalogueId?: string;
+  scope?: string;
+  headers?: Record<string, string>;
+  token?: string;
+  clientId?: string;
+  clientSecret?: string;
+  requiresApproval?: boolean;
+  includeTools?: string[];
+}
+
 export interface KnowledgeDocument {
   id: string;
   kb_id: string;
@@ -267,6 +327,19 @@ export class AgentServerClient {
   getKnowledgeBase(id: string) { return this.request<{ knowledgeBase: KnowledgeBase; stats: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
   updateKnowledgeBase(id: string, patch: Record<string, unknown>) { return this.request<{ knowledgeBase: KnowledgeBase }>("PATCH", `/v1/knowledge-bases/${encodeURIComponent(id)}`, patch); }
   deleteKnowledgeBase(id: string) { return this.request<{ deleted: boolean }>("DELETE", `/v1/knowledge-bases/${encodeURIComponent(id)}`); }
+
+  listMcpCatalogue() { return this.request<{ entries: McpCatalogueEntry[] }>("GET", "/v1/mcp/catalogue"); }
+  listMcpConnections() { return this.request<{ connections: McpConnection[] }>("GET", "/v1/mcp/connections"); }
+  createMcpConnection(input: McpConnectionInput) { return this.request<{ connection: McpConnection }>("POST", "/v1/mcp/connections", input); }
+  getMcpConnection(id: string) { return this.request<{ connection: McpConnection }>("GET", `/v1/mcp/connections/${encodeURIComponent(id)}`); }
+  updateMcpConnection(id: string, patch: Record<string, unknown>) { return this.request<{ connection: McpConnection }>("PATCH", `/v1/mcp/connections/${encodeURIComponent(id)}`, patch); }
+  deleteMcpConnection(id: string) { return this.request<{ deleted: boolean; disabled: boolean; references: number }>("DELETE", `/v1/mcp/connections/${encodeURIComponent(id)}`); }
+  discoverMcpConnection(id: string) { return this.request<{ connection: McpConnection }>("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/discover`, {}); }
+  listMcpConnectionTools(id: string) { return this.request<{ tools: McpTool[] }>("GET", `/v1/mcp/connections/${encodeURIComponent(id)}/tools`); }
+  startMcpOAuth(id: string) { return this.request<{ status: string; authorizationUrl?: string; connection: McpConnection }>("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/oauth/start`, {}); }
+  updateMcpOAuthClient(id: string, input: { clientId?: string; clientSecret?: string; scope?: string }) { return this.request<{ connection: McpConnection }>("PATCH", `/v1/mcp/connections/${encodeURIComponent(id)}/oauth/client`, input); }
+  disconnectMcpOAuth(id: string) { return this.request<{ connection: McpConnection }>("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/oauth/disconnect`, {}); }
+  getMcpHealth() { return this.request<{ health: Record<string, unknown> }>("GET", "/v1/mcp/health"); }
 
   createKnowledgeUploadSession(kbId: string, input: {
     filename: string;

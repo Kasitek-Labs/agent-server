@@ -34,6 +34,15 @@ const state = {
   uploadDestinationId: null,
   uploadSourceMode: "files",
   createCollectionReturnTo: "attach",
+  mcpCatalogue: [],
+  mcpConnections: [],
+  mcpTab: "catalogue",
+  mcpSearch: "",
+  mcpDetailId: null,
+  mcpDialogCatalogueId: null,
+  mcpDialogConnectionId: null,
+  mcpIconData: null,
+  mcpReconnectNotified: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -136,7 +145,10 @@ async function api(method, path, body) {
     signOutLocally();
   }
   if (!response.ok) {
-    throw new Error(payload?.error?.message || `HTTP ${response.status}`);
+    const error = new Error(payload?.error?.message || `HTTP ${response.status}`);
+    error.code = payload?.error?.code;
+    error.details = payload?.error?.details;
+    throw error;
   }
   return payload;
 }
@@ -160,6 +172,7 @@ async function signedIn(session) {
   $("status").textContent = `signed in as ${identity} (${session.role}) in ${session.tenantId}`;
   $("sessionInfo").textContent = `${identity} · ${session.role} · ${session.tenantId}`;
   await bootWorkspace();
+  await handleMcpCallback();
 }
 
 async function restoreSession() {
@@ -308,6 +321,7 @@ async function logout() {
 
 async function bootWorkspace() {
   await Promise.all([loadAgents(), loadTools(), loadConversations()]);
+  await loadMcp().catch(() => undefined);
   await loadProvider().catch(() => undefined);
   const params = new URLSearchParams(location.search);
   const requestedConversation = params.get("conversation");
@@ -511,7 +525,8 @@ function renderRun() {
     const pending = run?.pending_approval;
     if (pending) {
       const args = pending.arguments ? JSON.stringify(pending.arguments) : "";
-      $("approvalDetail").textContent = `${pending.toolName || "Tool"} ${args}`.trim();
+      const connection = mcpConnectionForToolName(pending.toolName);
+      $("approvalDetail").textContent = `${connection ? `${connection.name} · ` : ""}${pending.toolName || "Tool"} ${args}`.trim();
     } else {
       $("approvalDetail").textContent = "This run is waiting for a decision.";
     }
@@ -565,6 +580,17 @@ async function pollRunOnce() {
   if (!state.runId) return;
   const payload = await api("GET", `/v1/runs/${state.runId}`);
   state.run = payload.run;
+  if (
+    payload.run.status === "failed" &&
+    payload.run.error?.code === "MCP_AUTH_REQUIRED" &&
+    !state.mcpReconnectNotified
+  ) {
+    state.mcpReconnectNotified = true;
+    const connection = state.mcpConnections.find(
+      (item) => item.id === payload.run.error.connectionId,
+    );
+    toast(`Reconnect ${connection?.name || "the MCP tool"} in Settings → Tools.`);
+  }
   renderRun();
   await refreshConversation();
   if (state.activityOpen) await loadActivity({ quiet: true });
@@ -575,6 +601,7 @@ async function pollRunOnce() {
 }
 
 async function newConversation() {
+  state.mcpReconnectNotified = false;
   if (!state.agent) {
     toast("Choose an agent first.");
     return null;
@@ -605,6 +632,7 @@ async function newConversation() {
 async function sendMessage() {
   const content = $("message").value.trim();
   if (!content) return;
+  state.mcpReconnectNotified = false;
   if (!state.agent) {
     openAgentDialog("create");
     return;
@@ -725,11 +753,599 @@ function closeAgentDialog() {
   if ($("agentDialog").open) $("agentDialog").close();
 }
 
+function mcpAuthLabel(type) {
+  if (type === "oauth") return "OAuth";
+  if (type === "bearer") return "API key";
+  return "No authentication";
+}
+
+function mcpStatusBadge(status) {
+  const span = document.createElement("span");
+  span.className = `mcp-status mcp-status-${String(status || "pending").replace(/[^a-z_]/g, "")}`;
+  span.textContent = String(status || "pending").replace(/_/g, " ");
+  return span;
+}
+
+function mcpEntryFor(connection) {
+  if (!connection) return undefined;
+  return (
+    state.mcpCatalogue.find((entry) => entry.id === connection.catalogue_id) ||
+    state.mcpCatalogue.find(
+      (entry) => String(entry.name).toLowerCase() === String(connection.name).toLowerCase(),
+    )
+  );
+}
+
+function mcpIconNode(value) {
+  const span = document.createElement("span");
+  span.className = "mcp-icon";
+  const entry = value?.catalogue_id !== undefined ? mcpEntryFor(value) : value;
+  if (value?.icon_data) {
+    const image = document.createElement("img");
+    image.src = value.icon_data;
+    image.alt = "";
+    span.append(image);
+    return span;
+  }
+  span.textContent = entry?.icon?.text || String(value?.name || "?").slice(0, 1).toUpperCase();
+  span.style.background = entry?.icon?.color || "#6b7280";
+  return span;
+}
+
+function setMcpStatus(text) {
+  $("mcpToolsStatus").textContent = text || "";
+}
+
+function setMcpDetailStatus(text) {
+  $("mcpDetailStatusMessage").textContent = text || "";
+}
+
+async function loadMcp() {
+  try {
+    const [catalogue, connections] = await Promise.all([
+      api("GET", "/v1/mcp/catalogue"),
+      api("GET", "/v1/mcp/connections"),
+    ]);
+    state.mcpCatalogue = catalogue.entries || [];
+    state.mcpConnections = connections.connections || [];
+    await loadTools().catch(() => undefined);
+    renderMcp();
+  } catch (error) {
+    state.mcpCatalogue = [];
+    state.mcpConnections = [];
+    renderMcp();
+    setMcpStatus(error.message);
+  }
+}
+
+function renderMcp() {
+  const count = state.mcpConnections.length;
+  $("mcpConnectedCount").textContent = String(count);
+  $("mcpTabCatalogue").classList.toggle("active", state.mcpTab === "catalogue");
+  $("mcpTabCatalogue").setAttribute("aria-selected", String(state.mcpTab === "catalogue"));
+  $("mcpTabConnected").classList.toggle("active", state.mcpTab === "connected");
+  $("mcpTabConnected").setAttribute("aria-selected", String(state.mcpTab === "connected"));
+  $("mcpCatalogueView").hidden = state.mcpTab !== "catalogue";
+  $("mcpConnectedView").hidden = state.mcpTab !== "connected";
+  if (state.mcpTab === "catalogue") renderMcpCatalogue();
+  else renderMcpConnected();
+}
+
+function mcpCatalogueCard(entry) {
+  const card = document.createElement("article");
+  card.className = "mcp-card";
+  card.append(mcpIconNode(entry));
+  const body = document.createElement("div");
+  body.className = "mcp-card-body";
+  const title = document.createElement("div");
+  title.className = "mcp-card-title";
+  title.textContent = entry.name;
+  if (entry.requiresSetup) {
+    const badge = document.createElement("span");
+    badge.className = "mcp-setup-badge";
+    badge.textContent = "Setup required";
+    title.append(badge);
+  }
+  const description = document.createElement("p");
+  description.className = "mcp-card-description";
+  description.textContent = entry.description;
+  const meta = document.createElement("div");
+  meta.className = "mcp-card-meta";
+  meta.append(
+    document.createTextNode(entry.category),
+    document.createTextNode(" · "),
+    document.createTextNode(mcpAuthLabel(entry.auth)),
+  );
+  body.append(title, description, meta);
+  const actions = document.createElement("div");
+  actions.className = "mcp-card-actions";
+  if (entry.connection) {
+    actions.append(mcpStatusBadge(entry.connection.status));
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "text-button";
+    details.textContent = "Details";
+    details.addEventListener("click", () => void openMcpDetail(entry.connection.id));
+    actions.append(details);
+  } else {
+    const connect = document.createElement("button");
+    connect.type = "button";
+    connect.className = "btn primary";
+    connect.textContent = entry.requiresSetup ? "Set up" : "Connect";
+    connect.addEventListener("click", () => {
+      if (entry.requiresSetup) openMcpConnectionDialog(entry);
+      else void connectCatalogueEntry(entry);
+    });
+    actions.append(connect);
+  }
+  card.append(body, actions);
+  return card;
+}
+
+function renderMcpCatalogue() {
+  const container = $("mcpCatalogueView");
+  container.replaceChildren();
+  const search = state.mcpSearch.trim().toLowerCase();
+  const entries = state.mcpCatalogue.filter(
+    (entry) =>
+      !search ||
+      String(entry.name).toLowerCase().includes(search) ||
+      String(entry.description).toLowerCase().includes(search) ||
+      String(entry.category).toLowerCase().includes(search),
+  );
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "mcp-empty";
+    empty.innerHTML = "<h3>No tools match that search</h3><p>Try a different name or add a custom MCP server.</p>";
+    container.append(empty);
+    return;
+  }
+  const categories = new Map();
+  for (const entry of entries) {
+    const list = categories.get(entry.category) || [];
+    list.push(entry);
+    categories.set(entry.category, list);
+  }
+  for (const [category, list] of categories) {
+    const section = document.createElement("section");
+    section.className = "mcp-catalogue-section";
+    const heading = document.createElement("h4");
+    heading.className = "mcp-section-title";
+    heading.textContent = category;
+    const grid = document.createElement("div");
+    grid.className = "mcp-grid";
+    for (const entry of list) grid.append(mcpCatalogueCard(entry));
+    section.append(heading, grid);
+    container.append(section);
+  }
+}
+
+function mcpConnectedCard(connection) {
+  const card = document.createElement("article");
+  card.className = "mcp-connected-card";
+  card.append(mcpIconNode(connection));
+  const body = document.createElement("div");
+  body.className = "mcp-card-body";
+  const title = document.createElement("div");
+  title.className = "mcp-card-title";
+  title.textContent = connection.name;
+  title.append(mcpStatusBadge(connection.status));
+  const url = document.createElement("div");
+  url.className = "mcp-card-description";
+  url.textContent = connection.server_url;
+  const meta = document.createElement("div");
+  meta.className = "mcp-card-meta";
+  meta.textContent = `${mcpAuthLabel(connection.auth_type)} · ${connection.tool_count} tool${connection.tool_count === 1 ? "" : "s"}`;
+  body.append(title, url, meta);
+  if (connection.last_error) {
+    const error = document.createElement("div");
+    error.className = "form-error";
+    error.textContent = connection.last_error;
+    body.append(error);
+  }
+  const actions = document.createElement("div");
+  actions.className = "mcp-connected-actions";
+  if (connection.auth_type === "oauth" && connection.status !== "connected") {
+    const reconnect = document.createElement("button");
+    reconnect.type = "button";
+    reconnect.className = "btn secondary";
+    reconnect.textContent = "Reconnect";
+    reconnect.addEventListener("click", () => void startMcpOAuth(connection.id));
+    actions.append(reconnect);
+  }
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "btn secondary";
+  refresh.textContent = "Refresh tools";
+  refresh.addEventListener("click", () => void discoverMcp(connection.id));
+  const details = document.createElement("button");
+  details.type = "button";
+  details.className = "btn secondary";
+  details.textContent = "Details";
+  details.addEventListener("click", () => void openMcpDetail(connection.id));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "text-button danger";
+  remove.textContent = "Delete";
+  remove.addEventListener("click", () => void deleteMcp(connection.id));
+  actions.append(refresh, details, remove);
+  card.append(body, actions);
+  return card;
+}
+
+function renderMcpConnected() {
+  const container = $("mcpConnectedView");
+  container.replaceChildren();
+  if (state.mcpConnections.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "mcp-empty";
+    empty.innerHTML = "<h3>No connections yet</h3><p>Connect a tool from the catalogue or add a custom MCP server.</p>";
+    container.append(empty);
+    return;
+  }
+  for (const connection of state.mcpConnections) container.append(mcpConnectedCard(connection));
+}
+
+async function connectCatalogueEntry(entry) {
+  setMcpStatus(`Connecting ${entry.name}…`);
+  try {
+    const created = await api("POST", "/v1/mcp/connections", {
+      name: entry.name,
+      description: entry.description,
+      serverUrl: entry.serverUrl,
+      authType: entry.auth,
+      catalogueId: entry.id,
+      transport: "streamable_http",
+    });
+    await loadMcp();
+    if (entry.auth === "oauth") {
+      await startMcpOAuth(created.connection.id);
+    } else if (created.connection.status === "connected") {
+      setMcpStatus(`Connected ${entry.name}.`);
+      toast(`Connected ${entry.name}.`);
+    } else {
+      setMcpStatus(created.connection.last_error || `Could not connect ${entry.name}.`);
+    }
+  } catch (error) {
+    if (error.code === "MCP_CLIENT_REGISTRATION_REQUIRED") {
+      await loadMcp();
+      const connection = state.mcpConnections.find((item) => item.catalogue_id === entry.id);
+      openMcpConnectionDialog(entry, connection);
+      $("mcpConnectionStatus").textContent = error.message;
+      return;
+    }
+    setMcpStatus(error.message);
+  }
+}
+
+async function startMcpOAuth(id) {
+  setMcpStatus("Starting authorization…");
+  try {
+    const result = await api("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/oauth/start`);
+    if (result.authorizationUrl) {
+      window.location.assign(result.authorizationUrl);
+      return;
+    }
+    await loadMcp();
+    setMcpStatus("Connected.");
+    toast("MCP connection authorized.");
+  } catch (error) {
+    if (error.code === "MCP_CLIENT_REGISTRATION_REQUIRED") {
+      await loadMcp();
+      const connection = state.mcpConnections.find((item) => item.id === id);
+      openMcpConnectionDialog(mcpEntryFor(connection), connection);
+      $("mcpConnectionStatus").textContent = error.message;
+      return;
+    }
+    setMcpStatus(error.message);
+  }
+}
+
+async function discoverMcp(id) {
+  setMcpStatus("Discovering tools…");
+  try {
+    await api("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/discover`);
+    await loadMcp();
+    setMcpStatus("Tools refreshed.");
+    toast("MCP tools refreshed.");
+    if ($("mcpDetailDialog").open) await openMcpDetail(id);
+  } catch (error) {
+    setMcpStatus(error.message);
+  }
+}
+
+function parseMcpHeaders(value) {
+  const headers = {};
+  for (const line of String(value || "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const index = trimmed.indexOf(":");
+    if (index <= 0) throw new Error("Header lines must use Name: value");
+    headers[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+  }
+  return headers;
+}
+
+function mcpConnectionForToolName(name) {
+  const match = String(name || "").match(/^mcp_([a-f0-9]{8})__/i);
+  if (!match) return undefined;
+  return state.mcpConnections.find((connection) =>
+    connection.id.replace(/-/g, "").toLowerCase().startsWith(match[1].toLowerCase()),
+  );
+}
+
+function renderMcpIconPreview() {
+  const preview = $("mcpIconPreview");
+  preview.replaceChildren();
+  preview.classList.toggle("mcp-icon-placeholder", !state.mcpIconData);
+  if (state.mcpIconData) {
+    const image = document.createElement("img");
+    image.src = state.mcpIconData;
+    image.alt = "";
+    preview.append(image);
+    preview.style.background = "transparent";
+    $("mcpIconClear").hidden = false;
+  } else {
+    preview.textContent = "+";
+    preview.style.background = "";
+    $("mcpIconClear").hidden = true;
+  }
+}
+
+function updateMcpAuthFields() {
+  const auth = $("mcpAuthType").value;
+  $("mcpBearerField").hidden = auth !== "bearer";
+  $("mcpOAuthFields").hidden = auth !== "oauth";
+}
+
+function openMcpConnectionDialog(entry, connection) {
+  state.mcpDialogCatalogueId = entry?.id ?? connection?.catalogue_id ?? null;
+  state.mcpDialogConnectionId = connection?.id ?? null;
+  state.mcpIconData = connection?.icon_data ?? null;
+  $("mcpConnectionTitle").textContent = connection
+    ? `Authorize ${connection.name}`
+    : entry
+      ? `Connect ${entry.name}`
+      : "Add custom MCP server";
+  $("mcpName").value = connection?.name ?? entry?.name ?? "";
+  $("mcpDescription").value = connection?.description ?? entry?.description ?? "";
+  $("mcpServerUrl").value = connection?.server_url ?? entry?.serverUrl ?? "";
+  $("mcpAuthType").value = connection?.auth_type ?? entry?.auth ?? "oauth";
+  $("mcpScope").value = connection?.auth_config?.scope ?? entry?.scopes?.join(" ") ?? "";
+  $("mcpClientId").value = connection?.auth_config?.clientId ?? "";
+  $("mcpClientSecret").value = "";
+  $("mcpBearerToken").value = "";
+  $("mcpHeaders").value = "";
+  $("mcpOAuthSetupNote").textContent = entry?.setupNote ?? "";
+  $("mcpRequiresApproval").checked = Boolean(connection?.auth_config?.requiresApproval);
+  $("mcpRisk").checked = false;
+  $("mcpConnectionStatus").textContent = "";
+  $("mcpConnectionSubmit").textContent = connection ? "Save and authorize" : "Create connection";
+  const locked = Boolean(connection);
+  $("mcpName").disabled = locked;
+  $("mcpServerUrl").disabled = locked;
+  $("mcpAuthType").disabled = locked;
+  updateMcpAuthFields();
+  renderMcpIconPreview();
+  openDialog("mcpConnectionDialog");
+}
+
+async function submitMcpConnection(event) {
+  event?.preventDefault();
+  const name = $("mcpName").value.trim();
+  const serverUrl = $("mcpServerUrl").value.trim();
+  const authType = $("mcpAuthType").value;
+  if (!name || !serverUrl) {
+    $("mcpConnectionStatus").textContent = "Name and server URL are required.";
+    return;
+  }
+  if (!$("mcpRisk").checked) {
+    $("mcpConnectionStatus").textContent = "Acknowledge the custom MCP risk before continuing.";
+    return;
+  }
+  const clientId = $("mcpClientId").value.trim();
+  const clientSecret = $("mcpClientSecret").value;
+  const scope = $("mcpScope").value.trim();
+  let headers;
+  try {
+    headers = parseMcpHeaders($("mcpHeaders").value);
+  } catch (error) {
+    $("mcpConnectionStatus").textContent = error.message;
+    return;
+  }
+  if (state.mcpDialogConnectionId) {
+    try {
+      await api("PATCH", `/v1/mcp/connections/${encodeURIComponent(state.mcpDialogConnectionId)}/oauth/client`, {
+        ...(clientId ? { clientId } : {}),
+        ...(clientSecret ? { clientSecret } : {}),
+        ...(scope ? { scope } : {}),
+      });
+      await startMcpOAuth(state.mcpDialogConnectionId);
+    } catch (error) {
+      $("mcpConnectionStatus").textContent = error.message;
+    }
+    return;
+  }
+  if (authType === "bearer" && !$("mcpBearerToken").value.trim()) {
+    $("mcpConnectionStatus").textContent = "Enter a bearer token.";
+    return;
+  }
+  try {
+    const created = await api("POST", "/v1/mcp/connections", {
+      name,
+      description: $("mcpDescription").value.trim(),
+      serverUrl,
+      authType,
+      transport: "streamable_http",
+      ...(state.mcpDialogCatalogueId ? { catalogueId: state.mcpDialogCatalogueId } : {}),
+      ...(state.mcpIconData ? { iconData: state.mcpIconData } : {}),
+      ...(authType === "bearer" ? { token: $("mcpBearerToken").value.trim() } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(authType === "oauth"
+        ? {
+            ...(scope ? { scope } : {}),
+            ...(clientId ? { clientId } : {}),
+            ...(clientSecret ? { clientSecret } : {}),
+          }
+        : {}),
+      requiresApproval: $("mcpRequiresApproval").checked,
+    });
+    closeDialog("mcpConnectionDialog");
+    await loadMcp();
+    if (authType === "oauth") {
+      await startMcpOAuth(created.connection.id);
+    } else if (created.connection.status === "connected") {
+      setMcpStatus(`Connected ${name}.`);
+      toast(`Connected ${name}.`);
+    } else {
+      setMcpStatus(created.connection.last_error || `Could not connect ${name}.`);
+    }
+    if ($("agentDialog").open) renderToolChoices();
+  } catch (error) {
+    $("mcpConnectionStatus").textContent = error.message;
+  }
+}
+
+function renderMcpDetailTools(tools) {
+  const container = $("mcpDetailTools");
+  container.replaceChildren();
+  if (!tools || tools.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "meta";
+    empty.textContent = "No tools discovered yet. Use Refresh tools.";
+    container.append(empty);
+    return;
+  }
+  for (const tool of tools) {
+    const item = document.createElement("div");
+    item.className = "mcp-tool-item";
+    const title = document.createElement("div");
+    title.className = "mcp-tool-title";
+    title.textContent = tool.title || tool.name;
+    const annotations = tool.annotations || {};
+    if (annotations.readOnlyHint) {
+      const badge = document.createElement("span");
+      badge.className = "mcp-tool-badge";
+      badge.textContent = "Read-only";
+      title.append(badge);
+    }
+    if (annotations.destructiveHint) {
+      const badge = document.createElement("span");
+      badge.className = "mcp-tool-badge mcp-tool-badge-destructive";
+      badge.textContent = "Destructive";
+      title.append(badge);
+    } else if (annotations.readOnlyHint === false) {
+      const badge = document.createElement("span");
+      badge.className = "mcp-tool-badge mcp-tool-badge-write";
+      badge.textContent = "Can change data";
+      title.append(badge);
+    }
+    const description = document.createElement("p");
+    description.className = "mcp-tool-description";
+    description.textContent = tool.description || tool.name;
+    item.append(title, description);
+    container.append(item);
+  }
+}
+
+async function openMcpDetail(id) {
+  let connection;
+  try {
+    const payload = await api("GET", `/v1/mcp/connections/${encodeURIComponent(id)}`);
+    connection = payload.connection;
+  } catch (error) {
+    setMcpStatus(error.message);
+    return;
+  }
+  if (!connection) return;
+  state.mcpDetailId = connection.id;
+  $("mcpDetailTitle").textContent = connection.name;
+  $("mcpDetailUrl").textContent = connection.server_url;
+  $("mcpDetailAuth").textContent = mcpAuthLabel(connection.auth_type);
+  $("mcpDetailStatus").replaceChildren(mcpStatusBadge(connection.status));
+  $("mcpDetailError").textContent = connection.last_error || "";
+  $("mcpDetailStatusMessage").textContent = "";
+  renderMcpDetailTools(connection.tools || []);
+  $("mcpDetailReconnect").hidden = connection.auth_type !== "oauth";
+  $("mcpDetailDisconnect").hidden = connection.auth_type === "none";
+  openDialog("mcpDetailDialog");
+}
+
+async function refreshMcpDetail() {
+  if (!state.mcpDetailId) return;
+  try {
+    const payload = await api("GET", `/v1/mcp/connections/${encodeURIComponent(state.mcpDetailId)}`);
+    const index = state.mcpConnections.findIndex((item) => item.id === state.mcpDetailId);
+    if (index >= 0) state.mcpConnections[index] = payload.connection;
+    await openMcpDetail(state.mcpDetailId);
+    renderMcp();
+  } catch (error) {
+    setMcpDetailStatus(error.message);
+  }
+}
+
+async function disconnectMcp(id) {
+  try {
+    await api("POST", `/v1/mcp/connections/${encodeURIComponent(id)}/oauth/disconnect`);
+    await loadMcp();
+    await refreshMcpDetail();
+    toast("MCP credentials cleared.");
+  } catch (error) {
+    setMcpDetailStatus(error.message);
+  }
+}
+
+async function deleteMcp(id) {
+  try {
+    const result = await api("DELETE", `/v1/mcp/connections/${encodeURIComponent(id)}`);
+    await loadMcp();
+    if (result.disabled) {
+      setMcpDetailStatus(
+        `Connection disabled because ${result.references} agent binding${result.references === 1 ? "" : "s"} still reference it.`,
+      );
+      await refreshMcpDetail();
+    } else {
+      closeDialog("mcpDetailDialog");
+      toast("MCP connection deleted.");
+    }
+    if ($("agentDialog").open) renderToolChoices();
+  } catch (error) {
+    setMcpDetailStatus(error.message);
+  }
+}
+
+async function openToolsSettings() {
+  if (!state.authenticated) return;
+  openSystem("tools");
+  await loadMcp();
+}
+
+async function handleMcpCallback() {
+  const params = new URLSearchParams(window.location.search);
+  const result = params.get("mcp");
+  if (!result) return;
+  if (result === "connected") {
+    toast(`Connected ${params.get("name") || "MCP server"}.`);
+  } else {
+    toast(`MCP connection failed: ${params.get("message") || "unknown error"}`);
+  }
+  for (const key of ["mcp", "message", "connection", "name"]) params.delete(key);
+  const query = params.toString();
+  window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  await loadMcp().catch(() => undefined);
+}
+
 function renderToolChoices() {
   const selected = new Set(state.dialogConfig.toolIds || []);
-  const container = $("toolsList");
-  container.innerHTML = "";
-  if (state.tools.length === 0) {
+  const container = $("agentToolsList");
+  container.replaceChildren();
+  const mcpTools = state.tools.filter(
+    (tool) => tool.kind === "mcp" || tool.config?.mcp?.connectionId,
+  );
+  const otherTools = state.tools.filter(
+    (tool) => tool.kind !== "mcp" && !tool.config?.mcp?.connectionId,
+  );
+  if (mcpTools.length === 0 && otherTools.length === 0) {
     const empty = document.createElement("div");
     empty.className = "muted-text";
     empty.textContent = "No tools are registered on this server yet.";
@@ -737,7 +1353,87 @@ function renderToolChoices() {
     $("toolsSummary").textContent = "None";
     return;
   }
-  for (const tool of state.tools) {
+  if (mcpTools.length > 0) {
+    const group = document.createElement("div");
+    group.className = "agent-mcp-tools";
+    for (const tool of mcpTools) {
+      const connectionId = tool.config?.mcp?.connectionId;
+      const connection = state.mcpConnections.find((item) => item.id === connectionId);
+      const card = document.createElement("div");
+      card.className = "agent-mcp-card";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = tool.id;
+      input.checked = selected.has(tool.id);
+      input.setAttribute("aria-label", `Attach ${connection?.name || tool.config?.displayName || tool.name}`);
+      input.addEventListener("change", updateToolSummary);
+      card.append(input, mcpIconNode(connection || tool.config?.displayName || tool));
+      const body = document.createElement("div");
+      body.className = "mcp-card-body";
+      const title = document.createElement("div");
+      title.className = "mcp-card-title";
+      title.textContent = connection?.name || tool.config?.displayName || tool.name;
+      if (connection) title.append(mcpStatusBadge(connection.status));
+      const meta = document.createElement("div");
+      meta.className = "mcp-card-meta";
+      meta.textContent = connection
+        ? `${connection.tool_count} tool${connection.tool_count === 1 ? "" : "s"} · ${mcpAuthLabel(connection.auth_type)}`
+        : "MCP server";
+      body.append(title, meta);
+      if (connection) {
+        const details = document.createElement("details");
+        details.className = "agent-mcp-tools-list";
+        const summary = document.createElement("summary");
+        summary.textContent = "View tools";
+        const list = document.createElement("div");
+        details.append(summary, list);
+        details.addEventListener("toggle", async () => {
+          if (!details.open || details.dataset.loaded) return;
+          details.dataset.loaded = "1";
+          try {
+            const payload = await api(
+              "GET",
+              `/v1/mcp/connections/${encodeURIComponent(connection.id)}/tools`,
+            );
+            const tools = payload.tools || [];
+            if (tools.length === 0) {
+              const empty = document.createElement("div");
+              empty.className = "agent-mcp-tool";
+              empty.textContent = "No tools discovered yet.";
+              list.append(empty);
+            } else {
+              for (const item of tools) {
+                const row = document.createElement("div");
+                row.className = "agent-mcp-tool";
+                row.textContent = item.title || item.name;
+                list.append(row);
+              }
+            }
+          } catch (error) {
+            const row = document.createElement("div");
+            row.className = "agent-mcp-tool";
+            row.textContent = error.message;
+            list.append(row);
+          }
+        });
+        body.append(details);
+        const actions = document.createElement("div");
+        actions.className = "mcp-card-actions";
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "text-button";
+        open.textContent = "Details";
+        open.addEventListener("click", () => void openMcpDetail(connection.id));
+        actions.append(open);
+        card.append(body, actions);
+      } else {
+        card.append(body);
+      }
+      group.append(card);
+    }
+    container.append(group);
+  }
+  for (const tool of otherTools) {
     const label = document.createElement("label");
     label.className = "check-row";
     const input = document.createElement("input");
@@ -747,7 +1443,7 @@ function renderToolChoices() {
     input.addEventListener("change", updateToolSummary);
     const text = document.createElement("span");
     const name = document.createElement("span");
-    name.textContent = tool.name;
+    name.textContent = tool.config?.displayName || tool.name;
     const detail = document.createElement("span");
     detail.className = "check-sub";
     detail.textContent = `${tool.kind || "tool"}${tool.config?.description ? ` · ${tool.config.description}` : ""}`;
@@ -759,7 +1455,7 @@ function renderToolChoices() {
 }
 
 function updateToolSummary() {
-  const count = [...$("toolsList").querySelectorAll("input:checked")].length;
+  const count = [...$("agentToolsList").querySelectorAll("input:checked")].length;
   $("toolsSummary").textContent = count > 0 ? `${count} selected` : "None";
 }
 
@@ -1437,7 +2133,7 @@ async function saveAgent(event) {
       }
       config.model = { model: fallback };
     }
-    const toolIds = [...$("toolsList").querySelectorAll("input:checked")].map((input) => input.value);
+    const toolIds = [...$("agentToolsList").querySelectorAll("input:checked")].map((input) => input.value);
     if (toolIds.length > 0) config.toolIds = toolIds;
     else delete config.toolIds;
     const delegates = [...$("delegationList").querySelectorAll("input:checked")].map((input) => ({
@@ -1897,27 +2593,7 @@ async function revokeApiKey(hash) {
 }
 
 async function loadCredentials() {
-  const [toolsPayload, secretsPayload] = await Promise.all([
-    api("GET", "/v1/tools"),
-    api("GET", "/v1/secret-refs"),
-  ]);
-  const tools = $("toolsList");
-  tools.innerHTML = "";
-  const toolRows = toolsPayload.tools || [];
-  if (toolRows.length === 0) {
-    tools.textContent = "No tools registered yet.";
-  } else {
-    for (const tool of toolRows) {
-      const row = document.createElement("div");
-      row.className = "team-member";
-      const name = document.createElement("span");
-      name.textContent = tool.name;
-      const kind = document.createElement("span");
-      kind.textContent = tool.kind || "tool";
-      row.append(name, kind);
-      tools.appendChild(row);
-    }
-  }
+  const secretsPayload = await api("GET", "/v1/secret-refs");
   const secrets = $("credentialsList");
   secrets.innerHTML = "";
   const secretRows = secretsPayload.secrets || secretsPayload.secretRefs || secretsPayload.refs || [];
@@ -2488,9 +3164,10 @@ function showSettingsTab(tab) {
   for (const panel of document.querySelectorAll(".settings-panel")) {
     panel.hidden = panel.dataset.settingsPanel !== tab;
   }
+  $("systemDialog").classList.toggle("tools-wide", tab === "tools");
 }
 
-function openSystem() {
+function openSystem(tab) {
   $("sessionInfo").textContent = state.session
     ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
@@ -2498,13 +3175,14 @@ function openSystem() {
   for (const id of ["tabProvider", "tabApiKeys", "tabTools", "tabTeam", "tabSystem"]) {
     $(id).hidden = !admin;
   }
-  showSettingsTab(admin ? "provider" : "advanced");
+  showSettingsTab(tab ?? (admin ? "provider" : "advanced"));
   if (admin) {
     loadProvider().catch(() => undefined);
     loadTeam().catch(() => undefined);
     loadApiKeys().catch(() => undefined);
     loadCredentials().catch(() => undefined);
     loadSystem().catch(() => undefined);
+    if (tab === "tools") loadMcp().catch(() => undefined);
   }
   if (!$("systemDialog").open) $("systemDialog").showModal();
 }
@@ -2627,6 +3305,9 @@ function bindEvents() {
       if (tab.dataset.settingsTab === "knowledge") {
         loadKnowledge().catch((error) => setKnowledgeStatus(error.message));
       }
+      if (tab.dataset.settingsTab === "tools") {
+        loadMcp().catch((error) => setMcpStatus(error.message));
+      }
     });
   }
   $("providerSelectButton").addEventListener("click", toggleProviderMenu);
@@ -2661,7 +3342,7 @@ function bindEvents() {
   $("refresh").addEventListener("click", refresh);
   $("runChip").addEventListener("click", openActivity);
   $("activityClose").addEventListener("click", closeActivity);
-  $("openSystem").addEventListener("click", openSystem);
+  $("openSystem").addEventListener("click", () => openSystem());
   $("systemClose").addEventListener("click", closeSystem);
   $("loadIds").addEventListener("click", loadIds);
   $("listDead").addEventListener("click", listDeadJobs);
@@ -2671,6 +3352,61 @@ function bindEvents() {
   $("agentDialogClose").addEventListener("click", closeAgentDialog);
   $("agentDialogCancel").addEventListener("click", closeAgentDialog);
   $("agentDialog").addEventListener("close", () => {});
+  $("addCustomMcpButton").addEventListener("click", () => openMcpConnectionDialog());
+  $("agentBrowseTools").addEventListener("click", () => void openToolsSettings());
+  $("agentAddCustomMcp").addEventListener("click", () => openMcpConnectionDialog());
+  $("mcpTabCatalogue").addEventListener("click", () => {
+    state.mcpTab = "catalogue";
+    renderMcp();
+  });
+  $("mcpTabConnected").addEventListener("click", () => {
+    state.mcpTab = "connected";
+    renderMcp();
+  });
+  $("mcpSearch").addEventListener("input", (event) => {
+    state.mcpSearch = event.target.value;
+    renderMcpCatalogue();
+  });
+  $("mcpConnectionForm").addEventListener("submit", submitMcpConnection);
+  $("mcpConnectionCancel").addEventListener("click", () => closeDialog("mcpConnectionDialog"));
+  $("mcpConnectionClose").addEventListener("click", () => closeDialog("mcpConnectionDialog"));
+  $("mcpAuthType").addEventListener("change", updateMcpAuthFields);
+  $("mcpIconFile").addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      $("mcpConnectionStatus").textContent = "Choose a PNG, JPEG, or WebP image.";
+      return;
+    }
+    if (file.size > 10 * 1024) {
+      $("mcpConnectionStatus").textContent = "Icons must be 10 KB or smaller.";
+      return;
+    }
+    const reader = new window.FileReader();
+    reader.onload = () => {
+      state.mcpIconData = String(reader.result || "");
+      renderMcpIconPreview();
+    };
+    reader.readAsDataURL(file);
+  });
+  $("mcpIconClear").addEventListener("click", () => {
+    state.mcpIconData = null;
+    $("mcpIconFile").value = "";
+    renderMcpIconPreview();
+  });
+  $("mcpDetailClose").addEventListener("click", () => closeDialog("mcpDetailDialog"));
+  $("mcpDetailReconnect").addEventListener("click", () => {
+    if (state.mcpDetailId) void startMcpOAuth(state.mcpDetailId);
+  });
+  $("mcpDetailRefresh").addEventListener("click", () => {
+    if (state.mcpDetailId) void discoverMcp(state.mcpDetailId);
+  });
+  $("mcpDetailDisconnect").addEventListener("click", () => {
+    if (state.mcpDetailId) void disconnectMcp(state.mcpDetailId);
+  });
+  $("mcpDetailDelete").addEventListener("click", () => {
+    if (state.mcpDetailId) void deleteMcp(state.mcpDetailId);
+  });
   bindUploadDropZone();
 }
 

@@ -8,6 +8,7 @@ import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { LocalWorker } from "../../worker/src/worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
 import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
+import { createMcpConnectionService } from "../../../packages/core/src/mcp/index.js";
 
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
@@ -27,6 +28,7 @@ await ensureBootstrapAdmin(db, {
 });
 
 const tracer = tracerFromEnv();
+const mcp = createMcpConnectionService(db, config);
 const knowledge = createKnowledgeService(db, config, {
   workerId: config.workerId,
   ...(tracer ? { tracer } : {}),
@@ -36,6 +38,7 @@ const app = buildApp({
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
   knowledge,
+  mcp,
   logger: true,
   ...(tracer ? { tracer } : {}),
 });
@@ -49,6 +52,7 @@ const worker = new LocalWorker(
     modelFactory: createProviderAwareModelFactory(db, config),
     ...(config.runSource ? { runSource: config.runSource } : {}),
     knowledge,
+    mcp,
   }),
   config.workerId,
   tracer,

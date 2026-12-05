@@ -5,6 +5,7 @@
 | Auth and tenant isolation | `test/server.test.ts` API key, expiry, role, cross-tenant tests |
 | Agent registry/deployments | `test/server.test.ts` create/deploy/pin/concurrency tests |
 | Tools | inline, HTTP, MCP, versions, grants, schema rejection, retry, idempotency tests |
+| MCP connectors | `test/mcp.test.ts`, `test/mcp-oauth.test.ts`, `test/mcp-ui.test.ts`; catalogue, custom MCP, bearer/OAuth, CIMD metadata, issuer validation, refresh, legacy backfill/rollback, SSRF, UI attach/delete guard |
 | Tool-effect lifecycle | `test/tool-effects.test.ts` replay, stale reclaim, concurrent duplicates, provider-success crash |
 | Conversations/messages | transcript, pagination, restart, idempotency tests |
 | Runs | inline, queue, engine, approval, denial, cancel, late-event, metrics tests |

@@ -63,6 +63,15 @@ import {
   type CitationMode,
   type KnowledgeService,
 } from "../../../packages/core/src/knowledge/index.js";
+import {
+  McpClientRegistrationRequired,
+  McpError,
+  createMcpConnectionService,
+  mcpToolMetrics,
+  type McpConnectionInput,
+  type McpConnectionPatch,
+  type McpConnectionService,
+} from "../../../packages/core/src/mcp/index.js";
 
 export interface AppDependencies {
   db: Database;
@@ -71,6 +80,7 @@ export interface AppDependencies {
   logger?: boolean;
   tracer?: ServerTracer;
   knowledge?: KnowledgeService;
+  mcp?: McpConnectionService;
 }
 
 interface AgentBody {
@@ -249,6 +259,29 @@ function knowledgeError(
   return { error: { code: "KNOWLEDGE_ERROR", message } };
 }
 
+function mcpError(
+  reply: FastifyReply,
+  error: unknown,
+): { error: { code: string; message: string; details?: unknown } } {
+  if (error instanceof McpClientRegistrationRequired) {
+    reply.code(409);
+    return {
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.discovered ? { details: error.discovered } : {}),
+      },
+    };
+  }
+  if (error instanceof McpError) {
+    reply.code(error.statusCode);
+    return { error: { code: error.code, message: error.message } };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  reply.code(502);
+  return { error: { code: "MCP_ERROR", message } };
+}
+
 async function audit(
   db: Database,
   auth: { tenantId: string; principalId: string },
@@ -366,6 +399,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   const knowledge =
     deps.knowledge ??
     createKnowledgeService(deps.db, deps.config, { workerId: deps.config.workerId });
+  const mcp = deps.mcp ?? createMcpConnectionService(deps.db, deps.config);
   const activity = new ActivityStore(deps.db);
   app.addContentTypeParser(
     ["application/octet-stream", "application/pdf"],
@@ -419,6 +453,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
   (app as unknown as { db: Database }).db = deps.db;
   (app as unknown as { knowledge: KnowledgeService }).knowledge = knowledge;
+  (app as unknown as { mcp: McpConnectionService }).mcp = mcp;
   const executor = new LocalRunExecutor({
     db: deps.db,
     config: deps.config,
@@ -426,6 +461,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
     ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
     knowledge,
+    mcp,
     logger: app.log,
   });
   const limiter: RateLimiter =
@@ -778,6 +814,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       knowledgeSearches,
       knowledgeNoEvidence,
       knowledgeLatency,
+      mcpConnections,
     ] = await Promise.all([
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
@@ -794,6 +831,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now())`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now()) and selected_chunk_ids = '[]'::jsonb`, [auth.tenantId]),
       deps.db.one<{ avg: string | null }>(`select avg(latency_ms)::text as avg from knowledge_retrieval_logs where tenant_id = $1 and created_at >= now() - interval '1 day'`, [auth.tenantId]),
+      deps.db.query<{ status: string; count: string }>(
+        `select status, count(*)::text as count from mcp_connections where tenant_id = $1 group by status`,
+        [auth.tenantId],
+      ),
     ]);
     const lines = [
       "# HELP kasitek_runs_total Runs by status",
@@ -840,6 +881,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `kasitek_knowledge_cache_entries ${knowledge.cacheStats().size}`,
       `kasitek_knowledge_cache_hits ${knowledge.cacheStats().hits}`,
       `kasitek_knowledge_cache_misses ${knowledge.cacheStats().misses}`,
+      ...mcpConnections.map((row) => `kasitek_mcp_connections{status="${row.status}"} ${row.count}`),
+      `kasitek_mcp_connections_total ${mcpConnections.reduce((sum, row) => sum + Number(row.count), 0)}`,
+      `kasitek_mcp_tool_calls_total ${mcpToolMetrics.calls}`,
+      `kasitek_mcp_tool_failures_total ${mcpToolMetrics.failures}`,
+      `kasitek_mcp_tool_latency_ms_avg ${
+        mcpToolMetrics.samples === 0
+          ? 0
+          : (mcpToolMetrics.latencyMs / mcpToolMetrics.samples).toFixed(2)
+      }`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -850,6 +900,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.addHook("preHandler", async (request, reply) => {
+    if (request.url.startsWith("/v1/mcp/oauth/callback")) return;
     if (!request.url.startsWith("/v1/")) return;
     await requireAuth(request, reply);
     if (!request.auth) return;
@@ -1157,6 +1208,221 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         config: JSON.parse(redactSecrets(JSON.stringify(version.config))),
       })),
     };
+  });
+
+  app.get("/v1/mcp/catalogue", async (request) => {
+    const auth = request.auth!;
+    return { entries: await mcp.catalogue(auth.tenantId) };
+  });
+
+  app.get("/v1/mcp/connections", async (request) => {
+    const auth = request.auth!;
+    return { connections: await mcp.list(auth.tenantId) };
+  });
+
+  app.post("/v1/mcp/connections", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as McpConnectionInput;
+    try {
+      const connection = await mcp.create(auth.tenantId, auth.principalId, body);
+      await audit(deps.db, auth, "mcp.connection.create", "mcp_connection", connection.id, {
+        name: connection.name,
+        catalogueId: connection.catalogue_id,
+        authType: connection.auth_type,
+      });
+      reply.code(201);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.get("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const connection = await mcp.get(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    return { connection };
+  });
+
+  app.patch("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const connection = await mcp.update(auth.tenantId, id, request.body as McpConnectionPatch);
+      if (!connection) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+      }
+      await audit(deps.db, auth, "mcp.connection.update", "mcp_connection", id);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.delete("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const result = await mcp.delete(auth.tenantId, id);
+      await audit(deps.db, auth, "mcp.connection.delete", "mcp_connection", id, result);
+      return result;
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.post("/v1/mcp/connections/:id/discover", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const connection = await mcp.discover(auth.tenantId, id);
+      await audit(deps.db, auth, "mcp.tools.discover", "mcp_connection", id, {
+        toolCount: connection.tool_count,
+      });
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.get("/v1/mcp/connections/:id/tools", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const connection = await mcp.get(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    return { tools: connection.tools ?? [] };
+  });
+
+  app.post("/v1/mcp/connections/:id/oauth/start", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const result = await mcp.startOAuth(auth.tenantId, auth.principalId, id);
+      await audit(deps.db, auth, "mcp.oauth.start", "mcp_connection", id, {
+        status: result.status,
+      });
+      return result;
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.patch("/v1/mcp/connections/:id/oauth/client", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const body = request.body as { clientId?: string; clientSecret?: string; scope?: string };
+    try {
+      const connection = await mcp.updateOAuthClient(auth.tenantId, id, body ?? {});
+      if (!connection) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+      }
+      await audit(deps.db, auth, "mcp.oauth.client.update", "mcp_connection", id);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.post("/v1/mcp/connections/:id/oauth/disconnect", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const connection = await mcp.disconnect(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    await audit(deps.db, auth, "mcp.oauth.disconnect", "mcp_connection", id);
+    return { connection };
+  });
+
+  app.get("/v1/mcp/health", async (request) => {
+    const auth = request.auth!;
+    return { health: await mcp.health(auth.tenantId) };
+  });
+
+  app.get("/v1/mcp/oauth/callback", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const query = request.query as {
+      code?: string;
+      state?: string;
+      error?: string;
+      error_description?: string;
+      iss?: string;
+    };
+    const baseUrl = (deps.config.publicBaseUrl ?? `http://localhost:${deps.config.port}`).replace(/\/$/, "");
+    if (query.error) {
+      const message = query.error_description ?? query.error;
+      return reply.redirect(`${baseUrl}/ui?mcp=error&message=${encodeURIComponent(message)}`);
+    }
+    if (!query.code || !query.state) {
+      reply.code(400);
+      return { error: { code: "MCP_OAUTH_CALLBACK", message: "code and state are required" } };
+    }
+    try {
+      const result = await mcp.finishOAuth(query.state, query.code, query.iss);
+      await audit(
+        deps.db,
+        { tenantId: result.tenantId, principalId: "mcp-oauth" },
+        "mcp.oauth.callback",
+        "mcp_connection",
+        result.connectionId,
+        { connectionName: result.connectionName },
+      );
+      return reply.redirect(
+        `${baseUrl}/ui?mcp=connected&connection=${encodeURIComponent(result.connectionId)}&name=${encodeURIComponent(result.connectionName)}`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.redirect(`${baseUrl}/ui?mcp=error&message=${encodeURIComponent(message)}`);
+    }
+  });
+
+  app.get("/oauth/client-metadata.json", async (_request, reply) => {
+    const document = mcp.clientMetadataDocument();
+    if (!document) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "CIMD is only available over HTTPS" } };
+    }
+    reply.header("cache-control", "public, max-age=3600");
+    reply.type("application/json");
+    return document;
   });
 
   app.post("/v1/api-keys", async (request, reply) => {

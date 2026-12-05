@@ -14,6 +14,7 @@ import {
   type RunOutcome,
   type RunSource,
   type RunState,
+  type McpClientTransport,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import type { ServerConfig } from "./config.js";
@@ -42,6 +43,8 @@ import { ResilientModelProvider } from "./resilience.js";
 import { parseTraceparent } from "./telemetry.js";
 import type { CitationMode } from "./knowledge/contracts.js";
 import type { KnowledgeService, KnowledgeTarget } from "./knowledge/service.js";
+import type { McpConnectionService } from "./mcp/service.js";
+import { McpAuthRequired } from "./mcp/errors.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -51,6 +54,7 @@ interface ExecutorOptions {
   logger?: { info(obj: Record<string, unknown>, message?: string): void };
   runSource?: RunSource;
   knowledge?: KnowledgeService;
+  mcp?: McpConnectionService;
 }
 
 interface AgentKnowledgeResolution {
@@ -80,6 +84,7 @@ async function loadLatestAgent(db: Database, tenantId: string, agentId: string):
 async function mcpTools(
   tool: ToolConfig,
   fallbackGrants?: readonly string[],
+  transport?: McpClientTransport,
 ): Promise<ToolConfig[]> {
   if (tool.kind !== "mcp") return [tool];
   const mcp = tool.mcp as {
@@ -92,8 +97,8 @@ async function mcpTools(
   } | undefined;
   if (!mcp?.serverUrl) return [];
   const adapter = createMcpToolAdapter({
-    serverUrl: mcp.serverUrl,
-    ...(mcp.headers ? { headers: mcp.headers } : {}),
+    ...(transport ? { transport } : { serverUrl: mcp.serverUrl }),
+    ...(!transport && mcp.headers ? { headers: mcp.headers } : {}),
     ...(mcp.prefix ? { toolPrefix: mcp.prefix } : {}),
     ...(mcp.includeTools ? { includeTools: mcp.includeTools } : {}),
     ...(tool.requiredGrants ?? fallbackGrants ?? mcp.requiredGrants
@@ -112,7 +117,7 @@ async function mcpTools(
   });
   const loaded = await adapter.loadTools();
   return loaded.map((definition) => ({
-    name: definition.name,
+    name: definition.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp_tool",
     description: definition.description,
     inputSchema: definition.inputSchema,
     kind: "custom",
@@ -180,15 +185,32 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
   };
 }
 
+interface LoadedTools {
+  tools: ToolConfig[];
+  close: () => Promise<void>;
+}
+
 async function loadTools(
   db: Database,
   tenantId: string,
   config: AgentVersionConfig,
   agentVersionId?: string,
-): Promise<ToolConfig[]> {
+  mcp?: McpConnectionService,
+): Promise<LoadedTools> {
   const inline: ToolConfig[] = [];
+  const closers: Array<() => Promise<void>> = [];
+  const add = async (tool: ToolConfig): Promise<void> => {
+    const resolved = mcp ? await mcp.resolveToolConfig(tenantId, tool) : { close: async () => undefined };
+    try {
+      inline.push(...(await mcpTools(tool, undefined, resolved.transport)));
+    } catch (error) {
+      await resolved.close();
+      throw error;
+    }
+    if (resolved.transport) closers.push(resolved.close);
+  };
   for (const tool of config.tools ?? []) {
-    inline.push(...(await mcpTools(tool)));
+    await add(tool);
   }
   if (agentVersionId) {
     const bound = await db.query<ToolRow>(
@@ -202,11 +224,25 @@ async function loadTools(
     );
     for (const row of bound) {
       const tool = await toolFromRow(db, tenantId, row);
-      inline.push(...(await mcpTools(tool)));
+      await add(tool);
     }
-    if (bound.length > 0) return inline;
+    if (bound.length > 0) {
+      return {
+        tools: inline,
+        close: async () => {
+          await Promise.allSettled(closers.map((close) => close()));
+        },
+      };
+    }
   }
-  if (!config.toolIds?.length) return inline;
+  if (!config.toolIds?.length) {
+    return {
+      tools: inline,
+      close: async () => {
+        await Promise.allSettled(closers.map((close) => close()));
+      },
+    };
+  }
   const rows = await db.query<ToolRow>(
     `select t.name, t.kind, tv.schema, tv.config, tv.id as tool_version_id
      from tools t
@@ -217,9 +253,14 @@ async function loadTools(
   );
   for (const row of rows) {
     const tool = await toolFromRow(db, tenantId, row);
-    inline.push(...(await mcpTools(tool)));
+    await add(tool);
   }
-  return inline;
+  return {
+    tools: inline,
+    close: async () => {
+      await Promise.allSettled(closers.map((close) => close()));
+    },
+  };
 }
 
 function isWorkerCrashError(error: unknown): boolean {
@@ -338,9 +379,18 @@ export class LocalRunExecutor implements RunExecutor {
     this.controllers.set(runId, controller);
     await this.setRunStatus(runId, run.tenant_id, "running", claim);
     const pendingEvents: Promise<unknown>[] = [];
+    const toolClosers: Array<() => Promise<void>> = [];
 
     try {
-      const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
+      const loadedTools = await loadTools(
+        db,
+        run.tenant_id,
+        version.config,
+        run.agent_version_id,
+        this.options.mcp,
+      );
+      toolClosers.push(loadedTools.close);
+      const tools = loadedTools.tools;
       const effectStore = new PgToolEffectStore(db, run.tenant_id, { owner: run.id });
       const mainKnowledge = await this.knowledgeFor(
         run.tenant_id,
@@ -376,7 +426,14 @@ export class LocalRunExecutor implements RunExecutor {
       const sessionStore = new PgAgentSessionStore(db, run.tenant_id, run.conversation_id);
       const targetDefinitions: Record<string, AgentDefinition> = {};
       for (const [agentId, target] of targetConfigs) {
-        const targetTools = await loadTools(db, run.tenant_id, target.config, target.versionId);
+        const targetTools = await loadTools(
+          db,
+          run.tenant_id,
+          target.config,
+          target.versionId,
+          this.options.mcp,
+        );
+        toolClosers.push(targetTools.close);
         const targetKnowledge = await this.knowledgeFor(
           run.tenant_id,
           target.versionId,
@@ -385,7 +442,7 @@ export class LocalRunExecutor implements RunExecutor {
         targetDefinitions[agentId] = buildAgentDefinition(
           agentId,
           target.config,
-          targetTools,
+          targetTools.tools,
           [],
           undefined,
           effectStore,
@@ -560,13 +617,22 @@ export class LocalRunExecutor implements RunExecutor {
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
+      const mcpAuth = error instanceof McpAuthRequired;
       span?.setAttribute("run.status", "failed");
       await db.query(
         `update runs set status = 'failed', error = $2::jsonb, updated_at = now() where id = $1`,
-        [runId, JSON.stringify({ code: "EXECUTION_FAILED", message })],
+        [
+          runId,
+          JSON.stringify({
+            code: mcpAuth ? "MCP_AUTH_REQUIRED" : "EXECUTION_FAILED",
+            message,
+            ...(mcpAuth && error.connectionId ? { connectionId: error.connectionId } : {}),
+          }),
+        ],
       );
       await this.appendEvent(run, "run.failed", { message }, claim);
     } finally {
+      await Promise.allSettled(toolClosers.map((close) => close()));
       await Promise.allSettled(pendingEvents);
       options.signal?.removeEventListener("abort", onExternalAbort);
       span?.end();
@@ -583,50 +649,60 @@ export class LocalRunExecutor implements RunExecutor {
       [run.agent_version_id],
     );
     if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
-    const tools = await loadTools(db, run.tenant_id, version.config, run.agent_version_id);
-    const model = await this.options.modelFactory(version.config, run.tenant_id);
-    const resumeKnowledge = await this.knowledgeFor(
+    const loadedTools = await loadTools(
+      db,
       run.tenant_id,
+      version.config,
       run.agent_version_id,
-      version.config,
+      this.options.mcp,
     );
-    const agent = buildAgentDefinition(
-      run.agent_id,
-      version.config,
-      tools,
-      [],
-      undefined,
-      new PgToolEffectStore(db, run.tenant_id, { owner: run.id }),
-      {
+    try {
+      const model = await this.options.modelFactory(version.config, run.tenant_id);
+      const resumeKnowledge = await this.knowledgeFor(
+        run.tenant_id,
+        run.agent_version_id,
+        version.config,
+      );
+      const agent = buildAgentDefinition(
+        run.agent_id,
+        version.config,
+        loadedTools.tools,
+        [],
+        undefined,
+        new PgToolEffectStore(db, run.tenant_id, { owner: run.id }),
+        {
+          ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
+          ...(resumeKnowledge.retrieval ? { retrieval: resumeKnowledge.retrieval } : {}),
+          ...(resumeKnowledge.citationMode ? { citationMode: resumeKnowledge.citationMode } : {}),
+        },
+      );
+      const runtime = createAgentRuntime({
+        model,
+        executionAdapter: createLocalExecutionAdapter(),
+        ...(this.options.runSource ? { source: this.options.runSource } : {}),
+      });
+      const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
+        identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
+        approvalDecision: decision,
         ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
-        ...(resumeKnowledge.retrieval ? { retrieval: resumeKnowledge.retrieval } : {}),
-        ...(resumeKnowledge.citationMode ? { citationMode: resumeKnowledge.citationMode } : {}),
-      },
-    );
-    const runtime = createAgentRuntime({
-      model,
-      executionAdapter: createLocalExecutionAdapter(),
-      ...(this.options.runSource ? { source: this.options.runSource } : {}),
-    });
-    const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
-      identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
-      approvalDecision: decision,
-      ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
-      onEvent: (event) => {
-        void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
-      },
-    });
-    const sanitizedOutcome =
-      outcome.status === "Completed" && outcome.citations && this.options.knowledge
-        ? {
-            ...outcome,
-            citations: this.options.knowledge.sanitizeRuntimeCitations(
-              outcome.citations,
-              resumeKnowledge.citationMode ?? "document",
-            ) as unknown as typeof outcome.citations,
-          }
-        : outcome;
-    await this.commitOutcome(run, sanitizedOutcome);
+        onEvent: (event) => {
+          void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
+        },
+      });
+      const sanitizedOutcome =
+        outcome.status === "Completed" && outcome.citations && this.options.knowledge
+          ? {
+              ...outcome,
+              citations: this.options.knowledge.sanitizeRuntimeCitations(
+                outcome.citations,
+                resumeKnowledge.citationMode ?? "document",
+              ) as unknown as typeof outcome.citations,
+            }
+          : outcome;
+      await this.commitOutcome(run, sanitizedOutcome);
+    } finally {
+      await loadedTools.close();
+    }
   }
 
   async cancelRun(runId: string, reason: string): Promise<void> {

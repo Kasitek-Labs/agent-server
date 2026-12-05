@@ -515,6 +515,76 @@ export const openapiOperations = [
     "method": "POST",
     "path": "/v1/knowledge-bases/ensure-default",
     "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/catalogue",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/connections",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/mcp/connections",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/connections/{id}",
+    "description": null
+  },
+  {
+    "method": "PATCH",
+    "path": "/v1/mcp/connections/{id}",
+    "description": null
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/mcp/connections/{id}",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/mcp/connections/{id}/discover",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/connections/{id}/tools",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/mcp/connections/{id}/oauth/start",
+    "description": null
+  },
+  {
+    "method": "PATCH",
+    "path": "/v1/mcp/connections/{id}/oauth/client",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/mcp/connections/{id}/oauth/disconnect",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/oauth/callback",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/mcp/health",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/oauth/client-metadata.json",
+    "description": null
   }
 ] as const;
 

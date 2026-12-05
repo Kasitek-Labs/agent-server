@@ -51,9 +51,12 @@
     "rehearse:knowledge:backend": "tsx scripts/knowledge-backend-rehearsal.ts",
     "rehearse:knowledge:restore": "tsx scripts/knowledge-rehearsal.ts",
     "bench:knowledge:scale-local": "tsx scripts/knowledge-scale-local.ts",
-    "sync:ui-vendor": "node scripts/sync-ui-vendor.mjs"
+    "sync:ui-vendor": "node scripts/sync-ui-vendor.mjs",
+    "migrate:mcp": "tsx scripts/migrate-mcp-connections.ts",
+    "rollback:mcp": "tsx scripts/rollback-mcp-connections.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "fastify": "^5.2.0",
     "fflate": "^0.8.3",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",

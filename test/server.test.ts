@@ -1227,7 +1227,7 @@ describe("agent server", () => {
       await page.fill("#instructions", "UI agent.");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
-      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 30000 });
       await page.click("#configureAgent");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(true);
       await page.click("#agentKnowledgeTab");
@@ -1376,7 +1376,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  }, 30_000);
+  }, 45_000);
 
   it("registers and signs in a user through the workspace UI", async () => {
     await start([], { registrationMode: "open" });

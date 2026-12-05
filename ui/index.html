@@ -215,9 +215,13 @@
             </label>
           </section>
           <section class="agent-panel" data-agent-panel="tools" hidden>
-            <p class="field-hint">Choose the tools this agent can call.</p>
-            <div id="toolsList" class="option-list"></div>
+            <p class="field-hint">Choose the connections and tools this agent can call.</p>
+            <div id="agentToolsList" class="option-list"></div>
             <p class="meta" id="toolsSummary">None</p>
+            <div class="button-row">
+              <button id="agentBrowseTools" class="btn secondary" type="button">Browse catalogue</button>
+              <button id="agentAddCustomMcp" class="btn secondary" type="button">Add custom MCP</button>
+            </div>
           </section>
           <section class="agent-panel" data-agent-panel="delegation" hidden>
             <p class="field-hint">Choose other agents this agent can delegate work to.</p>
@@ -302,11 +306,29 @@
           </section>
 
           <section id="credentialsSection" class="settings-panel" data-settings-panel="tools" hidden>
-            <h3 class="settings-title">Tools & credentials</h3>
-            <div id="toolsList" class="team-list"></div>
-            <div id="credentialsList" class="team-list"></div>
-            <button id="addCredentialButton" class="btn secondary" type="button">Add credential</button>
-            <div id="credentialStatus" class="invite-status"></div>
+            <div class="tools-heading">
+              <div>
+                <h3 class="settings-title">Tools</h3>
+                <p class="field-hint">Connect tools so your agents can work across your apps.</p>
+              </div>
+              <button id="addCustomMcpButton" class="btn primary" type="button">Add custom MCP</button>
+            </div>
+            <div class="tools-toolbar">
+              <input id="mcpSearch" placeholder="Search tools…" autocomplete="off" />
+              <div class="tools-tabs" role="tablist" aria-label="Tools view">
+                <button id="mcpTabCatalogue" class="tools-tab active" type="button" role="tab" aria-selected="true">Catalogue</button>
+                <button id="mcpTabConnected" class="tools-tab" type="button" role="tab" aria-selected="false">Connected <span id="mcpConnectedCount" class="tools-count">0</span></button>
+              </div>
+            </div>
+            <div id="mcpCatalogueView" class="mcp-catalogue"></div>
+            <div id="mcpConnectedView" class="mcp-connected" hidden></div>
+            <div id="mcpToolsStatus" class="invite-status" role="status" aria-live="polite"></div>
+            <details class="settings-subsection mcp-credentials">
+              <summary>Credential references</summary>
+              <div id="credentialsList" class="team-list"></div>
+              <button id="addCredentialButton" class="btn secondary" type="button">Add credential</button>
+              <div id="credentialStatus" class="invite-status"></div>
+            </details>
           </section>
 
           <section id="teamSection" class="settings-panel" data-settings-panel="team" hidden>
@@ -673,6 +695,84 @@
         <button id="replayJob" class="btn secondary" type="button">Replay job</button>
       </div>
       <pre id="adminStatus" class="admin-status"></pre>
+    </div>
+  </dialog>
+
+  <dialog id="mcpConnectionDialog" class="dialog">
+    <form id="mcpConnectionForm">
+      <div class="dialog-head">
+        <h2 id="mcpConnectionTitle">Add custom MCP server</h2>
+        <button id="mcpConnectionClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <div class="mcp-icon-row">
+          <label class="mcp-icon-upload" for="mcpIconFile">
+            <span id="mcpIconPreview" class="mcp-icon mcp-icon-placeholder">+</span>
+            <span class="meta">Icon (optional)<br>PNG, 10 KB max</span>
+            <input id="mcpIconFile" type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" />
+          </label>
+          <button id="mcpIconClear" class="text-button" type="button" hidden>Remove icon</button>
+        </div>
+        <label class="field"><span>Name</span><input id="mcpName" required autocomplete="off" placeholder="Custom tool" /></label>
+        <label class="field"><span>Description <span class="field-optional">optional</span></span><input id="mcpDescription" placeholder="Explain what it does in a few words" /></label>
+        <label class="field"><span>Server URL</span><input id="mcpServerUrl" required autocomplete="off" placeholder="https://example.com/mcp" /></label>
+        <label class="field"><span>Authentication</span>
+          <select id="mcpAuthType">
+            <option value="none">No authentication</option>
+            <option value="bearer">API key / bearer token</option>
+            <option value="oauth">OAuth</option>
+          </select>
+        </label>
+        <label class="field" id="mcpBearerField" hidden><span>Bearer token</span><input id="mcpBearerToken" type="password" autocomplete="off" placeholder="Token" /></label>
+        <div id="mcpOAuthFields" hidden>
+          <p class="field-hint" id="mcpOAuthSetupNote"></p>
+          <label class="field"><span>Scope <span class="field-optional">optional</span></span><input id="mcpScope" placeholder="Discovered automatically if blank" /></label>
+          <details class="mcp-advanced">
+            <summary>Advanced OAuth settings</summary>
+            <label class="field"><span>Client ID <span class="field-optional">optional</span></span><input id="mcpClientId" autocomplete="off" /></label>
+            <label class="field"><span>Client secret <span class="field-optional">optional</span></span><input id="mcpClientSecret" type="password" autocomplete="off" /></label>
+            <p class="field-hint">Leave these blank for automatic registration (CIMD or DCR).</p>
+          </details>
+        </div>
+        <details class="mcp-advanced">
+          <summary>Request headers</summary>
+          <label class="field"><span>Headers</span><textarea id="mcpHeaders" rows="3" placeholder="X-API-Key: value"></textarea></label>
+          <p class="field-hint">One header per line. Authorization is managed automatically for OAuth.</p>
+        </details>
+        <label class="check-row"><input id="mcpRequiresApproval" type="checkbox" /> Require approval before calling tools</label>
+        <label class="check-row"><input id="mcpRisk" type="checkbox" /> I understand custom MCP servers can access or change data and should only be connected from trusted sources.</label>
+        <div id="mcpConnectionStatus" class="invite-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Workspace credentials are shared by all agents.</p>
+        <div class="dialog-actions">
+          <button id="mcpConnectionCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="mcpConnectionSubmit" class="btn primary" type="submit">Create connection</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="mcpDetailDialog" class="dialog">
+    <div class="dialog-head">
+      <h2 id="mcpDetailTitle">Connection</h2>
+      <button id="mcpDetailClose" class="icon-button" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <div class="summary-row"><span>Server</span><span id="mcpDetailUrl"></span></div>
+      <div class="summary-row"><span>Authentication</span><span id="mcpDetailAuth"></span></div>
+      <div class="summary-row"><span>Status</span><span id="mcpDetailStatus"></span></div>
+      <p class="field-hint">This workspace credential is shared by all agents.</p>
+      <div id="mcpDetailError" class="form-error"></div>
+      <h3 class="settings-title">Tools</h3>
+      <div id="mcpDetailTools" class="mcp-tool-list"></div>
+      <div class="button-row">
+        <button id="mcpDetailReconnect" class="btn secondary" type="button">Reconnect</button>
+        <button id="mcpDetailRefresh" class="btn secondary" type="button">Refresh tools</button>
+        <button id="mcpDetailDisconnect" class="btn secondary" type="button">Disconnect</button>
+        <button id="mcpDetailDelete" class="btn danger" type="button">Delete</button>
+      </div>
+      <div id="mcpDetailStatusMessage" class="invite-status" role="status" aria-live="polite"></div>
     </div>
   </dialog>
 
