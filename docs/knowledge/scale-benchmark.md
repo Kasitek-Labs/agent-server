@@ -14,6 +14,17 @@ The current host has:
 
 A 1M-chunk, 1536-dimensional corpus needs roughly 6 GB of raw float32 vectors, plus HNSW graph overhead and PostgreSQL table/index overhead. In the measured 10k run, the 10k corpus was 422 MB total and 166 MB of index. Scaling that to 1M is multiple GB of index and working memory; 10M is an order of magnitude larger. Running either here would measure swap and disk pressure, not retrieval capacity.
 
+## Local attempt record
+
+On 5 December 2026 I attempted the 1M path locally with `scripts/knowledge-scale-local.ts`:
+
+- 1,000,000 synthetic 1536-dimensional chunks inserted successfully.
+- Table size after insert: **8,711 MB**; existing indexes 236 MB.
+- HNSW index build failed with `could not resize shared memory segment ... 2144374336 bytes: No space left on device`.
+- The scale database was dropped after recording the result; free disk returned to 25 GB.
+
+The failure is the local resource ceiling, not a code failure. The script is retained for a host with enough shared memory and disk. It generates vectors SQL-side, inserts in batches, drops and rebuilds the partial HNSW child index, and reports insert/index/latency/recall metrics. It refuses to run against a database whose URL does not contain `scale`, `bench`, `staging`, or `test`.
+
 ## Target hardware
 
 | Corpus | Disk | RAM | CPU | Notes |
