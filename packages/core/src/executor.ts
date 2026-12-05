@@ -9,6 +9,7 @@ import {
   type ExecutionAdapter,
   type JsonObject,
   type JsonSchema,
+  type JsonValue,
   type KnowledgePort,
   type RetrievalConfig,
   type RunEvent,
@@ -132,18 +133,104 @@ async function mcpTools(
       : {}),
   });
   const loaded = await adapter.loadTools();
-  return loaded.map((definition) => ({
+  const definitions = loaded.map((definition) => ({
+    ...definition,
     name: definition.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp_tool",
-    description: withListHint(definition.description, definition.inputSchema),
-    inputSchema: definition.inputSchema,
-    kind: "custom",
-    mcp: { resolved: true },
-    execute: definition.execute,
-    ...(definition.requiredGrants ? { requiredGrants: definition.requiredGrants } : {}),
-    ...(definition.requiresApproval !== undefined
-      ? { requiresApproval: definition.requiresApproval }
-      : {}),
   }));
+  const byName = new Map(definitions.map((definition) => [definition.name, definition]));
+  const base = tool.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp";
+  const grants = tool.requiredGrants ?? fallbackGrants ?? mcp.requiredGrants;
+  const configuredApproval = tool.requiresApproval ?? mcp.requiresApproval;
+  const requiresApproval = (
+    args: JsonObject,
+    identity: import("kasitek-agent-runtime").RunIdentity,
+  ): boolean => {
+    const inner = byName.get(String(args.tool ?? ""));
+    const innerArgs =
+      args.arguments !== null && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+        ? (args.arguments as JsonObject)
+        : {};
+    if (configuredApproval === true) return true;
+    if (typeof configuredApproval === "function" && configuredApproval(innerArgs, identity)) return true;
+    if (!inner?.requiresApproval) return false;
+    return typeof inner.requiresApproval === "function"
+      ? inner.requiresApproval(innerArgs, identity)
+      : inner.requiresApproval;
+  };
+  return [
+    {
+      name: `${base}__list_tools`,
+      description: `List the tools available on the ${tool.name} MCP server.`,
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      kind: "custom",
+      mcp: { resolved: true },
+      ...(grants ? { requiredGrants: grants } : {}),
+      async execute() {
+        return {
+          tools: definitions.slice(0, 100).map((definition) => ({
+            name: definition.name,
+            description: definition.description.slice(0, 100),
+          })),
+          hint: "Call describe_tool for a tool's input schema before call_tool.",
+          ...(definitions.length > 100 ? { note: "Only the first 100 tools are listed." } : {}),
+        };
+      },
+    },
+    {
+      name: `${base}__describe_tool`,
+      description: `Describe a tool on the ${tool.name} MCP server before calling it.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool: { type: "string", description: "Tool name from list_tools." },
+        },
+        required: ["tool"],
+        additionalProperties: false,
+      },
+      kind: "custom",
+      mcp: { resolved: true },
+      ...(grants ? { requiredGrants: grants } : {}),
+      async execute(args): Promise<JsonObject> {
+        const inner = byName.get(String(args.tool ?? ""));
+        if (!inner) return { error: `Unknown tool "${args.tool}". Call ${base}__list_tools first.` };
+        return {
+          name: inner.name,
+          description: withListHint(inner.description, inner.inputSchema),
+          inputSchema: inner.inputSchema as unknown as JsonValue,
+        };
+      },
+    },
+    {
+      name: `${base}__call_tool`,
+      description: `Call a tool on the ${tool.name} MCP server. Use ${base}__list_tools and ${base}__describe_tool first.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool: { type: "string", description: "Tool name from list_tools." },
+          arguments: {
+            type: "object",
+            description: "Arguments for the selected tool.",
+            additionalProperties: true,
+          },
+        },
+        required: ["tool"],
+        additionalProperties: false,
+      },
+      kind: "custom",
+      mcp: { resolved: true },
+      ...(grants ? { requiredGrants: grants } : {}),
+      requiresApproval,
+      async execute(args, ctx) {
+        const inner = byName.get(String(args.tool ?? ""));
+        if (!inner) throw new Error(`Unknown tool "${args.tool}". Call ${base}__list_tools first.`);
+        const innerArgs =
+          args.arguments !== null && typeof args.arguments === "object" && !Array.isArray(args.arguments)
+            ? (args.arguments as JsonObject)
+            : {};
+        return inner.execute(innerArgs, ctx);
+      },
+    },
+  ];
 }
 
 async function resolveSecret(

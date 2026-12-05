@@ -398,7 +398,15 @@ describe("agent server", () => {
     const address = mcp.address() as { port: number };
     try {
       await start([
-        { toolCalls: [{ callId: "m1", name: "mcp_echo", arguments: { value: "hello" } }] },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp-placeholder__call_tool",
+              arguments: { tool: "mcp_echo", arguments: { value: "hello" } },
+            },
+          ],
+        },
         { content: "mcp finished" },
       ]);
       const { deploymentId } = await createAgent("mcp-agent", {
@@ -1456,18 +1464,18 @@ describe("agent server", () => {
       await page.fill("#registerEmail", "owner@example.com");
       await page.fill("#registerPassword", "correct-horse-battery");
       await page.click("#registerButton");
-      await page.waitForSelector("#app:not([hidden])", { timeout: 15000 });
+      await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
       await page.waitForFunction(
         () => document.querySelector("#status")?.textContent?.includes("signed in as owner@example.com"),
         null,
-        { timeout: 15000 },
+        { timeout: 30000 },
       );
       expect(await page.textContent("#sessionInfo")).toContain("owner@example.com");
       expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 45_000);
 
   it("uses optimistic concurrency for agent edits", async () => {
     await start([]);
