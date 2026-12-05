@@ -8,6 +8,7 @@ import {
   type ApprovalDecision,
   type ExecutionAdapter,
   type JsonObject,
+  type JsonSchema,
   type KnowledgePort,
   type RetrievalConfig,
   type RunEvent,
@@ -83,6 +84,19 @@ async function loadLatestAgent(db: Database, tenantId: string, agentId: string):
   return row ? { agentId: row.agent_id, versionId: row.id, config: row.config } : undefined;
 }
 
+function withListHint(description: string, schema: JsonSchema): string {
+  const properties = (schema as {
+    properties?: Record<string, { type?: string; items?: { enum?: unknown[] } }>;
+  }).properties;
+  const allowed = Array.isArray(properties?.fields?.items?.enum)
+    ? properties.fields.items.enum.filter((value): value is string => typeof value === "string")
+    : [];
+  if (allowed.length === 0) return description;
+  const preferred = ["id", "name", "status", "url"].filter((field) => allowed.includes(field));
+  const sample = preferred.length > 0 ? preferred : allowed.slice(0, 3);
+  return `${description}\n\nFor a compact list, pass fields: ${JSON.stringify(sample)} and a small limit.`;
+}
+
 async function mcpTools(
   tool: ToolConfig,
   fallbackGrants?: readonly string[],
@@ -120,7 +134,7 @@ async function mcpTools(
   const loaded = await adapter.loadTools();
   return loaded.map((definition) => ({
     name: definition.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp_tool",
-    description: definition.description,
+    description: withListHint(definition.description, definition.inputSchema),
     inputSchema: definition.inputSchema,
     kind: "custom",
     mcp: { resolved: true },
@@ -167,7 +181,7 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
   const policy = (row.policy ?? {}) as { requiresApproval?: boolean; timeoutMs?: number };
   return {
     name: row.name,
-    description: extra.description ?? row.name,
+    description: extra.description ?? `Call the ${row.name} tool with the provided arguments.`,
     inputSchema: row.schema,
     kind: row.kind,
     ...(extra.url ? { url: extra.url } : {}),
@@ -199,12 +213,14 @@ async function loadTools(
   agentVersionId?: string,
   mcp?: McpConnectionService,
 ): Promise<LoadedTools> {
-  const inline: ToolConfig[] = [];
+  const byName = new Map<string, ToolConfig>();
   const closers: Array<() => Promise<void>> = [];
   const add = async (tool: ToolConfig): Promise<void> => {
     const resolved = mcp ? await mcp.resolveToolConfig(tenantId, tool) : { close: async () => undefined };
     try {
-      inline.push(...(await mcpTools(tool, undefined, resolved.transport)));
+      for (const resolvedTool of await mcpTools(tool, undefined, resolved.transport)) {
+        byName.set(resolvedTool.name, resolvedTool);
+      }
     } catch (error) {
       await resolved.close();
       throw error;
@@ -230,7 +246,7 @@ async function loadTools(
     }
     if (bound.length > 0) {
       return {
-        tools: inline,
+        tools: [...byName.values()],
         close: async () => {
           await Promise.allSettled(closers.map((close) => close()));
         },
@@ -239,7 +255,7 @@ async function loadTools(
   }
   if (!config.toolIds?.length) {
     return {
-      tools: inline,
+      tools: [...byName.values()],
       close: async () => {
         await Promise.allSettled(closers.map((close) => close()));
       },
@@ -258,7 +274,7 @@ async function loadTools(
     await add(tool);
   }
   return {
-    tools: inline,
+    tools: [...byName.values()],
     close: async () => {
       await Promise.allSettled(closers.map((close) => close()));
     },

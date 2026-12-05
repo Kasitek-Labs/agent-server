@@ -1286,6 +1286,7 @@ describe("agent server", () => {
       await page.fill("#agentName", "ui-agent");
       await page.fill("#agentRole", "UI test assistant");
       await page.fill("#agentPurpose", "help with UI tests");
+      await page.fill("#model", "scripted");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 30000 });

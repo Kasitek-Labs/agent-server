@@ -47,7 +47,7 @@ import {
 } from "../../../packages/core/src/telemetry.js";
 import { PgToolEffectStore, toolEffectMetrics } from "../../../packages/core/src/tool-effects.js";
 import { providerMetrics } from "../../../packages/core/src/resilience.js";
-import { bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
+import { bindInlineToolsWithClient, bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
 import { cancelDescendantSessions } from "../../../packages/core/src/cancellation.js";
 import {
   UiSessionService,
@@ -139,6 +139,12 @@ const agentConfigSchema = z.object({
   sessionPolicy: sessionPolicySchema,
   tools: z.array(toolSchema).optional(),
   toolIds: z.array(z.string()).optional(),
+  knowledgeBaseIds: z.array(z.string().min(1)).optional(),
+  citationMode: z.enum(["none", "document", "link", "detailed"]).optional(),
+  limits: z.record(z.unknown()).optional(),
+  context: z.record(z.unknown()).optional(),
+  retrieval: z.record(z.unknown()).optional(),
+  metadata: z.record(z.unknown()).optional(),
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
   delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
 }).passthrough().refine((data) => Boolean(data.instructions || data.role), {
@@ -1002,6 +1008,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
           [versionId, agentId, JSON.stringify(config), hashConfig(config)],
         );
         await bindToolsWithClient(client, auth.tenantId, versionId, config);
+        await bindInlineToolsWithClient(client, auth.tenantId, versionId, config);
       });
     } catch (error) {
       return { error: { code: "INVALID_TOOL_REFERENCE", message: error instanceof Error ? error.message : String(error) } };
@@ -1016,6 +1023,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select a.id, a.name, a.created_at,
         v.version as latest_version, v.id as latest_version_id,
         v.config->'model'->>'model' as model,
+        v.config->'role'->>'description' as description,
         d.id as deployment_id
        from agents a
        left join lateral (
@@ -1131,8 +1139,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
            values ($1, $2, $3, $4::jsonb, $5)`,
           [versionId, id, version, JSON.stringify(config), hashConfig(config)],
         );
-        const { bindToolsWithClient } = await import("../../../packages/core/src/app-bind.js");
+        const { bindInlineToolsWithClient, bindToolsWithClient } = await import("../../../packages/core/src/app-bind.js");
         await bindToolsWithClient(client, auth.tenantId, versionId, config);
+        await bindInlineToolsWithClient(client, auth.tenantId, versionId, config);
       });
     } catch (error) {
       reply.code(409);

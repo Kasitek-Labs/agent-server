@@ -2968,9 +2968,9 @@ async function saveAgent(event) {
     if (tuning) config.tuning = tuning;
     else delete config.tuning;
     if (!config.model?.model) {
-      const fallback = state.provider?.model || (state.provider ? "" : "openrouter/free");
+      const fallback = state.provider?.model;
       if (!fallback) {
-        toast("Enter a model for this agent.");
+        toast("Choose a model for this agent.");
         return;
       }
       config.model = { model: fallback };
@@ -2978,9 +2978,14 @@ async function saveAgent(event) {
     const toolIds = [...$("agentToolsList").querySelectorAll("input:checked")].map((input) => input.value);
     if (toolIds.length > 0) config.toolIds = toolIds;
     else delete config.toolIds;
-    const delegates = [...$("delegationList").querySelectorAll("input:checked")].map((input) => ({
-      agentId: input.value,
-    }));
+    const delegates = [...$("delegationList").querySelectorAll("input:checked")].map((input) => {
+      const delegateAgent = state.agents.find((item) => item.id === input.value);
+      return {
+        agentId: input.value,
+        ...(delegateAgent?.name ? { name: delegateAgent.name } : {}),
+        ...(delegateAgent?.description ? { description: delegateAgent.description } : {}),
+      };
+    });
     if (delegates.length > 0) config.delegates = delegates;
     else delete config.delegates;
     const knowledgeBaseIds = editing ? selectedAgentKnowledgeIds() : [];

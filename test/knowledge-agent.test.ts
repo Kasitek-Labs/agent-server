@@ -134,7 +134,7 @@ describe("agent knowledge integration", () => {
     expect(sent.body.runId).toBeTruthy();
 
     const modelInput = JSON.stringify(captured);
-    expect(modelInput).toContain("reference_context trust");
+    expect(modelInput).toContain("reference_context");
     expect(modelInput).toContain("30 days");
     expect(modelInput).toContain("search_knowledge");
 

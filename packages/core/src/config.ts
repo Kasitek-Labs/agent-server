@@ -287,7 +287,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     model: {
       apiKey: parsed.OPENAI_API_KEY ?? parsed.OPENROUTER_API_KEY ?? "",
       ...(baseUrl ? { baseUrl } : {}),
-      model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "openrouter/free",
+      model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "gpt-4.1-mini",
       timeoutMs: parsed.MODEL_TIMEOUT_MS,
       maxRetries: parsed.MODEL_MAX_RETRIES,
       ...(parsed.MODEL_FALLBACK ? { fallbackModel: parsed.MODEL_FALLBACK } : {}),

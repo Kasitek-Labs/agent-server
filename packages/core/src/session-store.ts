@@ -54,7 +54,10 @@ export class PgAgentSessionStore implements AgentSessionStore {
 
   async listMessages(sessionId: string): Promise<readonly AgentMessage[]> {
     const rows = await this.db.query<{ payload: AgentMessage }>(
-      `select payload from session_messages where session_id = $1 order by sequence asc`,
+      `select payload from (
+         select payload, sequence from session_messages
+         where session_id = $1 order by sequence desc limit 500
+       ) recent order by sequence asc`,
       [sessionId],
     );
     return rows.map((row) => row.payload);

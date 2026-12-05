@@ -76,7 +76,7 @@ async function seedParent(childAgentId: string, parentAgentId: string): Promise<
       JSON.stringify({
         instructions: "Parent.",
         model: { model: "scripted", maxOutputTokens: 256 },
-        delegates: [{ agentId: childAgentId }],
+        delegates: [{ agentId: childAgentId, name: "delegate_task" }],
       }),
       childVersionId,
       childAgentId,

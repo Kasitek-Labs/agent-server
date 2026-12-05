@@ -22,7 +22,7 @@ import {
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { createResilientModelProvider } from "./resilience.js";
-import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
+import { assertSafeToolUrl } from "./security.js";
 import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
 import type { CitationMode } from "./knowledge/contracts.js";
@@ -98,7 +98,7 @@ async function invokeTool(
   args: Parameters<ToolDefinition["execute"]>[0],
   ctx: Parameters<ToolDefinition["execute"]>[1],
 ): Promise<JsonValue> {
-      if (tool.execute) return wrapUntrustedToolOutput(tool.name, await tool.execute(args, ctx));
+      if (tool.execute) return tool.execute(args, ctx);
       if (tool.kind === "echo") return args as JsonValue;
       if (tool.kind === "mcp") {
         throw new Error(`MCP tool "${tool.name}" must be resolved by the MCP adapter`);
@@ -136,7 +136,7 @@ async function invokeTool(
             signal,
           });
           if (response.ok) {
-            return wrapUntrustedToolOutput(tool.name, (await response.json()) as JsonValue);
+            return (await response.json()) as JsonValue;
           }
           lastError = new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
           if (response.status < 500 && response.status !== 429) throw lastError;
@@ -214,11 +214,13 @@ export function buildAgentDefinition(
           }),
         );
       } else {
+        const delegateName =
+          delegate.name ?? `delegate_${delegate.agentId.replace(/[^a-zA-Z0-9_]/g, "_")}`;
         definitions.push(
           createSessionTaskTool({
             port: sessionPort,
             agentId: delegate.agentId,
-            ...(delegate.name ? { name: delegate.name } : {}),
+            name: delegateName,
             ...(delegate.description ? { description: delegate.description } : {}),
             ...(delegate.context ? { context: delegate.context } : {}),
           }),

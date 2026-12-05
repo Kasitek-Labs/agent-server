@@ -210,6 +210,7 @@ describe("MCP tools UI", () => {
       await page.fill("#agentName", "ui-mcp-agent");
       await page.fill("#agentRole", "MCP test assistant");
       await page.fill("#agentPurpose", "use the MCP tool");
+      await page.fill("#model", "scripted");
       await page.click('[data-agent-tab="tools"]');
       await page.waitForFunction(
         () => document.querySelector("#agentToolsList")?.textContent?.includes("UI MCP"),

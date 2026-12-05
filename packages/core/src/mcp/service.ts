@@ -54,6 +54,15 @@ interface McpHealth {
 
 const EMPTY_SCHEMA: JsonSchema = { type: "object", properties: {} };
 
+function connectionSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+  return slug || "mcp";
+}
+
 function hashToolConfig(schema: JsonSchema, config: JsonObject): string {
   return createHash("sha256").update(JSON.stringify({ schema, config })).digest("hex");
 }
@@ -664,13 +673,29 @@ export class McpConnectionService {
     });
   }
 
+  private async uniqueToolName(tenantId: string, base: string, connectionId: string): Promise<string> {
+    let candidate = base;
+    let suffix = 2;
+    for (;;) {
+      const existing = await this.db.one<{ id: string }>(
+        `select id from tools where tenant_id = $1 and name = $2 and connection_id <> $3`,
+        [tenantId, candidate, connectionId],
+      );
+      if (!existing) return candidate;
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+  }
+
   private async materializeTool(tenantId: string, connection: McpConnectionRow): Promise<string> {
     const authConfig = asAuthConfig(connection.auth_config);
     const includeTools = Array.isArray(authConfig.includeTools)
       ? authConfig.includeTools.filter((item): item is string => typeof item === "string")
       : undefined;
     const requiresApproval = authConfig.requiresApproval === true;
-    const prefix = `mcp_${connection.id.replace(/-/g, "").slice(0, 8)}__`;
+    const slug = connectionSlug(connection.name);
+    const toolName = await this.uniqueToolName(tenantId, `mcp_${slug}`, connection.id);
+    const prefix = `${toolName}__`;
     const toolConfig: JsonObject = {
       description: connection.description ?? connection.name,
       displayName: connection.name,
@@ -695,7 +720,7 @@ export class McpConnectionService {
         await client.query(
           `insert into tools(id, tenant_id, name, kind, schema, config, connection_id)
            values ($1, $2, $3, 'mcp', $4::jsonb, $5::jsonb, $6)`,
-          [toolId, tenantId, `mcp_${connection.id}`, JSON.stringify(EMPTY_SCHEMA), JSON.stringify(toolConfig), connection.id],
+          [toolId, tenantId, toolName, JSON.stringify(EMPTY_SCHEMA), JSON.stringify(toolConfig), connection.id],
         );
         await client.query(
           `insert into tool_versions(id, tool_id, version, schema, config, config_hash)
@@ -706,8 +731,8 @@ export class McpConnectionService {
       return toolId;
     }
     await this.db.query(
-      `update tools set config = $2::jsonb where id = $1`,
-      [existing.id, JSON.stringify(toolConfig)],
+      `update tools set name = $2, config = $3::jsonb where id = $1`,
+      [existing.id, toolName, JSON.stringify(toolConfig)],
     );
     const latest = await this.db.one<{ version: number; config_hash: string }>(
       `select version, config_hash from tool_versions where tool_id = $1 order by version desc limit 1`,

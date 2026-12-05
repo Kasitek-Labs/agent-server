@@ -65,15 +65,15 @@ describe("tool-boundary idempotency", () => {
 
     expect(executions).toBe(2);
     expect(duplicate).toEqual(first);
-    expect((duplicate as { output: { receipt: string } }).output.receipt).toBe("r-1");
-    expect((differentCall as { output: { receipt: string } }).output.receipt).toBe("r-2");
+    expect((duplicate as { receipt: string }).receipt).toBe("r-1");
+    expect((differentCall as { receipt: string }).receipt).toBe("r-2");
 
-    const row = await db.one<{ status: string; output: { output: { receipt: string } } }>(
+    const row = await db.one<{ status: string; output: { receipt: string } }>(
       `select status, output from tool_effects
        where tenant_id = 'tenant-a' and scope = 'charge_card' and key = 'run-1:call-1'`,
     );
     expect(row?.status).toBe("completed");
-    expect(row?.output.output.receipt).toBe("r-1");
+    expect(row?.output.receipt).toBe("r-1");
   });
 
   it("reclaims an expired in-progress claim", async () => {
@@ -172,7 +172,7 @@ describe("tool-boundary idempotency", () => {
     const definition = agent.tools?.[0];
     await expect(definition!.execute({}, context("run-2", "call-1"))).rejects.toThrow(/provider unavailable/);
     const second = await definition!.execute({}, context("run-2", "call-1"));
-    expect(second).toEqual({ trust: "untrusted", source: "flaky_once", output: { ok: true } });
+    expect(second).toEqual({ ok: true });
     expect(attempts).toBe(2);
   });
 });
