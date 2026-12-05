@@ -3322,6 +3322,8 @@ export class KnowledgeService {
     context: {
       tenantId: string;
       conversationId?: string;
+      sessionId?: string;
+      parentRunId?: string;
       agentId?: string;
       attempt?: number;
     },

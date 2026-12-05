@@ -742,6 +742,32 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return sessionPayload(session, session, account);
   });
 
+  app.get("/ui/activity/stream", async (request, reply) => {
+    const token = parseCookies(request.headers.cookie)[sessionCookieName()];
+    const session = token ? await uiSessions.verify(token) : undefined;
+    if (!session) {
+      reply.code(401);
+      return { error: { code: "UNAUTHORIZED", message: "No active UI session" } };
+    }
+    const query = request.query as {
+      runId?: string;
+      conversationId?: string;
+      includeInternal?: string;
+    };
+    return streamActivityEvents(
+      request,
+      reply,
+      deps.db,
+      session.tenantId,
+      {
+        ...(query.runId ? { runId: query.runId } : {}),
+        ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+        includeInternal: session.role === "admin" && query.includeInternal === "true",
+      },
+      metrics,
+    );
+  });
+
   app.delete("/ui/session", async (request, reply) => {
     reply.header("cache-control", "no-store");
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
@@ -3761,6 +3787,12 @@ function streamActivityEvents(
     if (closed) return;
     const events = await db.query<{
       id: string;
+      run_id: string | null;
+      parent_run_id: string | null;
+      conversation_id: string | null;
+      session_id: string | null;
+      agent_id: string | null;
+      attempt: number | null;
       kind: string;
       type: string;
       summary: string;
@@ -3768,7 +3800,9 @@ function streamActivityEvents(
       data: unknown;
       created_at: Date;
     }>(
-      `select id, kind, type, summary, visibility, data, created_at from activity_events
+      `select id, run_id, parent_run_id, conversation_id, session_id, agent_id, attempt,
+              kind, type, summary, visibility, data, created_at
+       from activity_events
        where tenant_id = $1 and id > $2
          and ($3::text is null or run_id = $3)
          and ($4::text is null or conversation_id = $4)
@@ -3785,7 +3819,21 @@ function streamActivityEvents(
     for (const event of events) {
       lastId = Number(event.id);
       reply.raw.write(
-        `id: ${event.id}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`,
+        `id: ${event.id}\nevent: activity\ndata: ${JSON.stringify({
+          id: String(event.id),
+          ...(event.run_id ? { runId: event.run_id } : {}),
+          ...(event.parent_run_id ? { parentRunId: event.parent_run_id } : {}),
+          ...(event.conversation_id ? { conversationId: event.conversation_id } : {}),
+          ...(event.session_id ? { sessionId: event.session_id } : {}),
+          ...(event.agent_id ? { agentId: event.agent_id } : {}),
+          ...(event.attempt !== null ? { attempt: event.attempt } : {}),
+          kind: event.kind,
+          type: event.type,
+          summary: event.summary,
+          visibility: event.visibility,
+          data: event.data,
+          createdAt: event.created_at.toISOString(),
+        })}\n\n`,
       );
     }
   };

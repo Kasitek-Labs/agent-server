@@ -123,7 +123,19 @@
           <p>Create an agent or choose one from the sidebar, then send a message.</p>
         </div>
         <div id="transcript" class="transcript" aria-live="polite"></div>
-        <div id="working" class="working" hidden><span class="working-dot"></span> Working</div>
+        <section id="liveActivity" class="live-activity" hidden aria-live="polite">
+          <div class="live-activity-head">
+            <span class="live-activity-dot" aria-hidden="true"></span>
+            <div class="live-activity-heading">
+              <span id="liveActivityTitle">Working</span>
+              <span id="liveActivityMeta" class="meta"></span>
+            </div>
+            <button id="liveActivityToggle" class="text-button" type="button" aria-expanded="false" hidden>Show steps</button>
+            <button id="liveActivityDetails" class="text-button" type="button">Details</button>
+          </div>
+          <div id="liveActivityCurrent" class="live-activity-current" hidden></div>
+          <div id="liveActivityLanes" class="live-activity-lanes"></div>
+        </section>
       </div>
 
       <div id="approval" class="approval" hidden>
@@ -140,13 +152,13 @@
       <div class="composer-wrap">
         <div class="composer">
           <textarea id="message" rows="1" placeholder="Message Assistant..." aria-label="Message"></textarea>
-          <button id="send" class="send-button" type="button" aria-label="Send">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+          <button id="send" class="send-button" type="button" aria-label="Send" title="Send">
+            <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+            <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"></rect></svg>
           </button>
         </div>
         <div class="composer-meta">
-          <span>Enter to send</span>
-          <button id="cancelRun" class="text-button danger" type="button" hidden>Cancel run</button>
+          <span id="composerHint">Enter to send</span>
         </div>
       </div>
     </main>

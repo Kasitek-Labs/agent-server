@@ -40,7 +40,7 @@ Raw payloads remain in `data` for debugging. `visibility: internal` events (stat
 
 ## Persistence
 
-Events are stored in `activity_events` with tenant, run, conversation, session, agent, attempt, kind, type, summary, visibility, data, and timestamp. Indexes support tenant + run + id and tenant + conversation + id.
+Events are stored in `activity_events` with tenant, run, parent run, conversation, session, agent, attempt, kind, type, summary, visibility, data, and timestamp. `parent_run_id` links delegated child activity to the run that spawned it. Indexes support tenant + run + id, tenant + parent run + id, and tenant + conversation + id.
 
 Knowledge ingestion and search also write `knowledge_events` with knowledge base, document, and job scope. These feed the knowledge event stream and the activity stream.
 
@@ -48,6 +48,7 @@ Knowledge ingestion and search also write `knowledge_events` with knowledge base
 
 - `GET /v1/activity/stream?runId=...` streams activity over SSE.
 - `GET /v1/activity/stream?conversationId=...` streams a conversation.
+- `GET /ui/activity/stream?conversationId=...` streams the same activity for the workspace UI using the HttpOnly UI session.
 - `Last-Event-ID` or `?after=` replays from the last seen event.
 - `GET /v1/runs/{id}/activity` and `GET /v1/conversations/{id}/activity` return persisted history.
 - `GET /v1/knowledge-bases/{id}/events/stream` streams ingestion and search events.

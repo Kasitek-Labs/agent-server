@@ -455,12 +455,40 @@ export class LocalRunExecutor implements RunExecutor {
       }
 
       const citationMode = mainKnowledge.citationMode ?? "document";
+      const childAgents = new Map<string, string>();
+      const childParents = new Map<string, string>();
+      const sessionAgents = new Map<string, string>();
       const onEvent = (event: RunEvent) => {
         if (
           event.type === "run.failed" &&
           /simulated worker crash/i.test(JSON.stringify(event))
         ) {
           return;
+        }
+        if (event.type === "run.delegated") {
+          childAgents.set(event.childRunId, event.childAgentId);
+          childParents.set(event.childRunId, event.parentRunId);
+        }
+        if (event.type === "session.spawned") {
+          sessionAgents.set(event.sessionId, event.agentId);
+          childAgents.set(event.runId, event.agentId);
+        }
+        let activityAgentId = run.agent_id;
+        let activitySessionId: string | undefined;
+        let activityParentRunId: string | undefined;
+        if (event.type === "session.spawned") {
+          activityAgentId = event.agentId;
+          activitySessionId = event.sessionId;
+          activityParentRunId =
+            childParents.get(event.runId) ?? (event.runId === run.id ? undefined : run.id);
+        } else if ("sessionId" in event && typeof event.sessionId === "string") {
+          activitySessionId = event.sessionId;
+          activityAgentId = sessionAgents.get(event.sessionId) ?? activityAgentId;
+          activityParentRunId =
+            childParents.get(event.runId) ?? (event.runId === run.id ? undefined : run.id);
+        } else if (event.runId !== run.id) {
+          activityAgentId = childAgents.get(event.runId) ?? activityAgentId;
+          activityParentRunId = childParents.get(event.runId) ?? run.id;
         }
         let activityEvent = event;
         if (
@@ -479,7 +507,9 @@ export class LocalRunExecutor implements RunExecutor {
         void this.options.knowledge?.recordActivity(activityEvent, {
           tenantId: run.tenant_id,
           conversationId: run.conversation_id,
-          agentId: run.agent_id,
+          agentId: activityAgentId,
+          ...(activitySessionId ? { sessionId: activitySessionId } : {}),
+          ...(activityParentRunId ? { parentRunId: activityParentRunId } : {}),
           ...(claim ? { attempt: claim.attempt } : {}),
         });
         pendingEvents.push(this.projectRunStatus(runId, run.tenant_id, event, claim));

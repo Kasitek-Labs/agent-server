@@ -12,6 +12,7 @@ const state = {
   messages: [],
   run: null,
   runId: null,
+  activity: null,
   oldestSequence: null,
   pollTimer: null,
   activityOpen: false,
@@ -171,8 +172,10 @@ async function signedIn(session) {
   const identity = session.email || session.principalId;
   $("status").textContent = `signed in as ${identity} (${session.role}) in ${session.tenantId}`;
   $("sessionInfo").textContent = `${identity} · ${session.role} · ${session.tenantId}`;
+  document.body.dataset.workspaceReady = "false";
   await bootWorkspace();
   await handleMcpCallback();
+  document.body.dataset.workspaceReady = "true";
 }
 
 async function restoreSession() {
@@ -473,6 +476,8 @@ async function selectConversation(conversationId, { updateLocation = true } = {}
   } else {
     stopPolling();
   }
+  if (state.runId) void startActivityStream(conversationId, state.runId);
+  else resetActivity();
   scrollToBottom();
 }
 
@@ -517,9 +522,12 @@ function renderRun() {
   }
   const active = run && ACTIVE_RUN.includes(run.status);
   const waiting = run && WAITING_RUN.includes(run.status);
-  $("working").hidden = !active;
-  $("cancelRun").hidden = !(active || waiting);
-  $("send").disabled = Boolean(active);
+  const canCancel = Boolean(active || waiting);
+  $("send").classList.toggle("is-stop", canCancel);
+  $("send").setAttribute("aria-label", canCancel ? "Cancel run" : "Send");
+  $("send").title = canCancel ? "Cancel run" : "Send";
+  $("send").disabled = false;
+  $("composerHint").textContent = canCancel ? "Stop to cancel" : "Enter to send";
   $("approval").hidden = !waiting;
   if (!$("approval").hidden) {
     const pending = run?.pending_approval;
@@ -533,6 +541,774 @@ function renderRun() {
   }
   if (run) {
     setStatus(`run ${shortId(run.id)}: ${run.status}`);
+  }
+  renderActivity();
+}
+
+function isRunActive(run = state.run) {
+  return Boolean(run && (ACTIVE_RUN.includes(run.status) || WAITING_RUN.includes(run.status)));
+}
+
+function emptyActivityState() {
+  return {
+    conversationId: null,
+    rootRunId: null,
+    events: [],
+    lanes: new Map(),
+    seen: new Set(),
+    runIds: new Set(),
+    sessionIds: new Set(),
+    sessionByRun: new Map(),
+    cursor: 0,
+    source: null,
+    collapsed: false,
+    expandedRoot: false,
+    expanded: new Set(),
+    lastEventAt: 0,
+    terminal: false,
+    reconnect: false,
+    closeTimer: null,
+  };
+}
+
+function stopActivityStream() {
+  const activity = state.activity;
+  if (!activity) return;
+  if (activity.source) {
+    activity.source.close();
+    activity.source = null;
+  }
+  if (activity.closeTimer) {
+    clearTimeout(activity.closeTimer);
+    activity.closeTimer = null;
+  }
+}
+
+function resetActivity() {
+  stopActivityStream();
+  state.activity = emptyActivityState();
+  $("liveActivity").hidden = true;
+  $("liveActivityLanes").replaceChildren();
+  $("liveActivityCurrent").hidden = true;
+  $("liveActivityToggle").hidden = true;
+}
+
+async function startActivityStream(conversationId, rootRunId) {
+  if (!conversationId || !rootRunId) {
+    resetActivity();
+    return;
+  }
+  stopActivityStream();
+  state.activity = emptyActivityState();
+  state.activity.conversationId = conversationId;
+  state.activity.rootRunId = rootRunId;
+  state.activity.runIds.add(rootRunId);
+  $("liveActivity").hidden = false;
+  $("liveActivityLanes").replaceChildren();
+  $("liveActivityCurrent").hidden = true;
+  renderActivity();
+  try {
+    const history = await api(
+      "GET",
+      `/v1/conversations/${encodeURIComponent(conversationId)}/activity?limit=500`,
+    );
+    const events = history.events || [];
+    for (const event of events) {
+      state.activity.cursor = Math.max(state.activity.cursor, Number(event.id) || 0);
+    }
+    collectActivityTree(events, rootRunId);
+    for (const event of events) ingestActivity(event);
+    renderActivity();
+    const terminal = Boolean(state.run && TERMINAL_RUN.includes(state.run.status));
+    if (terminal) {
+      state.activity.terminal = true;
+      state.activity.collapsed = !state.activity.expandedRoot;
+      renderActivity();
+    }
+    const source = new window.EventSource(
+      `/ui/activity/stream?conversationId=${encodeURIComponent(conversationId)}&after=${state.activity.cursor}`,
+    );
+    state.activity.source = source;
+    source.addEventListener("activity", (message) => {
+      try {
+        ingestActivity(JSON.parse(message.data));
+      } catch {
+        // Ignore malformed activity frames.
+      }
+    });
+    source.addEventListener("open", () => {
+      if (!state.activity) return;
+      state.activity.reconnect = false;
+      renderActivity();
+    });
+    source.addEventListener("error", () => {
+      if (!state.activity) return;
+      state.activity.reconnect = true;
+      renderActivity();
+    });
+    if (terminal && !state.activity.closeTimer) {
+      state.activity.closeTimer = setTimeout(() => stopActivityStream(), 2000);
+    }
+  } catch (error) {
+    setStatus(`activity: ${error.message}`);
+  }
+}
+
+function collectActivityTree(events, rootRunId) {
+  const runIds = state.activity.runIds;
+  const sessionIds = state.activity.sessionIds;
+  runIds.add(rootRunId);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const event of events) {
+      const data = event.data || {};
+      if (
+        event.type === "run.delegated" &&
+        (runIds.has(data.parentRunId) || runIds.has(event.runId)) &&
+        data.childRunId &&
+        !runIds.has(data.childRunId)
+      ) {
+        runIds.add(data.childRunId);
+        changed = true;
+      }
+      if (
+        event.runId &&
+        event.parentRunId &&
+        runIds.has(event.parentRunId) &&
+        !runIds.has(event.runId)
+      ) {
+        runIds.add(event.runId);
+        changed = true;
+      }
+      if (
+        event.type === "session.spawned" &&
+        data.sessionId &&
+        !sessionIds.has(data.sessionId) &&
+        (runIds.has(event.runId) || sessionIds.has(data.parentSessionId))
+      ) {
+        sessionIds.add(data.sessionId);
+        if (event.runId) state.activity.sessionByRun.set(event.runId, data.sessionId);
+        changed = true;
+      }
+      if (
+        event.sessionId &&
+        (runIds.has(event.runId) || sessionIds.has(event.sessionId)) &&
+        !sessionIds.has(event.sessionId)
+      ) {
+        sessionIds.add(event.sessionId);
+        changed = true;
+      }
+    }
+  }
+}
+
+function ingestActivity(event) {
+  const activity = state.activity;
+  if (!activity) return;
+  const id = String(event.id ?? "");
+  if (!id || activity.seen.has(id)) return;
+  activity.seen.add(id);
+  if (event.conversationId && event.conversationId !== activity.conversationId) return;
+  const data = event.data || {};
+  let belongs = Boolean(event.runId && activity.runIds.has(event.runId));
+  if (!event.runId) belongs = true;
+  if (
+    event.parentRunId &&
+    activity.runIds.has(event.parentRunId) &&
+    event.runId
+  ) {
+    activity.runIds.add(event.runId);
+    belongs = true;
+  }
+  if (
+    event.type === "run.delegated" &&
+    (activity.runIds.has(data.parentRunId) || activity.runIds.has(event.runId))
+  ) {
+    if (data.childRunId) activity.runIds.add(data.childRunId);
+    belongs = true;
+  }
+  if (
+    event.type === "session.spawned" &&
+    (activity.runIds.has(event.runId) || activity.sessionIds.has(data.parentSessionId))
+  ) {
+    if (data.sessionId) activity.sessionIds.add(data.sessionId);
+    if (event.runId && data.sessionId) activity.sessionByRun.set(event.runId, data.sessionId);
+    belongs = true;
+  }
+  if (event.sessionId && activity.sessionIds.has(event.sessionId)) belongs = true;
+  if (!belongs) return;
+  activity.events.push(event);
+  applyActivityEvent(event);
+  activity.cursor = Math.max(activity.cursor, Number(id) || 0);
+  activity.lastEventAt = Date.now();
+  if (
+    event.runId === activity.rootRunId &&
+    ["run.completed", "run.failed", "run.cancelled"].includes(event.type)
+  ) {
+    activity.terminal = true;
+    activity.collapsed = !activity.expandedRoot;
+  }
+  renderActivity();
+}
+
+function activityLaneKey(event) {
+  if (event.sessionId) return `session:${event.sessionId}`;
+  const mapped = event.runId ? state.activity.sessionByRun.get(event.runId) : undefined;
+  if (mapped) return `session:${mapped}`;
+  if (event.runId) return `run:${event.runId}`;
+  return `run:${state.activity.rootRunId}`;
+}
+
+function activityParentKey(event) {
+  const data = event.data || {};
+  if (event.sessionId) {
+    if (data.parentSessionId) return `session:${data.parentSessionId}`;
+    if (event.parentRunId) return `run:${event.parentRunId}`;
+    return `run:${state.activity.rootRunId}`;
+  }
+  if (event.runId && event.runId !== state.activity.rootRunId) {
+    return `run:${event.parentRunId || state.activity.rootRunId}`;
+  }
+  return null;
+}
+
+function ensureActivityLane(key, patch) {
+  let lane = state.activity.lanes.get(key);
+  if (!lane) {
+    lane = {
+      key,
+      parentKey: patch.parentKey ?? null,
+      runId: patch.runId,
+      sessionId: patch.sessionId,
+      agentId: patch.agentId,
+      mode: patch.mode,
+      status: "running",
+      startedAt: patch.startedAt,
+      endedAt: null,
+      steps: [],
+      stepByKey: new Map(),
+      error: null,
+    };
+    state.activity.lanes.set(key, lane);
+    return lane;
+  }
+  if (!lane.parentKey && patch.parentKey) lane.parentKey = patch.parentKey;
+  if (patch.agentId) lane.agentId = patch.agentId;
+  if (patch.mode) lane.mode = patch.mode;
+  if (!lane.runId && patch.runId) lane.runId = patch.runId;
+  if (!lane.sessionId && patch.sessionId) lane.sessionId = patch.sessionId;
+  if (!lane.startedAt && patch.startedAt) lane.startedAt = patch.startedAt;
+  return lane;
+}
+
+function addActivityStep(lane, step) {
+  const key = step.key || `${step.type}:${Math.random()}`;
+  const existing = lane.stepByKey.get(key);
+  if (existing) {
+    Object.assign(existing, step, {
+      startedAt: existing.startedAt || step.startedAt,
+    });
+    return existing;
+  }
+  const created = { ...step, key, startedAt: step.startedAt || new Date().toISOString() };
+  lane.stepByKey.set(key, created);
+  lane.steps.push(created);
+  return created;
+}
+
+function applyActivityEvent(event) {
+  const data = event.data || {};
+  const laneKey = activityLaneKey(event);
+  const parentKey = activityParentKey(event);
+  const agentId = event.agentId || data.childAgentId || data.agentId;
+  const lane = ensureActivityLane(laneKey, {
+    parentKey,
+    runId: event.runId,
+    sessionId: event.sessionId,
+    agentId,
+    mode: data.mode,
+    startedAt: event.createdAt,
+  });
+  if (event.type === "run.delegated") {
+    const childKey = `run:${data.childRunId}`;
+    ensureActivityLane(childKey, {
+      parentKey: laneKey,
+      runId: data.childRunId,
+      agentId: data.childAgentId,
+      startedAt: event.createdAt,
+    });
+    addActivityStep(lane, {
+      key: event.id,
+      kind: "child",
+      type: event.type,
+      summary: `Delegated to ${activityAgentName(data.childAgentId)}`,
+      status: "completed",
+      startedAt: event.createdAt,
+    });
+    return;
+  }
+  if (event.type === "session.spawned") {
+    const sessionKey = `session:${data.sessionId}`;
+    const oldKey = `run:${event.runId}`;
+    const oldLane = state.activity.lanes.get(oldKey);
+    const sessionLane = ensureActivityLane(sessionKey, {
+      parentKey: data.parentSessionId
+        ? `session:${data.parentSessionId}`
+        : parentKey || `run:${state.activity.rootRunId}`,
+      runId: event.runId,
+      sessionId: data.sessionId,
+      agentId: data.agentId,
+      mode: data.mode,
+      startedAt: event.createdAt,
+    });
+    if (oldLane && oldLane.key !== sessionKey) {
+      for (const step of oldLane.steps) addActivityStep(sessionLane, step);
+      if (oldLane.startedAt) sessionLane.startedAt = oldLane.startedAt;
+      state.activity.lanes.delete(oldLane.key);
+    }
+    addActivityStep(parentKey ? state.activity.lanes.get(parentKey) || lane : lane, {
+      key: event.id,
+      kind: "child",
+      type: event.type,
+      summary: `Started ${activityAgentName(data.agentId)} session`,
+      status: "completed",
+      startedAt: event.createdAt,
+    });
+    return;
+  }
+  switch (event.type) {
+    case "tool.requested": {
+      const callId = data.callId || event.id;
+      addActivityStep(lane, {
+        key: `tool:${callId}`,
+        kind: "tool",
+        type: event.type,
+        summary: `Calling ${activityToolName(data.toolName)}`,
+        status: "running",
+        toolName: data.toolName,
+        callId,
+        startedAt: event.createdAt,
+      });
+      break;
+    }
+    case "tool.completed": {
+      const callId = data.callId || event.id;
+      const step = lane.stepByKey.get(`tool:${callId}`);
+      const summary = data.isError
+        ? `${activityToolName(data.toolName)} failed`
+        : `${activityToolName(data.toolName)} completed`;
+      if (step) {
+        step.status = data.isError ? "failed" : "completed";
+        step.summary = summary;
+        step.endedAt = event.createdAt;
+        step.durationMs = new Date(event.createdAt).getTime() - new Date(step.startedAt).getTime();
+      } else {
+        addActivityStep(lane, {
+          key: `tool:${callId}`,
+          kind: "tool",
+          type: event.type,
+          summary,
+          status: data.isError ? "failed" : "completed",
+          toolName: data.toolName,
+          callId,
+          startedAt: event.createdAt,
+        });
+      }
+      break;
+    }
+    case "tool.denied":
+    case "tool.timed_out":
+    case "tool.retried": {
+      const callId = data.callId || event.id;
+      const step = lane.stepByKey.get(`tool:${callId}`);
+      const failed = event.type !== "tool.retried";
+      const summary = event.type === "tool.denied"
+        ? `${activityToolName(data.toolName)} denied`
+        : event.type === "tool.timed_out"
+          ? `${activityToolName(data.toolName)} timed out`
+          : `Retrying ${activityToolName(data.toolName)}`;
+      if (step) {
+        step.status = failed ? "failed" : "running";
+        step.summary = summary;
+      } else {
+        addActivityStep(lane, {
+          key: `tool:${callId}`,
+          kind: "tool",
+          type: event.type,
+          summary,
+          status: failed ? "failed" : "running",
+          toolName: data.toolName,
+          callId,
+          startedAt: event.createdAt,
+        });
+      }
+      break;
+    }
+    case "run.waiting":
+      lane.status = "waiting";
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "approval",
+        type: event.type,
+        summary: `Waiting for approval: ${data.pendingApproval?.toolName || "tool"}`,
+        status: "waiting",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "run.completed":
+      lane.status = "completed";
+      lane.endedAt = event.createdAt;
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "run",
+        type: event.type,
+        summary: "Completed",
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "run.failed":
+      lane.status = "failed";
+      lane.error = data.message;
+      lane.endedAt = event.createdAt;
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "run",
+        type: event.type,
+        summary: `Failed: ${data.message || "unknown error"}`,
+        status: "failed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "run.cancelled":
+      lane.status = "cancelled";
+      lane.endedAt = event.createdAt;
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "run",
+        type: event.type,
+        summary: `Cancelled${data.reason ? `: ${data.reason}` : ""}`,
+        status: "cancelled",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "run.handoff":
+      lane.status = "completed";
+      lane.endedAt = event.createdAt;
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Handed off to ${activityAgentName(data.toAgentId)}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "context.retrieval":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "knowledge",
+        type: event.type,
+        summary:
+          Number(data.knowledgeCount) > 0
+            ? `Retrieved ${data.knowledgeCount} knowledge passage${Number(data.knowledgeCount) === 1 ? "" : "s"}`
+            : "No knowledge evidence found",
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "context.retrieval_failed":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "knowledge",
+        type: event.type,
+        summary: `Knowledge retrieval failed${data.reason ? `: ${data.reason}` : ""}`,
+        status: "failed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "session.status": {
+      const status = String(data.status || "running");
+      lane.status = status === "closed" ? "completed" : status;
+      if (["completed", "failed", "cancelled", "closed"].includes(status)) {
+        lane.endedAt = event.createdAt;
+      }
+      break;
+    }
+    case "session.question":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Asked: ${data.message?.content || "question"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+        question: true,
+      });
+      break;
+    case "session.answer":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Answer: ${data.message?.content || "answer"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+        answer: true,
+      });
+      break;
+    case "session.result":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Result: ${data.message?.content || "completed"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "session.error":
+      lane.status = "failed";
+      lane.error = data.message;
+      lane.endedAt = event.createdAt;
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Error: ${data.message || "session failed"}`,
+        status: "failed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "session.handoff":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "child",
+        type: event.type,
+        summary: `Handed off to ${activityAgentName(data.toAgentId)}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "session.closed":
+      lane.status = "completed";
+      lane.endedAt = event.createdAt;
+      break;
+    default:
+      break;
+  }
+}
+
+function activityAgentName(agentId) {
+  const agent = state.agents.find((item) => item.id === agentId);
+  return agent?.name || (agentId ? shortId(agentId) : "Agent");
+}
+
+function activityToolName(raw) {
+  const value = String(raw || "tool");
+  const connection = mcpConnectionForToolName(value);
+  if (!connection) return value;
+  return `${connection.name} · ${value.replace(/^mcp_[a-f0-9]{8}__/i, "")}`;
+}
+
+function activityDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function activityStepIcon(step) {
+  if (step.question) return "?";
+  if (step.answer) return "↩";
+  if (step.kind === "tool") return "⚙";
+  if (step.kind === "knowledge") return "▤";
+  if (step.kind === "child") return "↳";
+  if (step.kind === "approval") return "!";
+  if (step.kind === "run") return "●";
+  return "•";
+}
+
+function activityChildren(parentKey) {
+  return [...state.activity.lanes.values()]
+    .filter((lane) => lane.parentKey === parentKey)
+    .sort((left, right) => String(left.startedAt).localeCompare(String(right.startedAt)));
+}
+
+function activityCurrentStep(lanes) {
+  const steps = [];
+  for (const lane of lanes) {
+    for (const step of lane.steps) {
+      if (step.status === "running" || step.status === "waiting") steps.push(step);
+    }
+  }
+  steps.sort((left, right) => String(left.startedAt).localeCompare(String(right.startedAt)));
+  return steps.at(-1);
+}
+
+function renderActivityStep(step, container) {
+  const row = document.createElement("div");
+  row.className = `activity-step ${step.status || "completed"}`;
+  const icon = document.createElement("span");
+  icon.className = "activity-step-icon";
+  icon.textContent = activityStepIcon(step);
+  const text = document.createElement("span");
+  text.className = "activity-step-text";
+  if (step.question) text.classList.add("activity-step-question");
+  if (step.answer) text.classList.add("activity-step-answer");
+  text.textContent = step.summary;
+  const duration = document.createElement("span");
+  duration.className = "activity-step-duration";
+  const started = step.startedAt ? new Date(step.startedAt).getTime() : 0;
+  const ended = step.endedAt ? new Date(step.endedAt).getTime() : 0;
+  if (step.durationMs) duration.textContent = activityDuration(step.durationMs);
+  else if (started && ended) duration.textContent = activityDuration(ended - started);
+  row.append(icon, text, duration);
+  container.append(row);
+}
+
+function renderActivityLane(lane, container, depth) {
+  if (depth > 8) return;
+  const expanded =
+    lane.status === "running" ||
+    lane.status === "waiting" ||
+    state.activity.expanded.has(lane.key);
+  const wrap = document.createElement("div");
+  wrap.className = "activity-lane";
+  wrap.classList.toggle("expanded", expanded);
+  const header = document.createElement("button");
+  header.type = "button";
+  header.className = "activity-lane-header";
+  header.setAttribute("aria-expanded", String(expanded));
+  const mark = document.createElement("span");
+  mark.className = "activity-lane-mark";
+  mark.textContent = activityAgentName(lane.agentId).slice(0, 1).toUpperCase();
+  const name = document.createElement("span");
+  name.className = "activity-lane-name";
+  name.textContent = activityAgentName(lane.agentId);
+  header.append(mark, name);
+  if (lane.mode) {
+    const mode = document.createElement("span");
+    mode.className = "activity-lane-mode";
+    mode.textContent = lane.mode;
+    header.append(mode);
+  }
+  const status = document.createElement("span");
+  status.className = `activity-lane-status ${lane.status}`;
+  status.textContent = lane.status;
+  header.append(status);
+  const started = lane.startedAt ? new Date(lane.startedAt).getTime() : 0;
+  const ended = lane.endedAt ? new Date(lane.endedAt).getTime() : 0;
+  if (started && (ended || lane.status === "running" || lane.status === "waiting")) {
+    const duration = document.createElement("span");
+    duration.className = "activity-lane-duration";
+    duration.textContent = activityDuration((ended || Date.now()) - started);
+    header.append(duration);
+  }
+  const chevron = document.createElement("span");
+  chevron.className = "activity-lane-chevron";
+  chevron.textContent = "›";
+  header.append(chevron);
+  header.addEventListener("click", () => {
+    if (state.activity.expanded.has(lane.key)) state.activity.expanded.delete(lane.key);
+    else state.activity.expanded.add(lane.key);
+    renderActivity();
+  });
+  wrap.append(header);
+  const steps = document.createElement("div");
+  steps.className = "activity-lane-steps";
+  for (const step of lane.steps) renderActivityStep(step, steps);
+  wrap.append(steps);
+  const children = document.createElement("div");
+  children.className = "activity-lane-children";
+  for (const child of activityChildren(lane.key)) renderActivityLane(child, children, depth + 1);
+  wrap.append(children);
+  container.append(wrap);
+}
+
+function renderActivity() {
+  const activity = state.activity;
+  const card = $("liveActivity");
+  if (!activity || !activity.rootRunId) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const rootKey = `run:${activity.rootRunId}`;
+  const root = ensureActivityLane(rootKey, {
+    runId: activity.rootRunId,
+    startedAt: activity.events[0]?.createdAt || new Date().toISOString(),
+  });
+  const lanes = [...activity.lanes.values()];
+  const runningLanes = lanes.filter(
+    (lane) => lane.status === "running" || lane.status === "waiting",
+  );
+  const active = runningLanes.length > 0;
+  const firstEventAt = activity.events[0]?.createdAt;
+  const lastEventAt = activity.events.at(-1)?.createdAt;
+  if (firstEventAt) {
+    const first = new Date(firstEventAt).getTime();
+    const started = root.startedAt ? new Date(root.startedAt).getTime() : 0;
+    if (!started || first < started) root.startedAt = firstEventAt;
+  }
+  if (!active && lastEventAt) {
+    const last = new Date(lastEventAt).getTime();
+    const ended = root.endedAt ? new Date(root.endedAt).getTime() : 0;
+    if (!ended || last > ended) root.endedAt = lastEventAt;
+  }
+  if (active) activity.collapsed = false;
+  else if (!activity.expandedRoot) activity.collapsed = true;
+  const failed = root.status === "failed";
+  const cancelled = root.status === "cancelled";
+  card.classList.toggle("is-complete", !active && !failed && !cancelled);
+  card.classList.toggle("is-failed", failed);
+  card.classList.toggle("is-cancelled", cancelled);
+  const started = root.startedAt ? new Date(root.startedAt).getTime() : 0;
+  const ended = root.endedAt ? new Date(root.endedAt).getTime() : active ? Date.now() : 0;
+  const duration = started && ended ? activityDuration(ended - started) : "";
+  const title = active
+    ? runningLanes.some((lane) => lane.status === "waiting")
+      ? "Waiting for approval"
+      : "Working"
+    : failed
+      ? "Run failed"
+      : cancelled
+        ? "Run cancelled"
+        : duration
+          ? `Worked for ${duration}`
+          : "Completed";
+  $("liveActivityTitle").textContent = title;
+  const stepCount = lanes.reduce((count, lane) => count + lane.steps.length, 0);
+  const childCount = lanes.filter((lane) => lane.parentKey && lane.key !== rootKey).length;
+  const meta = [
+    stepCount ? `${stepCount} step${stepCount === 1 ? "" : "s"}` : "",
+    childCount ? `${childCount} subagent${childCount === 1 ? "" : "s"}` : "",
+    activity.reconnect ? "reconnecting…" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  $("liveActivityMeta").textContent = meta;
+  const current = activityCurrentStep(runningLanes);
+  $("liveActivityCurrent").hidden = !active;
+  $("liveActivityCurrent").textContent = active
+    ? current?.summary || "Thinking…"
+    : "";
+  const hasSteps = stepCount > 0;
+  $("liveActivityToggle").hidden = !hasSteps;
+  $("liveActivityToggle").textContent = activity.collapsed ? "Show steps" : "Hide steps";
+  $("liveActivityToggle").setAttribute("aria-expanded", String(!activity.collapsed));
+  const container = $("liveActivityLanes");
+  container.replaceChildren();
+  if (!activity.collapsed) {
+    for (const step of root.steps) renderActivityStep(step, container);
+    for (const child of activityChildren(rootKey)) renderActivityLane(child, container, 1);
+  }
+  if (active) {
+    const chat = $("chatScroll");
+    if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120) scrollToBottom();
+    container.scrollTop = container.scrollHeight;
   }
 }
 
@@ -596,6 +1372,14 @@ async function pollRunOnce() {
   if (state.activityOpen) await loadActivity({ quiet: true });
   if (TERMINAL_RUN.includes(payload.run.status)) {
     stopPolling();
+    if (state.activity) {
+      state.activity.terminal = true;
+      state.activity.collapsed = !state.activity.expandedRoot;
+      renderActivity();
+      if (state.activity.source) {
+        state.activity.closeTimer = setTimeout(() => stopActivityStream(), 1500);
+      }
+    }
     await loadConversations();
   }
 }
@@ -630,6 +1414,7 @@ async function newConversation() {
 }
 
 async function sendMessage() {
+  if (isRunActive()) return;
   const content = $("message").value.trim();
   if (!content) return;
   state.mcpReconnectNotified = false;
@@ -650,6 +1435,7 @@ async function sendMessage() {
     renderRun();
     setStatus(`run ${shortId(result.runId)}: ${state.run.status}`);
     await refreshConversation({ scroll: true });
+    void startActivityStream(state.conversation.id, result.runId);
     if (TERMINAL_RUN.includes(state.run.status)) {
       await loadActivity({ quiet: true });
       await loadConversations();
@@ -681,6 +1467,12 @@ async function cancelRun() {
   if (!state.runId) return;
   try {
     await api("POST", `/v1/runs/${state.runId}/cancel`, { reason: "Cancelled in the workspace" });
+    if (state.activity) {
+      state.activity.terminal = true;
+      state.activity.collapsed = true;
+      state.activity.expandedRoot = false;
+      renderActivity();
+    }
     await pollRunOnce();
     setStatus(`run ${shortId(state.runId)}: cancelled`);
   } catch (error) {
@@ -3327,7 +4119,10 @@ function bindEvents() {
   $("agentMenu").addEventListener("click", () => {
     if (window.innerWidth <= 980) document.body.classList.toggle("sidebar-open");
   });
-  $("send").addEventListener("click", sendMessage);
+  $("send").addEventListener("click", () => {
+    if (isRunActive()) void cancelRun();
+    else void sendMessage();
+  });
   $("message").addEventListener("input", autosize);
   $("message").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -3338,10 +4133,16 @@ function bindEvents() {
   $("loadOlder").addEventListener("click", () => loadOlder().catch((error) => toast(error.message)));
   $("approve").addEventListener("click", () => decide(true));
   $("deny").addEventListener("click", () => decide(false));
-  $("cancelRun").addEventListener("click", cancelRun);
   $("refresh").addEventListener("click", refresh);
   $("runChip").addEventListener("click", openActivity);
   $("activityClose").addEventListener("click", closeActivity);
+  $("liveActivityDetails").addEventListener("click", () => void openActivity());
+  $("liveActivityToggle").addEventListener("click", () => {
+    if (!state.activity) return;
+    state.activity.collapsed = !state.activity.collapsed;
+    state.activity.expandedRoot = !state.activity.collapsed;
+    renderActivity();
+  });
   $("openSystem").addEventListener("click", () => openSystem());
   $("systemClose").addEventListener("click", closeSystem);
   $("loadIds").addEventListener("click", loadIds);

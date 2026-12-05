@@ -1843,3 +1843,247 @@ body { font-size: 14px; }
     justify-content: flex-start;
   }
 }
+
+/* Live activity */
+.send-button .stop-icon { display: none; }
+.send-button.is-stop .send-icon { display: none; }
+.send-button.is-stop .stop-icon { display: block; }
+.send-button.is-stop { background: #2f2f2f; }
+.send-button.is-stop:hover { background: #1f1f1f; }
+
+.live-activity {
+  width: 100%;
+  max-width: 980px;
+  margin: 16px auto 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft-2);
+  font-size: 13px;
+}
+
+.live-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-activity-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #777;
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+.live-activity.is-complete .live-activity-dot {
+  animation: none;
+  opacity: .55;
+}
+
+.live-activity.is-failed .live-activity-dot,
+.live-activity.is-cancelled .live-activity-dot {
+  background: var(--danger);
+  animation: none;
+  opacity: 1;
+}
+
+.live-activity-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+#liveActivityTitle {
+  font-weight: 600;
+}
+
+.live-activity-head .text-button {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.live-activity-current {
+  margin: 8px 0 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.live-activity-lanes {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-left: 16px;
+}
+
+.live-activity-lanes:empty {
+  display: none;
+}
+
+.activity-lane {
+  display: grid;
+  gap: 4px;
+}
+
+.activity-lane-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.activity-lane-header:hover {
+  color: var(--ink);
+}
+
+.activity-lane-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: white;
+  border: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.activity-lane-name {
+  font-weight: 600;
+}
+
+.activity-lane-mode {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: white;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.activity-lane-status {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.activity-lane-status.running,
+.activity-lane-status.waiting {
+  color: #9a5b00;
+}
+
+.activity-lane-status.failed {
+  color: var(--danger);
+}
+
+.activity-lane-status.completed {
+  color: #1f7a43;
+}
+
+.activity-lane-duration {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.activity-lane-chevron {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  transition: transform .15s;
+}
+
+.activity-lane.expanded > .activity-lane-header .activity-lane-chevron {
+  transform: rotate(90deg);
+}
+
+.activity-lane-steps {
+  display: grid;
+  gap: 3px;
+  margin-left: 9px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+
+.activity-lane:not(.expanded) > .activity-lane-steps,
+.activity-lane:not(.expanded) > .activity-lane-children {
+  display: none;
+}
+
+.activity-lane-children {
+  display: grid;
+  gap: 4px;
+  margin-left: 9px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+
+.activity-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.activity-step-icon {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 11px;
+}
+
+.activity-step.running .activity-step-icon {
+  color: #9a5b00;
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+.activity-step.failed .activity-step-icon {
+  color: var(--danger);
+}
+
+.activity-step-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-step-duration {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.activity-step-question {
+  color: var(--ink);
+}
+
+.activity-step-answer {
+  color: var(--ink);
+}
+
+@media (max-width: 700px) {
+  .live-activity {
+    margin-top: 12px;
+  }
+
+  .live-activity-lanes {
+    max-height: 200px;
+  }
+}

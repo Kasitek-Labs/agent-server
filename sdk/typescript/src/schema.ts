@@ -5881,6 +5881,8 @@ export interface components {
             data?: Record<string, never>;
             /** Format: date-time */
             createdAt?: string;
+            parentRunId?: string;
+            attempt?: number;
         } & {
             [key: string]: unknown;
         };

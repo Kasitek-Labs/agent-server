@@ -504,6 +504,12 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "parentRunId": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer"
           }
         },
         "required": [

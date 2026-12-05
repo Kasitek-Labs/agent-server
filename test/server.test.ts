@@ -799,12 +799,13 @@ describe("agent server", () => {
       await page.fill("#runIdInput", second.body.runId);
       await page.click("#loadIds");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
-      await page.click("#cancelRun");
+      expect(await page.getAttribute("#send", "class")).toContain("is-stop");
+      await page.click("#send");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("cancelled"), null, { timeout: 15000 });
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 30_000);
 
   it("renders a specialist session tree in the UI", async () => {
     await start([{ content: "tree child result" }]);
@@ -1988,5 +1989,26 @@ describe("agent server", () => {
     expect(tree.body.sessions.length).toBeGreaterThan(0);
     const conversation = await request("GET", `/v1/conversations/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("parent result");
+
+    const activity = await request("GET", `/v1/conversations/${conversationId}/activity?limit=200`);
+    const spawned = activity.body.events.find(
+      (event: { type: string }) => event.type === "session.spawned",
+    );
+    expect(spawned).toBeTruthy();
+    expect(spawned.agentId).toBe(worker.agentId);
+    expect(spawned.parentRunId).toBeTruthy();
+    const childRunId = spawned.runId as string;
+    const childEvents = activity.body.events.filter(
+      (event: { runId?: string }) => event.runId === childRunId,
+    );
+    expect(childEvents.length).toBeGreaterThan(0);
+    expect(
+      childEvents.every(
+        (event: { parentRunId?: string }) => event.parentRunId === spawned.parentRunId,
+      ),
+    ).toBe(true);
+    expect(
+      childEvents.some((event: { agentId?: string }) => event.agentId === worker.agentId),
+    ).toBe(true);
   });
 });

@@ -207,9 +207,11 @@ export interface ActivityEvent {
   summary: string;
   visibility: "user" | "internal";
   runId?: string;
+  parentRunId?: string;
   conversationId?: string;
   sessionId?: string;
   agentId?: string;
+  attempt?: number;
   data?: Record<string, unknown>;
   createdAt: string;
 }
