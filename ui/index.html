@@ -412,11 +412,8 @@
               <thead>
                 <tr>
                   <th class="knowledge-check-cell"><span class="sr-only">Select</span></th>
-                  <th>Name</th>
-                  <th>Documents</th>
-                  <th>Chunks</th>
+                  <th>Collection</th>
                   <th>Status</th>
-                  <th>Updated</th>
                   <th class="knowledge-actions-cell"><span class="sr-only">Actions</span></th>
                 </tr>
               </thead>
@@ -451,7 +448,22 @@
           </div>
           <button id="changeUploadKnowledgeDestination" class="btn secondary" type="button">Change</button>
         </div>
-        <label class="field"><span>Files</span><input id="uploadKnowledgeFile" type="file" multiple accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" /></label>
+        <div class="knowledge-source-tabs" role="tablist" aria-label="Document source">
+          <button id="uploadSourceFilesTab" class="knowledge-source-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="uploadSourceFilesPanel">Upload files</button>
+          <button id="uploadSourceTextTab" class="knowledge-source-tab" type="button" role="tab" aria-selected="false" aria-controls="uploadSourceTextPanel">Paste text</button>
+        </div>
+        <div id="uploadSourceFilesPanel" role="tabpanel" aria-labelledby="uploadSourceFilesTab">
+          <label class="knowledge-file-drop" id="uploadKnowledgeDropZone" for="uploadKnowledgeFile">
+            <input id="uploadKnowledgeFile" class="sr-only" type="file" multiple accept=".pdf,.docx,.pptx,.md,.markdown,.html,.htm,.txt,.csv,.json,.eml,.xml,.yaml,.yml,.png,.jpg,.jpeg,.tiff,.webp" />
+            <span class="knowledge-file-drop-title">Drop files here or <span class="knowledge-file-browse">browse</span></span>
+            <span class="meta">PDF, Word, Markdown, text, CSV, images, and more</span>
+          </label>
+          <div id="uploadKnowledgeFileList" class="knowledge-file-list"></div>
+        </div>
+        <div id="uploadSourceTextPanel" role="tabpanel" aria-labelledby="uploadSourceTextTab" hidden>
+          <label class="field"><span>Name <span class="field-optional">optional</span></span><input id="uploadKnowledgeTextTitle" placeholder="Refund policy" autocomplete="off" /></label>
+          <label class="field"><span>Text</span><textarea id="uploadKnowledgeText" rows="8" placeholder="Paste a policy, note, or any body of text…"></textarea></label>
+        </div>
         <div id="uploadKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
       </div>
       <div class="dialog-foot">

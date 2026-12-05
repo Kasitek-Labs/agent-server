@@ -32,6 +32,7 @@ const state = {
   previewKnowledgeBaseId: null,
   collectionPickerMode: "attach",
   uploadDestinationId: null,
+  uploadSourceMode: "files",
   createCollectionReturnTo: "attach",
 };
 
@@ -806,6 +807,11 @@ function defaultBadge() {
   return span;
 }
 
+function countLabel(count, noun) {
+  const value = Number(count) || 0;
+  return `${value} ${noun}${value === 1 ? "" : "s"}`;
+}
+
 function renderAgentKnowledgeChoices() {
   const container = $("agentKnowledgeList");
   container.replaceChildren();
@@ -829,7 +835,9 @@ function renderAgentKnowledgeChoices() {
     meta.className = "meta";
     meta.append(
       knowledgeStatusBadge(kb),
-      document.createTextNode(` · ${kb.document_count ?? 0} documents · ${kb.chunk_count ?? 0} chunks`),
+      document.createTextNode(
+        ` · ${countLabel(kb.document_count, "document")} · ${countLabel(kb.chunk_count, "chunk")}`,
+      ),
     );
     text.append(name, meta);
     const actions = document.createElement("div");
@@ -907,7 +915,7 @@ function renderAttachKnowledgeTable() {
   if (rows.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 4;
     td.className = "knowledge-empty-row";
     td.textContent = "No collections match that search.";
     tr.append(td);
@@ -947,19 +955,22 @@ function renderAttachKnowledgeTable() {
     nameCell.append(name);
     if (kb.description) {
       const description = document.createElement("div");
-      description.className = "meta";
+      description.className = "meta knowledge-description";
       description.textContent = kb.description;
       nameCell.append(description);
     }
-    const documentsCell = document.createElement("td");
-    documentsCell.textContent = String(kb.document_count ?? 0);
-    const chunksCell = document.createElement("td");
-    chunksCell.textContent = String(kb.chunk_count ?? 0);
+    const updated = relativeTime(kb.updated_at);
+    const details = [
+      countLabel(kb.document_count, "document"),
+      countLabel(kb.chunk_count, "chunk"),
+    ];
+    if (updated) details.push(updated === "just now" ? "updated just now" : `updated ${updated} ago`);
+    const detailsLine = document.createElement("div");
+    detailsLine.className = "meta knowledge-collection-meta";
+    detailsLine.textContent = details.join(" · ");
+    nameCell.append(detailsLine);
     const statusCell = document.createElement("td");
     statusCell.append(knowledgeStatusBadge(kb));
-    const updatedCell = document.createElement("td");
-    updatedCell.className = "meta";
-    updatedCell.textContent = relativeTime(kb.updated_at) || "—";
     const actionsCell = document.createElement("td");
     actionsCell.className = "knowledge-actions-cell";
     const preview = document.createElement("button");
@@ -968,7 +979,7 @@ function renderAttachKnowledgeTable() {
     preview.textContent = "Preview";
     preview.addEventListener("click", () => openKnowledgePreview(kb.id));
     actionsCell.append(preview);
-    tr.append(checkCell, nameCell, documentsCell, chunksCell, statusCell, updatedCell, actionsCell);
+    tr.append(checkCell, nameCell, statusCell, actionsCell);
     tbody.append(tr);
   }
   updateAttachKnowledgeFooter();
@@ -1114,8 +1125,82 @@ function renderUploadDestination() {
   const kb = state.knowledgeBases.find((entry) => entry.id === state.uploadDestinationId);
   $("uploadKnowledgeDestinationName").textContent = kb?.name || "No collection selected";
   $("uploadKnowledgeDestinationMeta").textContent = kb
-    ? `${kb.is_default ? "Default collection" : "Collection"} · ${kb.document_count ?? 0} documents`
+    ? `${kb.is_default ? "Default collection" : "Collection"} · ${countLabel(kb.document_count, "document")}`
     : "Choose a collection before adding documents.";
+}
+
+function setUploadSourceMode(mode) {
+  state.uploadSourceMode = mode;
+  const filesActive = mode === "files";
+  $("uploadSourceFilesTab").classList.toggle("is-active", filesActive);
+  $("uploadSourceFilesTab").setAttribute("aria-selected", String(filesActive));
+  $("uploadSourceTextTab").classList.toggle("is-active", !filesActive);
+  $("uploadSourceTextTab").setAttribute("aria-selected", String(!filesActive));
+  $("uploadSourceFilesPanel").hidden = !filesActive;
+  $("uploadSourceTextPanel").hidden = filesActive;
+  $("uploadKnowledgeSubmit").textContent = filesActive ? "Add documents" : "Add text";
+}
+
+function textDocumentFilename(title) {
+  const base = String(title || "Pasted text")
+    .replace(/[^a-z0-9 _-]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return `${base || "Pasted text"}.txt`;
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) {
+    const kb = value / 1024;
+    return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderUploadFileList() {
+  const list = $("uploadKnowledgeFileList");
+  list.replaceChildren();
+  const files = [...($("uploadKnowledgeFile").files || [])];
+  for (const file of files) {
+    const row = document.createElement("div");
+    row.className = "knowledge-file-item";
+    const name = document.createElement("span");
+    name.className = "knowledge-file-name";
+    name.textContent = file.name;
+    const size = document.createElement("span");
+    size.className = "meta";
+    size.textContent = formatBytes(file.size);
+    row.append(name, size);
+    list.append(row);
+  }
+}
+
+function bindUploadDropZone() {
+  const zone = $("uploadKnowledgeDropZone");
+  const input = $("uploadKnowledgeFile");
+  input.addEventListener("change", renderUploadFileList);
+  zone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    zone.classList.add("is-dragging");
+  });
+  zone.addEventListener("dragleave", () => zone.classList.remove("is-dragging"));
+  zone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    zone.classList.remove("is-dragging");
+    const dropped = [...(event.dataTransfer?.files || [])];
+    if (dropped.length === 0) return;
+    try {
+      const transfer = new window.DataTransfer();
+      for (const file of dropped) transfer.items.add(file);
+      input.files = transfer.files;
+      renderUploadFileList();
+    } catch {
+      // Fall back to the file picker if drag and drop is unavailable.
+    }
+  });
 }
 
 async function openUploadKnowledgeDialog() {
@@ -1127,7 +1212,11 @@ async function openUploadKnowledgeDialog() {
       attached.length === 1 ? attached[0] : fallback.id;
     renderUploadDestination();
     $("uploadKnowledgeFile").value = "";
+    renderUploadFileList();
+    $("uploadKnowledgeTextTitle").value = "";
+    $("uploadKnowledgeText").value = "";
     $("uploadKnowledgeStatus").textContent = "";
+    setUploadSourceMode("files");
     openDialog("uploadKnowledgeDialog");
   } catch (error) {
     setAgentKnowledgeStatus(error.message);
@@ -1179,10 +1268,22 @@ async function uploadFileToKnowledgeBase(kbId, file, statusElement) {
 
 async function uploadKnowledgeFromDialog(event) {
   event?.preventDefault();
-  const files = [...($("uploadKnowledgeFile").files || [])];
-  if (files.length === 0) {
-    $("uploadKnowledgeStatus").textContent = "Choose at least one file.";
-    return;
+  const mode = state.uploadSourceMode;
+  let files;
+  if (mode === "text") {
+    const text = $("uploadKnowledgeText").value.trim();
+    if (!text) {
+      $("uploadKnowledgeStatus").textContent = "Paste some text first.";
+      return;
+    }
+    const title = $("uploadKnowledgeTextTitle").value.trim();
+    files = [new window.File([text], textDocumentFilename(title), { type: "text/plain" })];
+  } else {
+    files = [...($("uploadKnowledgeFile").files || [])];
+    if (files.length === 0) {
+      $("uploadKnowledgeStatus").textContent = "Choose at least one file.";
+      return;
+    }
   }
   try {
     if (!state.uploadDestinationId) {
@@ -2441,6 +2542,8 @@ function bindEvents() {
   $("attachKnowledgeCancel").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
   $("attachKnowledgeClose").addEventListener("click", () => closeDialog("attachKnowledgeDialog"));
   $("uploadKnowledgeForm").addEventListener("submit", uploadKnowledgeFromDialog);
+  $("uploadSourceFilesTab").addEventListener("click", () => setUploadSourceMode("files"));
+  $("uploadSourceTextTab").addEventListener("click", () => setUploadSourceMode("text"));
   $("uploadKnowledgeCancel").addEventListener("click", () => closeDialog("uploadKnowledgeDialog"));
   $("uploadKnowledgeClose").addEventListener("click", () => closeDialog("uploadKnowledgeDialog"));
   $("attachKnowledgeButton").addEventListener("click", () => attachKnowledgeToAgent());
@@ -2522,6 +2625,7 @@ function bindEvents() {
   $("agentDialogClose").addEventListener("click", closeAgentDialog);
   $("agentDialogCancel").addEventListener("click", closeAgentDialog);
   $("agentDialog").addEventListener("close", () => {});
+  bindUploadDropZone();
 }
 
 bindEvents();

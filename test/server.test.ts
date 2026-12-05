@@ -1246,6 +1246,45 @@ describe("agent server", () => {
         null,
         { timeout: 15000 },
       );
+      await page.click("#openUploadKnowledge");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#uploadSourceTextTab");
+      expect(await page.isVisible("#uploadSourceTextPanel")).toBe(true);
+      await page.fill("#uploadKnowledgeTextTitle", "Pasted policy");
+      await page.fill(
+        "#uploadKnowledgeText",
+        "Pasted policy: refunds are reviewed within 14 days.",
+      );
+      await page.click("#uploadKnowledgeSubmit");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Uploading"),
+        null,
+        { timeout: 15000 },
+      );
+      let pastedJob: { id: string } | undefined;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        pastedJob = await db.one<{ id: string }>(
+          `select j.id from knowledge_jobs j
+           join knowledge_documents d on d.id = j.document_id
+           where d.filename = 'Pasted policy.txt'
+           order by j.created_at desc limit 1`,
+        );
+        if (pastedJob) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(pastedJob).toBeTruthy();
+      await (app as unknown as { knowledge: { processJob(id: string): Promise<boolean> } }).knowledge.processJob(
+        pastedJob!.id,
+      );
+      await page.waitForFunction(
+        () => !document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
       await page.click("#openAttachKnowledge");
       await page.waitForSelector("#attachKnowledgeTable tr");
       await page.fill("#attachKnowledgeSearch", "General");
@@ -1274,6 +1313,9 @@ describe("agent server", () => {
       expect(agentDetail.body.versions[0].config.knowledgeBaseIds).toHaveLength(1);
       const documents = await request("GET", `/v1/knowledge-bases/${agentDetail.body.versions[0].config.knowledgeBaseIds[0]}/documents`);
       expect(documents.body.documents[0].status).toBe("ready");
+      expect(
+        documents.body.documents.some((doc: { filename: string }) => doc.filename === "Pasted policy.txt"),
+      ).toBe(true);
       await page.click("#newConversation");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("conversation"), null, { timeout: 15000 });
       await page.fill("#message", "hello ui");
@@ -1300,7 +1342,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 30_000);
 
   it("registers and signs in a user through the workspace UI", async () => {
     await start([], { registrationMode: "open" });
