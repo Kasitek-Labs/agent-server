@@ -319,7 +319,19 @@
         <button id="providerClose" class="icon-button" type="button" aria-label="Close">×</button>
       </div>
       <div class="dialog-body">
-        <label class="field"><span>Provider</span><select id="providerPreset"></select></label>
+        <div class="field provider-picker-field">
+          <span>Provider</span>
+          <div class="provider-picker">
+            <button id="providerSelectButton" class="provider-select-button" type="button" aria-haspopup="listbox" aria-expanded="false">
+              <span id="providerSelectLabel">Choose provider</span>
+              <span class="provider-select-chevron">⌄</span>
+            </button>
+            <div id="providerSelectMenu" class="provider-select-menu" hidden>
+              <input id="providerSearch" class="provider-search" placeholder="Search providers" autocomplete="off" />
+              <div id="providerOptions" class="provider-options" role="listbox"></div>
+            </div>
+          </div>
+        </div>
         <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Paste the provider API key" /></label>
         <details id="providerAdvanced" class="provider-advanced">
           <summary>Advanced</summary>

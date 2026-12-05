@@ -23,6 +23,7 @@ const state = {
   inviteToken: null,
   provider: null,
   providerPresets: [],
+  selectedProviderId: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -993,7 +994,8 @@ async function loadProvider() {
       $("providerEndpointText").textContent = payload.provider.baseUrl;
       $("providerProtocolText").textContent = payload.provider.protocol;
       $("providerKeyText").textContent = payload.provider.hasApiKey ? "Saved" : "Missing";
-      $("providerPreset").value = payload.provider.provider;
+      state.selectedProviderId = payload.provider.provider;
+      updateProviderLabel();
       $("providerBaseUrl").value = payload.provider.baseUrl;
     } else {
       $("providerEmpty").hidden = false;
@@ -1005,20 +1007,91 @@ async function loadProvider() {
   }
 }
 
-function renderProviderPresets() {
-  const select = $("providerPreset");
-  if (select.options.length > 0) return;
-  const presets = [...(state.providerPresets || [])].sort((a, b) => a.name.localeCompare(b.name));
-  for (const preset of presets) {
-    const option = document.createElement("option");
-    option.value = preset.id;
-    option.textContent = preset.apiKeyOptional ? `${preset.name} (key optional)` : preset.name;
-    select.appendChild(option);
+function providerDisplayName(id) {
+  return state.providerPresets.find((preset) => preset.id === id)?.name || "";
+}
+
+function updateProviderLabel() {
+  $("providerSelectLabel").textContent =
+    providerDisplayName(state.selectedProviderId) || "Choose provider";
+}
+
+function renderProviderPresets(filter = "") {
+  const container = $("providerOptions");
+  container.innerHTML = "";
+  const query = filter.trim().toLowerCase();
+  const presets = (state.providerPresets || []).filter(
+    (preset) =>
+      !query ||
+      preset.name.toLowerCase().includes(query) ||
+      preset.id.toLowerCase().includes(query) ||
+      preset.protocol.toLowerCase().includes(query),
+  );
+  const common = ["openai", "anthropic", "google", "openrouter", "opencode", "custom"];
+  const commonPresets = presets.filter((preset) => common.includes(preset.id));
+  const otherPresets = presets.filter((preset) => !common.includes(preset.id));
+  if (commonPresets.length > 0) {
+    const group = document.createElement("div");
+    group.className = "provider-option-group";
+    group.textContent = "Common";
+    container.appendChild(group);
+  }
+  const append = (preset) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "provider-option" + (preset.id === state.selectedProviderId ? " active" : "");
+    button.dataset.providerId = preset.id;
+    const name = document.createElement("span");
+    name.className = "provider-option-name";
+    name.textContent = preset.apiKeyOptional ? `${preset.name} (key optional)` : preset.name;
+    const protocol = document.createElement("small");
+    protocol.textContent = preset.protocol;
+    button.append(name, protocol);
+    button.addEventListener("click", () => {
+      state.selectedProviderId = preset.id;
+      $("providerBaseUrl").value = "";
+      $("providerAdvanced").open = preset.id === "custom";
+      updateProviderLabel();
+      closeProviderMenu();
+    });
+    container.appendChild(button);
+  };
+  commonPresets.forEach(append);
+  if (otherPresets.length > 0) {
+    const group = document.createElement("div");
+    group.className = "provider-option-group";
+    group.textContent = query ? "More" : "All providers";
+    container.appendChild(group);
+    otherPresets.forEach(append);
+  }
+  if (presets.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted-text";
+    empty.textContent = "No matching providers.";
+    container.appendChild(empty);
   }
 }
 
+function openProviderMenu() {
+  $("providerSelectMenu").hidden = false;
+  $("providerSelectButton").setAttribute("aria-expanded", "true");
+  $("providerSearch").value = "";
+  renderProviderPresets();
+  setTimeout(() => $("providerSearch").focus(), 10);
+}
+
+function closeProviderMenu() {
+  $("providerSelectMenu").hidden = true;
+  $("providerSelectButton").setAttribute("aria-expanded", "false");
+}
+
+function toggleProviderMenu() {
+  if ($("providerSelectMenu").hidden) openProviderMenu();
+  else closeProviderMenu();
+}
+
 function selectedProviderKind() {
-  return $("providerPreset").value;
+  return state.selectedProviderId;
 }
 
 function providerDefaults(kind) {
@@ -1308,12 +1381,14 @@ function closeDialog(id) {
 async function openProviderDialog() {
   if (state.providerPresets.length === 0) await loadProvider();
   renderProviderPresets();
-  const kind = state.provider?.provider || state.providerPresets[0]?.id || "";
-  $("providerPreset").value = kind;
+  const kind = state.provider?.provider || "openai";
+  state.selectedProviderId = kind;
+  updateProviderLabel();
   $("providerBaseUrl").value = state.provider?.baseUrl || "";
   $("providerApiKey").value = "";
   $("providerDialogStatus").textContent = "";
-  $("providerAdvanced").open = false;
+  $("providerAdvanced").open = kind === "custom";
+  closeProviderMenu();
   openDialog("providerDialog");
 }
 
@@ -1396,9 +1471,15 @@ function bindEvents() {
   for (const tab of document.querySelectorAll(".settings-tab")) {
     tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
   }
-  $("providerPreset").addEventListener("change", () => {
-    $("providerBaseUrl").value = "";
-    $("providerAdvanced").open = $("providerPreset").value === "custom";
+  $("providerSelectButton").addEventListener("click", toggleProviderMenu);
+  $("providerSearch").addEventListener("input", (event) => {
+    renderProviderPresets(event.target.value);
+  });
+  $("providerSelectButton").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeProviderMenu();
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".provider-picker")) closeProviderMenu();
   });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
