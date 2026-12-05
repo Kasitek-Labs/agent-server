@@ -10,6 +10,7 @@ import type {
 } from "kasitek-agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 import type { KnowledgeConfig } from "../config.js";
+import type { ServerTracer } from "../telemetry.js";
 import { ActivityStore, activityFromRunEvent } from "./activity.js";
 import { LruTtlCache, cacheKey } from "./cache.js";
 import {
@@ -189,6 +190,8 @@ export interface KnowledgeServiceOptions {
   cache?: LruTtlCache<string, KnowledgeSearchResult>;
   publicBaseUrl?: string;
   webhookFetch?: typeof fetch;
+  queryRewriteFetch?: typeof fetch;
+  tracer?: ServerTracer;
   resolveEmbeddingProvider?: (input: {
     provider: string;
     model: string;
@@ -307,6 +310,61 @@ function lexicalCoverage(queryTerms: Set<string>, content: string): number {
   return matched / queryTerms.size;
 }
 
+function splitKnowledgeFilter(filter: JsonObject): {
+  metadata: JsonObject;
+  language?: string;
+  createdAfter?: string;
+  createdBefore?: string;
+} {
+  const metadata: JsonObject = {};
+  let language: string | undefined;
+  let createdAfter: string | undefined;
+  let createdBefore: string | undefined;
+  for (const [key, value] of Object.entries(filter)) {
+    if (key === "language" && typeof value === "string") language = value;
+    else if (key === "createdAfter" && typeof value === "string") createdAfter = value;
+    else if (key === "createdBefore" && typeof value === "string") createdBefore = value;
+    else metadata[key] = value as never;
+  }
+  return {
+    metadata,
+    ...(language ? { language } : {}),
+    ...(createdAfter ? { createdAfter } : {}),
+    ...(createdBefore ? { createdBefore } : {}),
+  };
+}
+
+function canAccessKnowledge(
+  acl: JsonObject | undefined,
+  identity: { principalId: string; grants: readonly string[] },
+): boolean {
+  const value = acl ?? {};
+  if (Object.keys(value).length === 0 || value.public === true) return true;
+  const principals = Array.isArray(value.principals) ? value.principals : [];
+  if (principals.includes(identity.principalId)) return true;
+  const grants = Array.isArray(value.grants) ? value.grants : [];
+  return grants.some((grant) => identity.grants.includes(String(grant)));
+}
+
+function matchesKnowledgeFilter(
+  row: CandidateRow,
+  parts: ReturnType<typeof splitKnowledgeFilter>,
+  identity: { principalId: string; grants: readonly string[] },
+): boolean {
+  if (!canAccessKnowledge(row.acl, identity)) return false;
+  if (parts.language && row.language !== parts.language) return false;
+  if (parts.createdAfter && new Date(row.document_created_at).getTime() < new Date(parts.createdAfter).getTime()) {
+    return false;
+  }
+  if (parts.createdBefore && new Date(row.document_created_at).getTime() > new Date(parts.createdBefore).getTime()) {
+    return false;
+  }
+  for (const [key, value] of Object.entries(parts.metadata)) {
+    if (JSON.stringify(row.metadata[key]) !== JSON.stringify(value)) return false;
+  }
+  return true;
+}
+
 function jaccard(left: Set<string>, right: Set<string>): number {
   if (left.size === 0 && right.size === 0) return 1;
   let intersection = 0;
@@ -332,6 +390,8 @@ interface CandidateRow {
   acl: JsonObject;
   document_metadata: JsonObject;
   version: number;
+  language: string | null;
+  document_created_at: Date;
   parent_content: string | null;
   parent_metadata: JsonObject | null;
   parent_token_count: number | null;
@@ -1531,6 +1591,33 @@ export class KnowledgeService {
     );
   }
 
+  async compactKnowledgeBase(
+    tenantId: string,
+    kbId: string,
+  ): Promise<{ staleChunks: number; orphanParents: number }> {
+    const stale = await this.db.query<{ id: string }>(
+      `delete from knowledge_chunks c
+       using knowledge_documents d, knowledge_document_versions dv
+       where c.tenant_id = $1 and c.kb_id = $2
+         and d.id = c.document_id and dv.id = c.document_version_id
+         and dv.version < d.current_version
+       returning c.id`,
+      [tenantId, kbId],
+    );
+    const orphans = await this.db.query<{ id: string }>(
+      `delete from knowledge_chunks c
+       where c.tenant_id = $1 and c.kb_id = $2
+         and c.metadata->>'kind' = 'parent'
+         and not exists (
+           select 1 from knowledge_chunks child where child.parent_chunk_id = c.id
+         )
+       returning c.id`,
+      [tenantId, kbId],
+    );
+    this.cache.clear();
+    return { staleChunks: stale.length, orphanParents: orphans.length };
+  }
+
   async rollbackIndexVersion(
     tenantId: string,
     kbId: string,
@@ -1889,17 +1976,26 @@ export class KnowledgeService {
       await this.db.query(`delete from knowledge_chunks where document_version_id = $1`, [version.id]);
     }
     const data = await this.options.storage.get(version.storage_key);
+    const parseSpan = this.options.tracer?.startSpan("knowledge.parse", {
+      jobId: job.id,
+      documentId: document.id,
+      tenantId: job.tenant_id,
+      mimeType: document.mime_type,
+    });
     let parsed: ParsedDocument;
     try {
       parsed = await parseKnowledgeDocument(data, document.mime_type, document.filename, {
         ...(this.options.ocr ? { ocr: this.options.ocr } : {}),
       });
     } catch (error) {
-      if (error instanceof Error && "retryable" in error && (error as { retryable?: boolean }).retryable) {
-        throw error;
-      }
+      parseSpan?.setAttribute("error", true);
+      parseSpan?.end();
       throw error;
     }
+    parseSpan?.setAttribute("parser", parsed.parser);
+    parseSpan?.setAttribute("pages", parsed.metadata.pageCount ?? 0);
+    parseSpan?.setAttribute("sections", parsed.sections.length);
+    parseSpan?.end();
     await this.db.query(
       `update knowledge_document_versions
        set parser = $2, parser_version = $3, language = $4, status = 'parsing'
@@ -1946,6 +2042,10 @@ export class KnowledgeService {
 
     await this.ensureNotCancelled(job);
     await this.setStage(job, 30, "embedding", "embedding");
+    const estimatedCost =
+      (totalTokens / 1_000_000) *
+      (this.options.embeddingProvider.costPerMillionTokens ?? 0);
+    await this.checkQuota(job.tenant_id, "knowledge_embedding_cost_usd", estimatedCost);
     const embedder = new BatchEmbedder(this.options.embeddingProvider, {
       batchSize: this.options.embeddingBatchSize ?? 64,
       concurrency: this.options.embeddingConcurrency ?? 4,
@@ -1956,7 +2056,17 @@ export class KnowledgeService {
         void this.setStage(job, Math.min(progress, 80), "embedding", "embedding");
       },
     });
+    const embedSpan = this.options.tracer?.startSpan("knowledge.embed", {
+      jobId: job.id,
+      documentId: document.id,
+      chunks: children.length,
+      model: this.options.embeddingProvider.model,
+    });
     const usage = await embedder.embed(children.map((child) => child.embeddingText));
+    embedSpan?.setAttribute("tokens", usage.tokens);
+    embedSpan?.setAttribute("costUsd", usage.costUsd);
+    embedSpan?.setAttribute("cached", usage.cached);
+    embedSpan?.end();
     if (usage.vectors.length !== children.length) {
       throw new Error("embedding provider returned the wrong number of vectors");
     }
@@ -2030,11 +2140,21 @@ export class KnowledgeService {
             embedding,
             metadata: child.metadata as JsonObject,
             acl: document.acl,
+            language: parsed.language,
+            documentCreatedAt: document.created_at.toISOString(),
           });
         }
       }
     });
+    const indexSpan = this.options.tracer?.startSpan("knowledge.index", {
+      jobId: job.id,
+      documentId: document.id,
+      chunks: points.length,
+      index: this.options.index.id,
+    });
     await this.options.index.upsert(points);
+    indexSpan?.setAttribute("chunks", points.length);
+    indexSpan?.end();
 
     await this.db.tx(async (client) => {
       await client.query(
@@ -2151,10 +2271,11 @@ export class KnowledgeService {
       section_path: string[];
       language: string | null;
       acl: JsonObject;
+      document_created_at: Date;
     }>(
       `select c.id, c.document_id, c.document_version_id, c.parent_chunk_id, c.ordinal,
          c.content, c.token_count, c.metadata, c.content_hash, c.source_span,
-         c.section_path, c.language, d.acl
+         c.section_path, c.language, d.acl, d.created_at as document_created_at
        from knowledge_chunks c
        join knowledge_documents d on d.id = c.document_id
        join knowledge_document_versions dv on dv.id = c.document_version_id
@@ -2238,6 +2359,8 @@ export class KnowledgeService {
             embedding: embeddings.get(row.id)!,
             metadata: row.metadata,
             acl: row.acl,
+            language: row.language ?? undefined,
+            documentCreatedAt: row.document_created_at.toISOString(),
           });
           childIndex += 1;
         } else {
@@ -2395,8 +2518,16 @@ export class KnowledgeService {
     options: KnowledgeSearchOptions = {},
   ): Promise<KnowledgeSearchResult> {
     const started = Date.now();
-    const query = normalizeQuery(queryText);
+    const originalQuery = normalizeQuery(queryText);
     const identity = options.identity ?? { principalId: "system", grants: [] };
+    const query =
+      options.rewrite === false
+        ? originalQuery
+        : await this.rewriteQuery(originalQuery, {
+            runId: options.runId,
+            tenantId,
+            principalId: identity.principalId,
+          });
     const kbRows = (
       await Promise.all(kbIds.map((kbId) => this.getKnowledgeBase(tenantId, kbId)))
     ).filter((row): row is KnowledgeBaseRow => Boolean(row));
@@ -2421,7 +2552,9 @@ export class KnowledgeService {
     const diversity = Math.min(Math.max(options.diversity ?? number(defaults.diversity), 0), 1);
     const tokenBudget = Math.max(128, options.tokenBudget ?? (number(defaults.tokenBudget) || 4000));
     const noEvidenceThreshold =
-      options.noEvidenceThreshold ?? (number(defaults.noEvidenceThreshold) || 0.5);
+      options.noEvidenceThreshold ??
+      (number(defaults.noEvidenceThreshold) || (rerank ? 0.5 : 0.05));
+    const filterParts = splitKnowledgeFilter(filter);
     const cacheKeyValue = cacheKey({
       tenantId,
       kb: kbRows.map((kb) => [kb.id, kb.active_index_version]),
@@ -2464,12 +2597,23 @@ export class KnowledgeService {
           knowledgeBases: activeKbs,
           embedding: queryEmbedding,
           limit: candidateLimit,
-          filter,
+          filter: filterParts.metadata,
           exact: exactSearch,
+          ...(filterParts.language ? { language: filterParts.language } : {}),
+          ...(filterParts.createdAfter ? { createdAfter: filterParts.createdAfter } : {}),
+          ...(filterParts.createdBefore ? { createdBefore: filterParts.createdBefore } : {}),
           identity,
         })
         .catch(() => []),
-      this.sparseSearch(tenantId, activeKbs, query, filter, identity, candidateLimit).catch(() => []),
+      this.sparseSearch(
+        tenantId,
+        activeKbs,
+        query,
+        filterParts.metadata,
+        identity,
+        candidateLimit,
+        filterParts,
+      ).catch(() => []),
     ]);
     const fused = new Map<string, FusedCandidate>();
     denseHits.forEach((hit, index) => {
@@ -2510,7 +2654,9 @@ export class KnowledgeService {
       });
       return result;
     }
-    const rows = await this.loadCandidates(tenantId, ids);
+    const rows = (await this.loadCandidates(tenantId, ids)).filter((row) =>
+      matchesKnowledgeFilter(row, filterParts, identity),
+    );
     const candidates: FusedCandidate[] = [];
     for (const row of rows) {
       const fusedRow = fused.get(row.id);
@@ -2744,6 +2890,41 @@ export class KnowledgeService {
     return total > 0 && total <= threshold;
   }
 
+  private async rewriteQuery(
+    query: string,
+    context: { runId?: string; tenantId: string; principalId: string },
+  ): Promise<string> {
+    const rewrite = this.options.config.queryRewrite;
+    if (!rewrite || !query) return query;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), rewrite.timeoutMs);
+    try {
+      const response = await (this.options.queryRewriteFetch ?? fetch)(rewrite.endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(rewrite.apiKey ? { authorization: `Bearer ${rewrite.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          query,
+          ...(context.runId ? { runId: context.runId } : {}),
+          tenantId: context.tenantId,
+          principalId: context.principalId,
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) return query;
+      const payload = (await response.json()) as { query?: unknown };
+      return typeof payload.query === "string" && payload.query.trim()
+        ? normalizeQuery(payload.query)
+        : query;
+    } catch {
+      return query;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async sparseSearch(
     tenantId: string,
     knowledgeBases: ReadonlyArray<{ id: string; indexVersion: number }>,
@@ -2751,6 +2932,7 @@ export class KnowledgeService {
     filter: JsonObject,
     identity: { principalId: string; grants: readonly string[] },
     limit: number,
+    filterParts: ReturnType<typeof splitKnowledgeFilter>,
   ): Promise<Array<{ chunkId: string; score: number }>> {
     if (knowledgeBases.length === 0) return [];
     return this.db.query(
@@ -2777,6 +2959,9 @@ export class KnowledgeService {
              where g.value = any($7::text[])
            )
          )
+         and ($9::text is null or c.language = $9)
+         and ($10::timestamptz is null or d.created_at >= $10::timestamptz)
+         and ($11::timestamptz is null or d.created_at <= $11::timestamptz)
        order by score desc
        limit $8`,
       [
@@ -2788,6 +2973,9 @@ export class KnowledgeService {
         identity.principalId,
         identity.grants,
         limit,
+        filterParts.language ?? null,
+        filterParts.createdAfter ?? null,
+        filterParts.createdBefore ?? null,
       ],
     );
   }
@@ -2798,7 +2986,8 @@ export class KnowledgeService {
       `select c.id, c.tenant_id, c.kb_id, c.document_id, c.document_version_id,
          c.parent_chunk_id, c.ordinal, c.content, c.token_count, c.metadata,
          c.index_version, c.content_hash, d.filename, d.mime_type, d.acl,
-         d.metadata as document_metadata, dv.version,
+         d.metadata as document_metadata, dv.version, c.language,
+         d.created_at as document_created_at,
          p.content as parent_content, p.metadata as parent_metadata,
          p.token_count as parent_token_count
        from knowledge_chunks c
@@ -3123,7 +3312,7 @@ export class KnowledgeService {
       typeof targets[0] === "string"
         ? (targets as readonly string[]).map((knowledgeBaseId) => ({ knowledgeBaseId }))
         : (targets as readonly KnowledgeTarget[]);
-    return {
+    const port: KnowledgePort = {
       id: "server-knowledge",
       retrieve: async (query: KnowledgeQuery) => {
         if (query.identity.tenantId !== tenantId) return [];
@@ -3166,6 +3355,9 @@ export class KnowledgeService {
         return snippets;
       },
     };
+    port.retrieveBatch = async (queries: readonly KnowledgeQuery[]) =>
+      Promise.all(queries.map((query) => port.retrieve(query)));
+    return port;
   }
 
   /**
@@ -3221,6 +3413,20 @@ export class KnowledgeService {
         ],
       )
     )!;
+  }
+
+  async updateFeedback(
+    tenantId: string,
+    kbId: string,
+    feedbackId: string,
+    status: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    return this.db.one<Record<string, unknown>>(
+      `update knowledge_feedback set status = $4
+       where id = $1 and tenant_id = $2 and kb_id = $3
+       returning *`,
+      [feedbackId, tenantId, kbId, status],
+    );
   }
 
   async listFeedback(
@@ -3525,6 +3731,92 @@ export class KnowledgeService {
     );
   }
 
+  async dashboard(tenantId: string): Promise<Record<string, unknown>> {
+    const [knowledgeBases, documents, chunks, failedDocuments, pendingJobs, deadJobs, searches, noEvidence, latency, feedback, evaluations] =
+      await Promise.all([
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_bases where tenant_id = $1`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_documents where tenant_id = $1 and status <> 'deleted'`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_chunks c
+           join knowledge_documents d on d.id = c.document_id
+           join knowledge_document_versions dv on dv.id = c.document_version_id
+           where c.tenant_id = $1 and c.metadata->>'kind' = 'child'
+             and dv.version = d.current_version and d.status = 'ready'`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_documents where tenant_id = $1 and status = 'failed'`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status in ('pending', 'running')`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_jobs where tenant_id = $1 and status = 'dead'`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now())`,
+          [tenantId],
+        ),
+        this.db.one<{ count: string }>(
+          `select count(*)::text as count from knowledge_retrieval_logs
+           where tenant_id = $1 and created_at >= date_trunc('day', now())
+             and selected_chunk_ids = '[]'::jsonb`,
+          [tenantId],
+        ),
+        this.db.one<{ avg: string | null; p95: string | null }>(
+          `select avg(latency_ms)::text as avg,
+             percentile_cont(0.95) within group (order by latency_ms)::text as p95
+           from knowledge_retrieval_logs where tenant_id = $1 and created_at >= now() - interval '1 day'`,
+          [tenantId],
+        ),
+        this.db.one<{ open: string; total: string }>(
+          `select count(*) filter (where status = 'open')::text as open,
+             count(*)::text as total
+           from knowledge_feedback where tenant_id = $1`,
+          [tenantId],
+        ),
+        this.db.one<{ passed: string; total: string }>(
+          `select count(*) filter (where (results->>'passed')::boolean is true)::text as passed,
+             count(*)::text as total
+           from knowledge_evaluations where tenant_id = $1 and status = 'completed'`,
+          [tenantId],
+        ),
+      ]);
+    const searchCount = number(searches?.count);
+    const noEvidenceCount = number(noEvidence?.count);
+    return {
+      knowledgeBases: number(knowledgeBases?.count),
+      documents: number(documents?.count),
+      chunks: number(chunks?.count),
+      failedDocuments: number(failedDocuments?.count),
+      pendingJobs: number(pendingJobs?.count),
+      deadJobs: number(deadJobs?.count),
+      searchesToday: searchCount,
+      noEvidenceToday: noEvidenceCount,
+      noEvidenceRate: searchCount === 0 ? 0 : noEvidenceCount / searchCount,
+      averageLatencyMs: latency?.avg ? Number(latency.avg) : 0,
+      p95LatencyMs: latency?.p95 ? Number(latency.p95) : 0,
+      feedback: {
+        open: number(feedback?.open),
+        total: number(feedback?.total),
+      },
+      evaluations: {
+        passed: number(evaluations?.passed),
+        total: number(evaluations?.total),
+      },
+      cache: this.cache.stats(),
+    };
+  }
+
   async stats(tenantId: string, kbId: string): Promise<Record<string, unknown>> {
     const [documents, chunks, failed, pending, storage, queries, latency, feedback] =
       await Promise.all([
@@ -3631,7 +3923,12 @@ export class KnowledgeService {
 
   private async checkQuota(
     tenantId: string,
-    resource: "knowledge_bases" | "knowledge_documents" | "knowledge_storage_bytes" | "knowledge_queries_per_day",
+    resource:
+      | "knowledge_bases"
+      | "knowledge_documents"
+      | "knowledge_storage_bytes"
+      | "knowledge_queries_per_day"
+      | "knowledge_embedding_cost_usd",
     increment: number,
   ): Promise<void> {
     const quota = await this.db.one<{
@@ -3639,9 +3936,11 @@ export class KnowledgeService {
       max_knowledge_documents: number | null;
       max_knowledge_storage_bytes: string | null;
       max_knowledge_queries_per_day: number | null;
+      max_knowledge_embedding_cost_usd: string | null;
     }>(
       `select max_knowledge_bases, max_knowledge_documents,
-         max_knowledge_storage_bytes, max_knowledge_queries_per_day
+         max_knowledge_storage_bytes, max_knowledge_queries_per_day,
+         max_knowledge_embedding_cost_usd
        from tenant_quotas where tenant_id = $1`,
       [tenantId],
     );
@@ -3672,6 +3971,25 @@ export class KnowledgeService {
       );
       if (number(row?.bytes) + increment > Number(quota.max_knowledge_storage_bytes)) {
         throw new KnowledgeQuotaError("KNOWLEDGE_STORAGE_QUOTA", "knowledge storage quota exceeded");
+      }
+    }
+    if (
+      resource === "knowledge_embedding_cost_usd" &&
+      quota.max_knowledge_embedding_cost_usd !== null
+    ) {
+      const row = await this.db.one<{ cost: string }>(
+        `select coalesce(sum(embedding_cost_usd), 0)::text as cost
+         from knowledge_bases where tenant_id = $1`,
+        [tenantId],
+      );
+      if (
+        number(row?.cost) + increment >
+        Number(quota.max_knowledge_embedding_cost_usd)
+      ) {
+        throw new KnowledgeQuotaError(
+          "KNOWLEDGE_COST_QUOTA",
+          "knowledge embedding cost quota exceeded",
+        );
       }
     }
     if (resource === "knowledge_queries_per_day" && quota.max_knowledge_queries_per_day !== null) {

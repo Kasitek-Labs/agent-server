@@ -9,8 +9,10 @@ import { createKnowledgeService } from "../../../packages/core/src/knowledge/ind
 const config = configFromEnv();
 const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
+const workerTracer = tracerFromEnv();
 const knowledge = createKnowledgeService(db, config, {
   workerId: `${config.workerId}-knowledge`,
+  ...(workerTracer ? { tracer: workerTracer } : {}),
 });
 const executor = new LocalRunExecutor({
   db,
@@ -23,7 +25,7 @@ const worker = new LocalWorker(
   db,
   executor,
   config.workerId,
-  tracerFromEnv(),
+  workerTracer,
 );
 const controller = new AbortController();
 process.on("SIGINT", () => controller.abort());

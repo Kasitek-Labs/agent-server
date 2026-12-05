@@ -1680,7 +1680,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     return {
       quota: await deps.db.one(
-        `select max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at
+        `select max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+           max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+           max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd, updated_at
          from tenant_quotas where tenant_id = $1`,
         [auth.tenantId],
       ) ?? null,
@@ -1701,6 +1703,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (!Number.isInteger(number) || number < 0) throw new Error(`${key} must be a non-negative integer`);
       return number === 0 ? null : number;
     };
+    const cost = (key: string): number | null => {
+      const raw = body[key];
+      if (raw === undefined || raw === null) return null;
+      const number = Number(raw);
+      if (!Number.isFinite(number) || number < 0) {
+        throw new Error(`${key} must be a non-negative number`);
+      }
+      return number === 0 ? null : number;
+    };
     let limits: Record<string, number | null>;
     try {
       limits = {
@@ -1709,22 +1720,37 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         max_runs: value("maxRuns"),
         max_sessions: value("maxSessions"),
         max_tool_calls: value("maxToolCalls"),
+        max_knowledge_bases: value("maxKnowledgeBases"),
+        max_knowledge_documents: value("maxKnowledgeDocuments"),
+        max_knowledge_storage_bytes: value("maxKnowledgeStorageBytes"),
+        max_knowledge_queries_per_day: value("maxKnowledgeQueriesPerDay"),
+        max_knowledge_embedding_cost_usd: cost("maxKnowledgeEmbeddingCostUsd"),
       };
     } catch (error) {
       reply.code(400);
       return { error: { code: "INVALID_QUOTA", message: error instanceof Error ? error.message : String(error) } };
     }
     const saved = await deps.db.one(
-      `insert into tenant_quotas(tenant_id, max_agents, max_conversations, max_runs, max_sessions, max_tool_calls)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into tenant_quotas(
+         tenant_id, max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+         max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+         max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (tenant_id) do update
          set max_agents = excluded.max_agents,
              max_conversations = excluded.max_conversations,
              max_runs = excluded.max_runs,
              max_sessions = excluded.max_sessions,
              max_tool_calls = excluded.max_tool_calls,
+             max_knowledge_bases = excluded.max_knowledge_bases,
+             max_knowledge_documents = excluded.max_knowledge_documents,
+             max_knowledge_storage_bytes = excluded.max_knowledge_storage_bytes,
+             max_knowledge_queries_per_day = excluded.max_knowledge_queries_per_day,
+             max_knowledge_embedding_cost_usd = excluded.max_knowledge_embedding_cost_usd,
              updated_at = now()
-       returning max_agents, max_conversations, max_runs, max_sessions, max_tool_calls, updated_at`,
+       returning max_agents, max_conversations, max_runs, max_sessions, max_tool_calls,
+         max_knowledge_bases, max_knowledge_documents, max_knowledge_storage_bytes,
+         max_knowledge_queries_per_day, max_knowledge_embedding_cost_usd, updated_at`,
       [
         auth.tenantId,
         limits.max_agents,
@@ -1732,6 +1758,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         limits.max_runs,
         limits.max_sessions,
         limits.max_tool_calls,
+        limits.max_knowledge_bases,
+        limits.max_knowledge_documents,
+        limits.max_knowledge_storage_bytes,
+        limits.max_knowledge_queries_per_day,
+        limits.max_knowledge_embedding_cost_usd,
       ],
     );
     await audit(deps.db, auth, "quota.update", "tenant_quota", auth.tenantId, limits);
@@ -2428,6 +2459,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/v1/knowledge/health", async () => ({ health: await knowledge.health() }));
 
+  app.get("/v1/knowledge/dashboard", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    return { dashboard: await knowledge.dashboard(auth.tenantId) };
+  });
+
   app.post("/v1/knowledge/webhooks", async (request, reply) => {
     const auth = request.auth!;
     if (auth.role !== "admin") {
@@ -2827,6 +2867,19 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { cancelled: await knowledge.cancelJob(auth.tenantId, id, jobId) };
   });
 
+  app.post("/v1/knowledge-bases/:id/compact", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "knowledge base not found" } };
+    }
+    const result = await knowledge.compactKnowledgeBase(auth.tenantId, id);
+    await audit(deps.db, auth, "knowledge.compact", "knowledge_base", id, result);
+    return { compacted: result };
+  });
+
   app.post("/v1/knowledge-bases/:id/reembed", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
@@ -3079,6 +3132,37 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       }),
     };
   });
+
+  app.patch(
+    "/v1/knowledge-bases/:id/feedback/:feedbackId",
+    async (request, reply) => {
+      const auth = request.auth!;
+      if (auth.role !== "admin") {
+        reply.code(403);
+        return { error: { code: "FORBIDDEN", message: "admin role required" } };
+      }
+      const { id, feedbackId } = request.params as { id: string; feedbackId: string };
+      const body = request.body as { status?: string };
+      if (!body?.status) {
+        reply.code(400);
+        return { error: { code: "INVALID_FEEDBACK", message: "status is required" } };
+      }
+      const feedback = await knowledge.updateFeedback(
+        auth.tenantId,
+        id,
+        feedbackId,
+        body.status,
+      );
+      if (!feedback) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "feedback not found" } };
+      }
+      await audit(deps.db, auth, "knowledge.feedback.triage", "knowledge_feedback", feedbackId, {
+        status: body.status,
+      });
+      return { feedback };
+    },
+  );
 
   app.get("/v1/knowledge-bases/:id/feedback", async (request) => {
     const auth = request.auth!;

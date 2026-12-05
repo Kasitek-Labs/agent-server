@@ -216,6 +216,7 @@ describe("knowledge chunking", () => {
     expect(groups[0]?.children[0]?.embeddingText).toContain("Guide > Heading 0");
     expect(groups[0]?.children[0]?.contentHash).toMatch(/^[a-f0-9]{64}$/);
     expect(groups[0]?.children[0]?.tokenCount).toBeGreaterThan(0);
+    expect(String(groups[0]?.children[0]?.metadata.summary)).toContain("Section 0");
   });
 
   it("keeps tables intact and splits large tables with repeated headers", () => {
@@ -328,6 +329,8 @@ describe("knowledge cache and adapters", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(cache.get("a")).toBeUndefined();
     expect(cache.stats().evictions).toBeGreaterThan(0);
+    expect(cache.stats().hits).toBeGreaterThan(0);
+    expect(cache.stats().misses).toBeGreaterThan(0);
   });
 
   it("signs S3 presigned URLs and round-trips through local storage", async () => {

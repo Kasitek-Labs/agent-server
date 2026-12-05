@@ -27,6 +27,8 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required");
 
 const chunkCount = Math.max(100, argument("chunks", 10_000));
 const queryCount = Math.max(10, argument("queries", 100));
+const concurrency = Math.max(1, argument("concurrency", 1));
+const rerank = !process.argv.includes("--no-rerank");
 const tenantId = `tenant-bench-${Date.now()}`;
 const storageDir = await mkdtemp(join(tmpdir(), "kasitek-bench-"));
 
@@ -92,6 +94,7 @@ await db.query(
 
 const provider = new DeterministicEmbeddingProvider(1536);
 const chunkIds: string[] = [];
+const rssBefore = process.memoryUsage().rss;
 const ingestionStarted = Date.now();
 let inserted = 0;
 const batchSize = 256;
@@ -159,22 +162,48 @@ await db.query(
   [kb.id],
 );
 
+const queryTargets = Array.from({ length: queryCount }, () =>
+  Math.floor(Math.random() * chunkCount),
+);
 const latencies: number[] = [];
 let hits = 0;
-for (let index = 0; index < queryCount; index += 1) {
-  const target = Math.floor(Math.random() * chunkCount);
-  const started = Date.now();
-  const result = await knowledge.search(tenantId, [kb.id], `token${target}`, {
-    limit: 10,
-    identity: { principalId: "bench", grants: [] },
-  });
-  latencies.push(Date.now() - started);
-  if (result.provenance.some((entry) => entry.chunkId === chunkIds[target])) hits += 1;
-}
+let cursor = 0;
+const workers = Array.from({ length: Math.min(concurrency, queryCount) }, async () => {
+  while (true) {
+    const index = cursor++;
+    if (index >= queryCount) return;
+    const target = queryTargets[index]!;
+    const started = Date.now();
+    const result = await knowledge.search(tenantId, [kb.id], `token${target}`, {
+      limit: 10,
+      rerank,
+      identity: { principalId: "bench", grants: [] },
+    });
+    latencies.push(Date.now() - started);
+    if (result.provenance.some((entry) => entry.chunkId === chunkIds[target])) hits += 1;
+  }
+});
+await Promise.all(workers);
+const batchStarted = Date.now();
+const batchResults = await knowledge.retrieveBatch(
+  tenantId,
+  queryTargets.map((target) => `token${target}`),
+  [kb.id],
+  { limit: 10, rerank, identity: { principalId: "bench", grants: [] } },
+);
+const batchMs = Date.now() - batchStarted;
+const batchHits = batchResults.filter((entry, index) => {
+  const target = queryTargets[index]!;
+  return entry.result.provenance.some((item) => item.chunkId === chunkIds[target]);
+}).length;
+const rssAfter = process.memoryUsage().rss;
 
 const output = {
   chunks: chunkCount,
   queries: queryCount,
+  concurrency,
+  rerank,
+  rssDeltaMb: (rssAfter - rssBefore) / (1024 * 1024),
   ingestionMs,
   chunksPerSecond: Math.round((chunkCount / Math.max(1, ingestionMs)) * 1000),
   latencyMs: {
@@ -184,6 +213,11 @@ const output = {
     max: Math.max(...latencies),
   },
   recallAt10: hits / queryCount,
+  batch: {
+    totalMs: batchMs,
+    perQueryMs: batchMs / queryCount,
+    recallAt10: batchHits / queryCount,
+  },
 };
 console.log(JSON.stringify(output, null, 2));
 await knowledge.deleteKnowledgeBase(tenantId, kb.id);

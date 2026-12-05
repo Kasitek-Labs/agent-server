@@ -273,6 +273,96 @@ describe("knowledge ingestion and retrieval", () => {
     expect(normal.body.snippets.length).toBeGreaterThan(0);
   });
 
+  it("optionally rewrites queries before retrieval", async () => {
+    const base = config();
+    const rewrittenConfig: ServerConfig = {
+      ...base,
+      knowledge: {
+        ...base.knowledge!,
+        queryRewrite: { endpoint: "https://rewrite.example.test", timeoutMs: 1000 },
+      },
+    };
+    const rewriteKnowledge = createKnowledgeService(db, rewrittenConfig, {
+      workerId: "rewrite-test",
+      queryRewriteFetch: (async () =>
+        new Response(JSON.stringify({ query: "alpha term" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+    });
+    const kb = await rewriteKnowledge.createKnowledgeBase("tenant-a", { name: "Rewrite" });
+    await rewriteKnowledge.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "rewrite.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Rewrite\n\nThe alpha term is the relevant clause."),
+      process: true,
+    });
+    const result = await rewriteKnowledge.search(
+      "tenant-a",
+      [kb.id],
+      "please locate the relevant clause",
+      { identity: { principalId: "principal-a", grants: [] } },
+    );
+    expect(result.snippets.length).toBeGreaterThan(0);
+    const withoutRewrite = await rewriteKnowledge.search(
+      "tenant-a",
+      [kb.id],
+      "please locate the relevant clause",
+      { identity: { principalId: "principal-a", grants: [] }, rewrite: false },
+    );
+    expect(withoutRewrite.snippets.length).toBeLessThanOrEqual(result.snippets.length);
+  });
+
+  it("supports multi-query retrieval through the KnowledgePort contract", async () => {
+    const kbId = await createKnowledgeBase();
+    await upload(
+      kbId,
+      "batch.md",
+      "# Batch\n\nThe alpha term and the beta term both appear in this policy.",
+    );
+    const port = knowledge.knowledgePort("tenant-a", [kbId]);
+    expect(port.retrieveBatch).toBeTypeOf("function");
+    const results = await port.retrieveBatch?.([
+      {
+        runId: "batch-1",
+        identity: { tenantId: "tenant-a", principalId: "principal-a", grants: [] },
+        queryText: "alpha term",
+        limit: 5,
+      },
+      {
+        runId: "batch-2",
+        identity: { tenantId: "tenant-a", principalId: "principal-a", grants: [] },
+        queryText: "beta term",
+        limit: 5,
+      },
+    ]);
+    expect(results).toHaveLength(2);
+    expect(results?.[0]?.length).toBeGreaterThan(0);
+    expect(results?.[1]?.length).toBeGreaterThan(0);
+  });
+
+  it("pre-filters by language and document date", async () => {
+    const kbId = await createKnowledgeBase();
+    await upload(
+      kbId,
+      "espanol.md",
+      "# Reembolsos\n\nLos clientes pueden solicitar un reembolso dentro de los treinta días posteriores a la compra. El equipo de soporte revisa cada solicitud y responde por correo electrónico. Las compras digitales solo son reembolsables cuando el archivo presenta una falla.",
+    );
+    const spanish = await search(kbId, "reembolso", { filter: { language: "es" } });
+    expect(spanish.snippets.length).toBeGreaterThan(0);
+    const english = await search(kbId, "reembolso", { filter: { language: "en" } });
+    expect(english.noEvidence).toBe(true);
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    const afterFuture = await search(kbId, "reembolso", {
+      filter: { createdAfter: future },
+    });
+    expect(afterFuture.noEvidence).toBe(true);
+    const beforeFuture = await search(kbId, "reembolso", {
+      filter: { createdBefore: future },
+    });
+    expect(beforeFuture.snippets.length).toBeGreaterThan(0);
+  });
+
   it("supports metadata filters, ACLs, and tenant isolation", async () => {
     const kbId = await createKnowledgeBase();
     const uploaded = await upload(
@@ -598,6 +688,35 @@ describe("knowledge ingestion and retrieval", () => {
     );
   });
 
+  it("compacts stale version chunks and orphan parents", async () => {
+    const kbId = await createKnowledgeBase();
+    const first = await upload(
+      kbId,
+      "compact.md",
+      "# Compact\n\nThe original text is replaced by a newer version.",
+    );
+    await upload(
+      kbId,
+      "compact.md",
+      "# Compact\n\nThe replacement text is the only current version.",
+      { documentId: first.document.id },
+    );
+    const before = await db.one<{ count: string }>(
+      `select count(*)::text as count from knowledge_chunks where kb_id = $1`,
+      [kbId],
+    );
+    const compacted = await request("POST", `/v1/knowledge-bases/${kbId}/compact`, {});
+    expect(compacted.status).toBe(200);
+    expect(compacted.body.compacted.staleChunks).toBeGreaterThan(0);
+    const after = await db.one<{ count: string }>(
+      `select count(*)::text as count from knowledge_chunks where kb_id = $1`,
+      [kbId],
+    );
+    expect(Number(after?.count)).toBeLessThan(Number(before?.count));
+    const result = await search(kbId, "replacement text");
+    expect(result.snippets.length).toBeGreaterThan(0);
+  });
+
   it("returns the same job for concurrent reindex requests", async () => {
     const kbId = await createKnowledgeBase();
     const uploaded = await upload(
@@ -621,6 +740,99 @@ describe("knowledge ingestion and retrieval", () => {
     await knowledge.processJob(first.body.job.id);
   });
 
+  it("applies per-tenant ingestion backpressure", async () => {
+    const saturated = createKnowledgeService(db, config(), {
+      workerId: "saturation-test",
+      maxTenantConcurrency: 1,
+    });
+    const kb = await saturated.createKnowledgeBase("tenant-a", { name: "Saturated" });
+    const first = await saturated.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "one.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# One\n\nFirst job."),
+      process: false,
+    });
+    await saturated.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "two.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Two\n\nSecond job."),
+      process: false,
+    });
+    await db.query(
+      `update knowledge_jobs set status = 'running', lease_owner = 'other-worker',
+         lease_expires_at = now() + interval '5 minutes' where id = $1`,
+      [first.job.id],
+    );
+    expect(await saturated.processJob()).toBe(false);
+    await db.query(
+      `update knowledge_jobs set status = 'pending', lease_owner = null,
+         lease_expires_at = null where id = $1`,
+      [first.job.id],
+    );
+    expect(await saturated.processJob()).toBe(true);
+  });
+
+  it("degrades to no evidence when the vector index is unavailable", async () => {
+    const failingIndex = {
+      id: "failing",
+      async upsert() {},
+      async search() {
+        throw new Error("vector index unavailable");
+      },
+      async deleteVersion() {},
+      async deleteDocument() {},
+      async health() {
+        return { ok: false, detail: "vector index unavailable" };
+      },
+    };
+    const degraded = createKnowledgeService(db, config(), {
+      workerId: "degraded-test",
+      index: failingIndex,
+    });
+    const kb = await degraded.createKnowledgeBase("tenant-a", { name: "Degraded" });
+    await degraded.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "degraded.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Degraded\n\nThe lexical index still contains this text."),
+      process: true,
+    });
+    const result = await degraded.search("tenant-a", [kb.id], "unrelated semantic phrase", {
+      identity: { principalId: "principal-a", grants: [] },
+    });
+    expect(result.noEvidence).toBe(true);
+    const health = await degraded.health();
+    expect(health.index.ok).toBe(false);
+  });
+
+  it("marks ingestion failed when the embedding provider is down", async () => {
+    const failingEmbeddings = {
+      id: "failing-embeddings",
+      model: "failing",
+      dimensions: 1536,
+      async embed() {
+        throw new Error("embedding provider unavailable");
+      },
+    };
+    const degraded = createKnowledgeService(db, config(), {
+      workerId: "embedding-failure-test",
+      embeddingProvider: failingEmbeddings,
+    });
+    const kb = await degraded.createKnowledgeBase("tenant-a", { name: "Embedding failure" });
+    const result = await degraded.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "failure.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Failure\n\nThis should not be indexed."),
+      process: true,
+    });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await degraded.processJob(result.job.id);
+    }
+    const job = await degraded.getJob("tenant-a", kb.id, result.job.id);
+    const document = await degraded.getDocument("tenant-a", kb.id, result.document.id);
+    expect(job?.status).toBe("dead");
+    expect(document?.status).toBe("failed");
+  });
+
   it("stores activity with visibility filtering and replay", async () => {
     const store = new ActivityStore(db);
     const visible = await store.record({
@@ -638,6 +850,9 @@ describe("knowledge ingestion and retrieval", () => {
     });
     const userEvents = await store.list("tenant-a");
     expect(userEvents.some((event) => event.id === internal.id)).toBe(false);
+    expect(userEvents.map((event) => Number(event.id))).toEqual(
+      [...userEvents.map((event) => Number(event.id))].sort((a, b) => a - b),
+    );
     const adminEvents = await store.list("tenant-a", { includeInternal: true });
     expect(adminEvents.some((event) => event.id === internal.id)).toBe(true);
     const replay = await store.list("tenant-a", {
@@ -645,6 +860,63 @@ describe("knowledge ingestion and retrieval", () => {
       includeInternal: true,
     });
     expect(replay.some((event) => event.id === internal.id)).toBe(true);
+  });
+
+  it("enforces admin permissions and activity replay over HTTP", async () => {
+    const denied = await request(
+      "POST",
+      "/v1/knowledge/webhooks",
+      { url: "https://example.test/hook" },
+      "test-key-a2",
+    );
+    expect(denied.status).toBe(403);
+    const store = new ActivityStore(db);
+    const first = await store.record({
+      tenantId: "tenant-a",
+      kind: "run",
+      type: "run.started",
+      summary: "First event",
+    });
+    const second = await store.record({
+      tenantId: "tenant-a",
+      kind: "knowledge",
+      type: "search.completed",
+      summary: "Second event",
+    });
+    const all = await request("GET", "/v1/activity?includeInternal=true");
+    expect(all.status).toBe(200);
+    expect(all.body.events.map((event: any) => event.id)).toEqual(
+      expect.arrayContaining([first.id, second.id]),
+    );
+    const replay = await request(
+      "GET",
+      `/v1/activity?includeInternal=true&after=${first.id}`,
+    );
+    expect(replay.body.events.some((event: any) => event.id === second.id)).toBe(true);
+    expect(replay.body.events.some((event: any) => event.id === first.id)).toBe(false);
+  });
+
+  it("exposes a quality dashboard and feedback triage", async () => {
+    const kbId = await createKnowledgeBase();
+    await upload(kbId, "dashboard.md", "# Dashboard\n\nThis document feeds the quality dashboard.");
+    await search(kbId, "quality dashboard");
+    const feedback = await request("POST", `/v1/knowledge-bases/${kbId}/feedback`, {
+      rating: 5,
+      comment: "Useful answer",
+    });
+    expect(feedback.status).toBe(200);
+    const dashboard = await request("GET", "/v1/knowledge/dashboard");
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.dashboard.documents).toBe(1);
+    expect(dashboard.body.dashboard.searchesToday).toBeGreaterThan(0);
+    expect(dashboard.body.dashboard.feedback.total).toBe(1);
+    const triaged = await request(
+      "PATCH",
+      `/v1/knowledge-bases/${kbId}/feedback/${feedback.body.feedback.id}`,
+      { status: "triaged" },
+    );
+    expect(triaged.status).toBe(200);
+    expect(triaged.body.feedback.status).toBe("triaged");
   });
 
   it("rejects expired uploads and unsupported file types", async () => {

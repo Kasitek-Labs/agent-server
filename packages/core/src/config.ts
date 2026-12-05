@@ -46,6 +46,7 @@ export interface KnowledgeConfig {
   allowedMimeTypes: string[];
   ocr?: { endpoint: string; apiKey?: string; timeoutMs: number };
   malwareScan?: { endpoint: string; apiKey?: string; timeoutMs: number };
+  queryRewrite?: { endpoint: string; apiKey?: string; timeoutMs: number };
   reranker?: {
     provider: "lexical" | "http";
     endpoint?: string;
@@ -195,6 +196,12 @@ const envSchema = z.object({
   ),
   KNOWLEDGE_MALWARE_SCAN_API_KEY: z.string().optional(),
   KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  KNOWLEDGE_QUERY_REWRITE_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  KNOWLEDGE_QUERY_REWRITE_API_KEY: z.string().optional(),
+  KNOWLEDGE_QUERY_REWRITE_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
   KNOWLEDGE_RERANKER_PROVIDER: z.enum(["lexical", "http"]).default("lexical"),
   KNOWLEDGE_RERANKER_ENDPOINT: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -354,6 +361,17 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
                 ? { apiKey: parsed.KNOWLEDGE_MALWARE_SCAN_API_KEY }
                 : {}),
               timeoutMs: parsed.KNOWLEDGE_MALWARE_SCAN_TIMEOUT_MS,
+            },
+          }
+        : {}),
+      ...(parsed.KNOWLEDGE_QUERY_REWRITE_ENDPOINT
+        ? {
+            queryRewrite: {
+              endpoint: parsed.KNOWLEDGE_QUERY_REWRITE_ENDPOINT,
+              ...(parsed.KNOWLEDGE_QUERY_REWRITE_API_KEY
+                ? { apiKey: parsed.KNOWLEDGE_QUERY_REWRITE_API_KEY }
+                : {}),
+              timeoutMs: parsed.KNOWLEDGE_QUERY_REWRITE_TIMEOUT_MS,
             },
           }
         : {}),

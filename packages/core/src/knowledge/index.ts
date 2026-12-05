@@ -171,9 +171,13 @@ export function createKnowledgeService(
   overrides: {
     embeddingProvider?: EmbeddingProvider;
     storage?: KnowledgeStorage;
+    index?: import("./index-backend.js").KnowledgeIndex;
+    maxTenantConcurrency?: number;
     workerId?: string;
     cache?: LruTtlCache<string, KnowledgeSearchResult>;
     webhookFetch?: typeof fetch;
+    queryRewriteFetch?: typeof fetch;
+    tracer?: import("../telemetry.js").ServerTracer;
     malwareScanner?: (input: {
       data: Buffer;
       filename: string;
@@ -198,12 +202,14 @@ export function createKnowledgeService(
       dimensions: knowledge.embedding.dimensions,
     });
   }
-  const index = createKnowledgeIndex({
-    backend: knowledge.indexBackend,
-    db,
-    dimensions: embeddingProvider.dimensions,
-    ...(knowledge.qdrant ? { qdrant: knowledge.qdrant } : {}),
-  });
+  const index =
+    overrides.index ??
+    createKnowledgeIndex({
+      backend: knowledge.indexBackend,
+      db,
+      dimensions: embeddingProvider.dimensions,
+      ...(knowledge.qdrant ? { qdrant: knowledge.qdrant } : {}),
+    });
   const reranker = createReranker({
     provider: knowledge.reranker?.provider ?? "lexical",
     ...(knowledge.reranker?.endpoint ? { endpoint: knowledge.reranker.endpoint } : {}),
@@ -226,8 +232,13 @@ export function createKnowledgeService(
     ...(ocr ? { ocr } : {}),
     ...(malwareScanner ? { malwareScanner } : {}),
     ...(overrides.workerId ? { workerId: overrides.workerId } : {}),
+    ...(overrides.maxTenantConcurrency
+      ? { maxTenantConcurrency: overrides.maxTenantConcurrency }
+      : {}),
     ...(overrides.cache ? { cache: overrides.cache } : {}),
     ...(overrides.webhookFetch ? { webhookFetch: overrides.webhookFetch } : {}),
+    ...(overrides.queryRewriteFetch ? { queryRewriteFetch: overrides.queryRewriteFetch } : {}),
+    ...(overrides.tracer ? { tracer: overrides.tracer } : {}),
     activity: new ActivityStore(db),
     publicBaseUrl: config.publicBaseUrl,
     resolveEmbeddingProvider: (input) => {

@@ -29,6 +29,7 @@ export interface ChunkingOptions {
   parentEvery?: number;
   documentTitle?: string;
   contextPrefix?: boolean;
+  contextualSummaries?: boolean;
   dedupeThreshold?: number;
 }
 
@@ -151,6 +152,19 @@ function sectionPrefix(section: ParsedSection, documentTitle?: string): string {
   return parts.join(" > ");
 }
 
+export function extractiveSummary(text: string, maxCharacters = 320): string {
+  const sentences = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .filter(Boolean);
+  let summary = "";
+  for (const sentence of sentences) {
+    if (summary.length + sentence.length > maxCharacters && summary.length > 0) break;
+    summary = summary ? `${summary} ${sentence}` : sentence;
+  }
+  return (summary || text).slice(0, maxCharacters).trim();
+}
+
 function paragraphUnits(section: ParsedSection): string[] {
   const kind = sectionKind(section);
   if (kind === "table") return splitTable(section.text, 10_000);
@@ -230,6 +244,9 @@ function sectionChunks(
           ...(section.page ? { page: section.page } : {}),
           ...(section.heading ? { heading: section.heading } : {}),
           ...(prefix ? { context: prefix } : {}),
+          ...(options.contextualSummaries === false
+            ? {}
+            : { summary: extractiveSummary(content) }),
         },
       } satisfies ChunkDraft;
     });
@@ -307,6 +324,9 @@ export function buildChunkGroups(
           kind: "parent",
           childCount: groupChildren.length,
           ...(first.metadata.heading ? { heading: first.metadata.heading } : {}),
+          ...(options.contextualSummaries === false
+            ? {}
+            : { summary: extractiveSummary(parentContent) }),
         },
       },
       children: groupChildren,

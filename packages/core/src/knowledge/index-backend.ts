@@ -11,6 +11,8 @@ export interface KnowledgeIndexPoint {
   embedding: number[];
   metadata: JsonObject;
   acl?: JsonObject;
+  language?: string;
+  documentCreatedAt?: string;
 }
 
 export interface KnowledgeIndexSearchInput {
@@ -20,6 +22,9 @@ export interface KnowledgeIndexSearchInput {
   limit: number;
   filter?: JsonObject;
   exact?: boolean;
+  language?: string;
+  createdAfter?: string;
+  createdBefore?: string;
   identity: { principalId: string; grants: readonly string[] };
 }
 
@@ -88,6 +93,9 @@ export class PgVectorKnowledgeIndex implements KnowledgeIndex {
              where g.value = any($7::text[])
            )
          )
+         and ($9::text is null or c.language = $9)
+         and ($10::timestamptz is null or d.created_at >= $10::timestamptz)
+         and ($11::timestamptz is null or d.created_at <= $11::timestamptz)
        order by c.embedding <=> $1::vector
        limit $8`;
     const params = [
@@ -99,6 +107,9 @@ export class PgVectorKnowledgeIndex implements KnowledgeIndex {
       input.identity.principalId,
       input.identity.grants,
       input.limit,
+      input.language ?? null,
+      input.createdAfter ?? null,
+      input.createdBefore ?? null,
     ];
     if (input.exact) {
       return this.db.tx(async (client) => {
@@ -248,6 +259,10 @@ export class QdrantKnowledgeIndex implements KnowledgeIndex {
               acl_public: isPublic,
               acl_principals: principals,
               acl_grants: grants,
+              language: point.language ?? null,
+              document_created_at: point.documentCreatedAt
+                ? new Date(point.documentCreatedAt).getTime()
+                : null,
               metadata: point.metadata,
             },
           };
@@ -278,6 +293,18 @@ export class QdrantKnowledgeIndex implements KnowledgeIndex {
       ];
       for (const [key, value] of Object.entries(input.filter ?? {})) {
         must.push({ key: `metadata.${key}`, match: { value } });
+      }
+      if (input.language) {
+        must.push({ key: "language", match: { value: input.language } });
+      }
+      if (input.createdAfter || input.createdBefore) {
+        must.push({
+          key: "document_created_at",
+          range: {
+            ...(input.createdAfter ? { gte: new Date(input.createdAfter).getTime() } : {}),
+            ...(input.createdBefore ? { lte: new Date(input.createdBefore).getTime() } : {}),
+          },
+        });
       }
       try {
         const payload = await this.request<{

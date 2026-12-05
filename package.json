@@ -45,7 +45,8 @@
     "start:knowledge-worker": "node dist/apps/worker/src/knowledge-worker-main.js",
     "bench:knowledge": "tsx scripts/knowledge-benchmark.ts",
     "eval:knowledge": "tsx scripts/knowledge-eval.ts",
-    "compare:knowledge": "tsx scripts/knowledge-compare.ts"
+    "compare:knowledge": "tsx scripts/knowledge-compare.ts",
+    "bench:knowledge:components": "tsx scripts/knowledge-component-bench.ts"
   },
   "dependencies": {
     "fastify": "^5.2.0",

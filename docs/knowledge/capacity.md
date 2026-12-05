@@ -25,6 +25,30 @@ Result:
 
 The benchmark inserts parent/child chunks directly, including embeddings and HNSW maintenance, then measures end-to-end `KnowledgeService.search` (dense + sparse + fusion + rerank + citations + logging). It is deliberately harsher than a warm production cache.
 
+Additional measured runs:
+
+| Run | p50 | p95 | p99 | Recall@10 | Ingestion |
+| -- | -- | -- | -- | -- | -- |
+| 10k, rerank on, concurrency 1 | 80 ms | 94 ms | 124 ms | 1.0 | 186 chunks/s |
+| 10k, rerank off, concurrency 1 | 99 ms | 144 ms | 181 ms | 1.0 | 142 chunks/s |
+| 10k, rerank on, concurrency 10 | 346 ms | 408 ms | 429 ms | 1.0 | 181 chunks/s |
+| 10k, 100-query batch (`retrieveBatch`) | — | — | — | 1.0 | 24.4 ms/query |
+
+Component benchmark (`pnpm bench:knowledge:components`):
+
+```json
+{
+  "upload": { "files": 50, "megabytes": 150, "milliseconds": 72, "megabytesPerSecond": 2083 },
+  "parse": { "runs": 10, "inputMegabytes": 10, "milliseconds": 122, "megabytesPerSecond": 82 },
+  "embeddings": { "texts": 1000, "tokens": 105000, "milliseconds": 709, "textsPerSecond": 1410, "tokensPerSecond": 148096, "costUsd": 0 },
+  "process": { "rssMb": 241, "heapUsedMb": 49 }
+}
+```
+
+The upload number is local object storage, not a network S3/R2 round trip. The embedding number uses the deterministic provider; hosted providers are network-bound and billed per token. Use the provider rate card to convert tokens/second into cost per 1,000 pages.
+
+The batch result runs 100 independent queries through `retrieveBatch` with `Promise.all`. It improves throughput per query in this benchmark but does not change the runtime's default single-query path, because a normal agent turn has one retrieval query. The optional `KnowledgePort.retrieveBatch` contract is available for callers that genuinely have multiple queries; adopt it only after measuring the caller's own latency and provider cost.
+
 ## Interpretation
 
 - Search latency at 10k chunks is dominated by fixed query work (embedding, two candidate queries, rerank) rather than corpus size.

@@ -27,7 +27,10 @@ await ensureBootstrapAdmin(db, {
 });
 
 const tracer = tracerFromEnv();
-const knowledge = createKnowledgeService(db, config, { workerId: config.workerId });
+const knowledge = createKnowledgeService(db, config, {
+  workerId: config.workerId,
+  ...(tracer ? { tracer } : {}),
+});
 const app = buildApp({
   db,
   config,

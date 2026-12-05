@@ -134,6 +134,7 @@ Tests create and reset a dedicated test database schema. Use a separate database
 - [Knowledge evaluation](docs/knowledge/evaluation.md)
 - [Knowledge frontend contract](docs/knowledge/frontend-contract.md)
 - [Knowledge capacity](docs/knowledge/capacity.md)
+- [Knowledge deployment](docs/knowledge/deployment.md)
 - [Activity and provenance](docs/knowledge/activity.md)
 - [Architecture](docs/architecture/context.md)
 - [Implementation plan](https://linear.app/kasitek/document/kasitek-agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)

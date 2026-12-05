@@ -919,3 +919,17 @@ body { font-size: 14px; }
 .text-button.danger {
   color: var(--danger);
 }
+
+.knowledge-subsection.drop-active,
+#knowledgeDropZone.drop-active {
+  border: 1px dashed var(--line-strong);
+  background: var(--soft-2);
+  border-radius: var(--radius);
+}
+
+#knowledgeDropZone {
+  border: 1px dashed transparent;
+  border-radius: var(--radius);
+  padding: 8px;
+  transition: background .15s ease, border-color .15s ease;
+}

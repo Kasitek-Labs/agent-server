@@ -230,4 +230,4 @@ Knowledge contributes `search.started`, `search.completed`, `search.reranked`, `
 | `KNOWLEDGE_MALWARE_SCAN_ENDPOINT` | — | Optional malware scanner; rejected files are quarantined |
 | `KNOWLEDGE_RETENTION_DAYS` | `30` | Retention window for old versions, logs, and events |
 
-See [operations](operations.md) for deployment and recovery, [security](security.md) for ACLs and isolation, [evaluation](evaluation.md) for quality gates, [frontend contract](frontend-contract.md) for UI work, and [capacity](capacity.md) for benchmark results and scaling.
+See [operations](operations.md) for deployment and recovery, [security](security.md) for ACLs and isolation, [evaluation](evaluation.md) for quality gates, [frontend contract](frontend-contract.md) for UI work, and [capacity](capacity.md) for benchmark results and scaling, and [deployment](deployment.md) for Compose, Railway, and Kubernetes guidance.

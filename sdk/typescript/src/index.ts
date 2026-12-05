@@ -342,6 +342,7 @@ export class AgentServerClient {
     return this.request<{ jobs: KnowledgeJob[]; nextCursor?: string }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/jobs${query.size ? `?${query}` : ""}`);
   }
   cancelKnowledgeJob(kbId: string, jobId: string) { return this.request<{ cancelled: boolean }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/jobs/${encodeURIComponent(jobId)}/cancel`, {}); }
+  compactKnowledgeBase(kbId: string) { return this.request<{ compacted: { staleChunks: number; orphanParents: number } }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/compact`, {}); }
   reembedKnowledgeBase(kbId: string, body: { embeddingModel?: string; embeddingProvider?: string; dimensions?: number } = {}, idempotencyKey?: string) { return this.request<{ job: KnowledgeJob }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/reembed`, body, { ...(idempotencyKey ? { idempotencyKey } : {}) }); }
   activateKnowledgeIndexVersion(kbId: string, version: number) { return this.request<{ knowledgeBase: KnowledgeBase }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/index-versions/${version}/activate`, {}); }
   searchKnowledge(kbId: string, query: string, options: Omit<Record<string, unknown>, "query"> = {}) { return this.request<KnowledgeSearchResult>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/search`, { query, ...options }); }
@@ -356,6 +357,8 @@ export class AgentServerClient {
   evaluateKnowledge(kbId: string, body: { name: string; dataset: Array<Record<string, unknown>>; gate?: Record<string, number>; topK?: number; rerank?: boolean; datasetVersion?: string }) { return this.request<{ evaluation: Record<string, unknown> }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluate`, body); }
   listKnowledgeEvaluations(kbId: string) { return this.request<{ evaluations: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluations`); }
   getKnowledgeEvaluation(kbId: string, evaluationId: string) { return this.request<{ evaluation: Record<string, unknown> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/evaluations/${encodeURIComponent(evaluationId)}`); }
+  getKnowledgeDashboard() { return this.request<{ dashboard: Record<string, unknown> }>("GET", "/v1/knowledge/dashboard"); }
+  updateKnowledgeFeedback(kbId: string, feedbackId: string, status: string) { return this.request<{ feedback: Record<string, unknown> }>("PATCH", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/feedback/${encodeURIComponent(feedbackId)}`, { status }); }
   submitKnowledgeFeedback(kbId: string, body: { runId?: string; rating?: number; comment?: string; answerId?: string; citationIds?: string[] }) { return this.request<{ feedback: Record<string, unknown> }>("POST", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/feedback`, body); }
   listKnowledgeFeedback(kbId: string) { return this.request<{ feedback: Array<Record<string, unknown>> }>("GET", `/v1/knowledge-bases/${encodeURIComponent(kbId)}/feedback`); }
   listAgentKnowledgeBases(agentId: string, versionId?: string) { return this.request<{ versionId: string; knowledgeBases: Array<Record<string, unknown>> }>("GET", `/v1/agents/${encodeURIComponent(agentId)}/knowledge-bases${versionId ? `?versionId=${encodeURIComponent(versionId)}` : ""}`); }
