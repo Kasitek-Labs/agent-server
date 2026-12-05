@@ -141,7 +141,7 @@ pnpm tsx scripts/knowledge-benchmark.ts --chunks 100000 --queries 200
 pnpm tsx scripts/knowledge-benchmark.ts --chunks 1000000 --queries 500
 ```
 
-For 1M and 10M, run against a staging database with production-like hardware and record:
+For the dedicated 1M/10M setup, hardware targets, tuning, and acceptance gates, see [scale-benchmark](scale-benchmark.md). For 1M and 10M, run against a staging database with production-like hardware and record:
 
 - ingestion wall time, chunks/second, embedding tokens/second
 - p50/p95/p99 search latency with and without reranking
