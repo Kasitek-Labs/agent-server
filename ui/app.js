@@ -903,7 +903,8 @@ async function refresh() {
   }
 }
 
-async function loadIds() {
+async function loadIds(event) {
+  event?.preventDefault();
   const conversationId = $("conversationIdInput").value.trim();
   const runId = $("runIdInput").value.trim();
   try {
@@ -920,6 +921,7 @@ async function loadIds() {
       setStatus(`run ${shortId(runId)}: ${payload.run.status}`);
     }
     if (conversationId) await loadActivity({ quiet: true });
+    closeDialog("openIdDialog");
     closeSystem();
   } catch (error) {
     toast(error.message);
@@ -971,13 +973,30 @@ async function loadProvider() {
   try {
     const payload = await api("GET", "/v1/providers");
     state.provider = payload.provider;
+    const summary = $("providerSummary");
+    summary.innerHTML = "";
     if (payload.provider) {
       $("providerKind").value = payload.provider.provider;
       $("providerBaseUrl").value = payload.provider.baseUrl;
       $("providerModel").value = payload.provider.model;
-      $("providerStatus").textContent = `Saved · ${payload.provider.provider} · ${payload.provider.model}`;
+      const rows = [
+        ["Provider", payload.provider.provider],
+        ["Model", payload.provider.model],
+        ["Base URL", payload.provider.baseUrl],
+        ["API key", payload.provider.hasApiKey ? "Saved" : "Missing"],
+      ];
+      for (const [label, value] of rows) {
+        const row = document.createElement("div");
+        row.className = "summary-row";
+        const key = document.createElement("span");
+        key.textContent = label;
+        const val = document.createElement("span");
+        val.textContent = value;
+        row.append(key, val);
+        summary.appendChild(row);
+      }
     } else {
-      $("providerStatus").textContent = "No provider configured yet.";
+      summary.textContent = "No provider configured yet.";
     }
   } catch {
     // non-admin members cannot read provider settings
@@ -990,7 +1009,8 @@ function providerDefaults(kind) {
   return { baseUrl: "", model: "" };
 }
 
-async function saveProvider() {
+async function saveProvider(event) {
+  event?.preventDefault();
   try {
     const payload = await api("PUT", "/v1/providers", {
       provider: $("providerKind").value,
@@ -1001,6 +1021,8 @@ async function saveProvider() {
     state.provider = payload.provider;
     $("providerApiKey").value = "";
     $("providerStatus").textContent = `Saved · ${payload.provider.provider} · ${payload.provider.model}`;
+    await loadProvider();
+    closeDialog("providerDialog");
     toast("Provider saved.");
   } catch (error) {
     $("providerStatus").textContent = `error: ${error.message}`;
@@ -1055,7 +1077,8 @@ async function loadApiKeys() {
   }
 }
 
-async function createApiKey() {
+async function createApiKey(event) {
+  event?.preventDefault();
   try {
     const payload = await api("POST", "/v1/api-keys", {
       label: $("apiKeyLabel").value.trim() || "api-key",
@@ -1136,7 +1159,8 @@ async function loadCredentials() {
   }
 }
 
-async function createCredential() {
+async function createCredential(event) {
+  event?.preventDefault();
   try {
     const name = $("credentialName").value.trim();
     const reference = $("credentialReference").value.trim();
@@ -1153,6 +1177,8 @@ async function createCredential() {
     $("credentialReference").value = "";
     $("credentialStatus").textContent = "Credential reference added.";
     await loadCredentials();
+    closeDialog("credentialDialog");
+    toast("Credential reference added.");
   } catch (error) {
     $("credentialStatus").textContent = `error: ${error.message}`;
   }
@@ -1214,7 +1240,8 @@ async function loadTeam() {
   }
 }
 
-async function createInvite() {
+async function createInvite(event) {
+  event?.preventDefault();
   const email = $("inviteEmail").value.trim();
   if (!email) {
     $("inviteStatus").textContent = "Enter an email address.";
@@ -1253,16 +1280,49 @@ async function createInvite() {
   }
 }
 
+function openDialog(id) {
+  const dialog = $(id);
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeDialog(id) {
+  const dialog = $(id);
+  if (dialog.open) dialog.close();
+}
+
+function openProviderDialog() {
+  if (state.provider) {
+    $("providerKind").value = state.provider.provider;
+    $("providerBaseUrl").value = state.provider.baseUrl;
+    $("providerModel").value = state.provider.model;
+  }
+  $("providerStatus").textContent = "";
+  openDialog("providerDialog");
+}
+
+function openInviteDialog() {
+  $("inviteStatus").textContent = "";
+  openDialog("inviteDialog");
+}
+
+function showSettingsTab(tab) {
+  for (const button of document.querySelectorAll(".settings-tab")) {
+    button.classList.toggle("active", button.dataset.settingsTab === tab);
+  }
+  for (const panel of document.querySelectorAll(".settings-panel")) {
+    panel.hidden = panel.dataset.settingsPanel !== tab;
+  }
+}
+
 function openSystem() {
   $("sessionInfo").textContent = state.session
     ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
   const admin = state.session?.role === "admin";
-  $("teamSection").hidden = !admin;
-  $("providerSection").hidden = !admin;
-  $("apiKeysSection").hidden = !admin;
-  $("credentialsSection").hidden = !admin;
-  $("systemSection").hidden = !admin;
+  for (const id of ["tabProvider", "tabApiKeys", "tabTools", "tabTeam", "tabSystem"]) {
+    $(id).hidden = !admin;
+  }
+  showSettingsTab(admin ? "provider" : "advanced");
   if (admin) {
     loadProvider().catch(() => undefined);
     loadTeam().catch(() => undefined);
@@ -1270,10 +1330,13 @@ function openSystem() {
     loadCredentials().catch(() => undefined);
     loadSystem().catch(() => undefined);
   }
-  if (!$( "systemDialog").open) $( "systemDialog").showModal();
+  if (!$("systemDialog").open) $("systemDialog").showModal();
 }
 
 function closeSystem() {
+  for (const id of ["providerDialog", "apiKeyDialog", "credentialDialog", "inviteDialog", "openIdDialog", "deadJobsDialog"]) {
+    closeDialog(id);
+  }
   if ($("systemDialog").open) $("systemDialog").close();
 }
 
@@ -1291,11 +1354,32 @@ function bindEvents() {
   $("useApiKey").addEventListener("click", () => showAuthView("apiKey"));
   $("backToLogin").addEventListener("click", () => showAuthView("login"));
   $("backToLoginApi").addEventListener("click", () => showAuthView("login"));
-  $("inviteButton").addEventListener("click", createInvite);
-  $("saveProvider").addEventListener("click", saveProvider);
+  $("providerForm").addEventListener("submit", saveProvider);
   $("testProvider").addEventListener("click", testProvider);
-  $("createApiKey").addEventListener("click", createApiKey);
-  $("createCredential").addEventListener("click", createCredential);
+  $("apiKeyCreateForm").addEventListener("submit", createApiKey);
+  $("credentialForm").addEventListener("submit", createCredential);
+  $("inviteForm").addEventListener("submit", createInvite);
+  $("openIdForm").addEventListener("submit", loadIds);
+  $("configureProvider").addEventListener("click", openProviderDialog);
+  $("createApiKeyButton").addEventListener("click", () => openDialog("apiKeyDialog"));
+  $("addCredentialButton").addEventListener("click", () => openDialog("credentialDialog"));
+  $("inviteButton").addEventListener("click", openInviteDialog);
+  $("openIdButton").addEventListener("click", () => openDialog("openIdDialog"));
+  $("deadJobsButton").addEventListener("click", () => openDialog("deadJobsDialog"));
+  $("providerCancel").addEventListener("click", () => closeDialog("providerDialog"));
+  $("providerClose").addEventListener("click", () => closeDialog("providerDialog"));
+  $("apiKeyCancel").addEventListener("click", () => closeDialog("apiKeyDialog"));
+  $("apiKeyClose").addEventListener("click", () => closeDialog("apiKeyDialog"));
+  $("credentialCancel").addEventListener("click", () => closeDialog("credentialDialog"));
+  $("credentialClose").addEventListener("click", () => closeDialog("credentialDialog"));
+  $("inviteCancel").addEventListener("click", () => closeDialog("inviteDialog"));
+  $("inviteClose").addEventListener("click", () => closeDialog("inviteDialog"));
+  $("openIdCancel").addEventListener("click", () => closeDialog("openIdDialog"));
+  $("openIdClose").addEventListener("click", () => closeDialog("openIdDialog"));
+  $("deadJobsClose").addEventListener("click", () => closeDialog("deadJobsDialog"));
+  for (const tab of document.querySelectorAll(".settings-tab")) {
+    tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
+  }
   $("providerKind").addEventListener("change", () => {
     const defaults = providerDefaults($("providerKind").value);
     if (!state.provider || state.provider.provider !== $("providerKind").value) {

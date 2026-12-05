@@ -771,6 +771,8 @@ describe("agent server", () => {
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await signIn(page);
       await page.click("#openSystem");
+      await page.click("#tabAdvanced");
+      await page.click("#openIdButton");
       await page.fill("#conversationIdInput", conversationId);
       await page.fill("#runIdInput", first.body.runId);
       await page.click("#loadIds");
@@ -785,6 +787,8 @@ describe("agent server", () => {
       expect(transcript).toContain("approved in ui");
 
       await page.click("#openSystem");
+      await page.click("#tabAdvanced");
+      await page.click("#openIdButton");
       await page.fill("#runIdInput", second.body.runId);
       await page.click("#loadIds");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
@@ -821,6 +825,8 @@ describe("agent server", () => {
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await signIn(page);
       await page.click("#openSystem");
+      await page.click("#tabAdvanced");
+      await page.click("#openIdButton");
       await page.fill("#conversationIdInput", conversationId);
       await page.click("#loadIds");
       await page.waitForFunction(
@@ -1205,6 +1211,8 @@ describe("agent server", () => {
         { timeout: 15000 },
       );
       await page.click("#openSystem");
+      await page.click("#tabAdvanced");
+      await page.click("#deadJobsButton");
       await page.click("#listDead");
       await page.waitForFunction(
         () => document.querySelector("#adminStatus")?.textContent?.includes("No dead jobs"),

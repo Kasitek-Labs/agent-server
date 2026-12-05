@@ -233,9 +233,77 @@
       <h2>Settings</h2>
       <button id="systemClose" class="icon-button" type="button" aria-label="Close">×</button>
     </div>
-    <div class="dialog-body">
-      <section id="providerSection" class="system-section" hidden>
-        <div class="nav-label">AI provider</div>
+    <div class="dialog-body settings-body">
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="Settings sections">
+          <button class="settings-tab" id="tabProvider" type="button" data-settings-tab="provider" hidden>AI provider</button>
+          <button class="settings-tab" id="tabApiKeys" type="button" data-settings-tab="api-keys" hidden>API keys</button>
+          <button class="settings-tab" id="tabTools" type="button" data-settings-tab="tools" hidden>Tools</button>
+          <button class="settings-tab" id="tabTeam" type="button" data-settings-tab="team" hidden>Team</button>
+          <button class="settings-tab" id="tabSystem" type="button" data-settings-tab="system" hidden>System</button>
+          <button class="settings-tab active" id="tabAdvanced" type="button" data-settings-tab="advanced">Advanced</button>
+        </nav>
+        <div class="settings-panels">
+          <section id="providerSection" class="settings-panel" data-settings-panel="provider" hidden>
+            <h3 class="settings-title">AI provider</h3>
+            <div id="providerSummary" class="settings-summary">No provider configured.</div>
+            <button id="configureProvider" class="btn primary" type="button">Configure provider</button>
+          </section>
+
+          <section id="apiKeysSection" class="settings-panel" data-settings-panel="api-keys" hidden>
+            <h3 class="settings-title">API keys</h3>
+            <div id="apiKeysList" class="team-list"></div>
+            <button id="createApiKeyButton" class="btn secondary" type="button">Create API key</button>
+            <div id="apiKeyStatus" class="invite-status"></div>
+          </section>
+
+          <section id="credentialsSection" class="settings-panel" data-settings-panel="tools" hidden>
+            <h3 class="settings-title">Tools & credentials</h3>
+            <div id="toolsList" class="team-list"></div>
+            <div id="credentialsList" class="team-list"></div>
+            <button id="addCredentialButton" class="btn secondary" type="button">Add credential</button>
+            <div id="credentialStatus" class="invite-status"></div>
+          </section>
+
+          <section id="teamSection" class="settings-panel" data-settings-panel="team" hidden>
+            <h3 class="settings-title">Team</h3>
+            <div id="teamList" class="team-list"></div>
+            <button id="inviteButton" class="btn secondary" type="button">Invite teammate</button>
+            <div id="inviteStatus" class="invite-status"></div>
+          </section>
+
+          <section id="systemSection" class="settings-panel" data-settings-panel="system" hidden>
+            <h3 class="settings-title">System</h3>
+            <div id="systemStatus" class="invite-status"></div>
+          </section>
+
+          <section id="advancedSection" class="settings-panel" data-settings-panel="advanced">
+            <h3 class="settings-title">Advanced</h3>
+            <div class="settings-subsection">
+              <div class="nav-label">Session</div>
+              <p id="sessionInfo" class="meta"></p>
+              <button id="logout" class="btn secondary" type="button">Sign out</button>
+            </div>
+            <div class="settings-subsection">
+              <div class="nav-label">Tools</div>
+              <div class="button-row">
+                <button id="openIdButton" class="btn secondary" type="button">Open by ID</button>
+                <button id="deadJobsButton" class="btn secondary" type="button">Dead jobs</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="providerDialog" class="dialog small-dialog">
+    <form id="providerForm">
+      <div class="dialog-head">
+        <h2>AI provider</h2>
+        <button id="providerClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
         <div class="inline-fields">
           <label class="field"><span>Provider</span>
             <select id="providerKind">
@@ -248,25 +316,46 @@
         </div>
         <label class="field"><span>Base URL</span><input id="providerBaseUrl" placeholder="https://api.openai.com/v1" /></label>
         <label class="field"><span>API key</span><input id="providerApiKey" type="password" autocomplete="off" placeholder="Leave blank to keep the saved key" /></label>
-        <div class="button-row">
-          <button id="saveProvider" class="btn primary" type="button">Save provider</button>
-          <button id="testProvider" class="btn secondary" type="button">Test connection</button>
-        </div>
         <div id="providerStatus" class="invite-status"></div>
-      </section>
-      <section id="apiKeysSection" class="system-section" hidden>
-        <div class="nav-label">API keys</div>
-        <div id="apiKeysList" class="team-list"></div>
-        <div class="inline-fields">
-          <label class="field"><span>Label</span><input id="apiKeyLabel" placeholder="CI / automation" /></label>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Keys are encrypted at rest.</p>
+        <div class="dialog-actions">
+          <button id="providerCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="testProvider" class="btn secondary" type="button">Test</button>
+          <button id="saveProvider" class="btn primary" type="submit">Save provider</button>
         </div>
-        <button id="createApiKey" class="btn secondary" type="button">Create API key</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="apiKeyDialog" class="dialog small-dialog">
+    <form id="apiKeyCreateForm">
+      <div class="dialog-head">
+        <h2>Create API key</h2>
+        <button id="apiKeyClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <label class="field"><span>Label</span><input id="apiKeyLabel" placeholder="CI / automation" /></label>
         <div id="apiKeyStatus" class="invite-status"></div>
-      </section>
-      <section id="credentialsSection" class="system-section" hidden>
-        <div class="nav-label">Tools & credentials</div>
-        <div id="toolsList" class="team-list"></div>
-        <div id="credentialsList" class="team-list"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">The key is shown once.</p>
+        <div class="dialog-actions">
+          <button id="apiKeyCancel" class="btn secondary" type="button">Close</button>
+          <button id="createApiKey" class="btn primary" type="submit">Create key</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="credentialDialog" class="dialog small-dialog">
+    <form id="credentialForm">
+      <div class="dialog-head">
+        <h2>Add credential</h2>
+        <button id="credentialClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
         <div class="inline-fields">
           <label class="field"><span>Name</span><input id="credentialName" placeholder="stripe-production" /></label>
           <label class="field"><span>Provider</span>
@@ -278,18 +367,27 @@
           </label>
         </div>
         <label class="field"><span>Reference</span><input id="credentialReference" placeholder="STRIPE_API_KEY or /run/secrets/stripe" /></label>
-        <button id="createCredential" class="btn secondary" type="button">Add credential reference</button>
         <div id="credentialStatus" class="invite-status"></div>
-      </section>
-      <section id="systemSection" class="system-section" hidden>
-        <div class="nav-label">System</div>
-        <div id="systemStatus" class="invite-status"></div>
-      </section>
-      <section id="teamSection" class="system-section" hidden>
-        <div class="nav-label">Team</div>
-        <div id="teamList" class="team-list"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Values are resolved at execution time.</p>
+        <div class="dialog-actions">
+          <button id="credentialCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="createCredential" class="btn primary" type="submit">Add credential</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="inviteDialog" class="dialog small-dialog">
+    <form id="inviteForm">
+      <div class="dialog-head">
+        <h2>Invite teammate</h2>
+        <button id="inviteClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
         <div class="inline-fields">
-          <label class="field"><span>Invite email</span><input id="inviteEmail" type="email" placeholder="teammate@company.com" /></label>
+          <label class="field"><span>Email</span><input id="inviteEmail" type="email" placeholder="teammate@company.com" /></label>
           <label class="field"><span>Role</span>
             <select id="inviteRole">
               <option value="user">Member</option>
@@ -297,32 +395,53 @@
             </select>
           </label>
         </div>
-        <button id="inviteButton" class="btn secondary" type="button">Create invite link</button>
         <div id="inviteStatus" class="invite-status"></div>
-      </section>
-      <section class="system-section">
-        <div class="nav-label">Session</div>
-        <p id="sessionInfo" class="meta"></p>
-        <button id="logout" class="btn secondary" type="button">Sign out</button>
-      </section>
-      <section class="system-section">
-        <div class="nav-label">Open by ID</div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Invite links expire after 7 days.</p>
+        <div class="dialog-actions">
+          <button id="inviteCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="inviteSubmit" class="btn primary" type="submit">Create invite</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="openIdDialog" class="dialog small-dialog">
+    <form id="openIdForm">
+      <div class="dialog-head">
+        <h2>Open by ID</h2>
+        <button id="openIdClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
         <div class="inline-fields">
           <label class="field"><span>Conversation</span><input id="conversationIdInput" placeholder="Conversation ID" /></label>
           <label class="field"><span>Run</span><input id="runIdInput" placeholder="Run ID" /></label>
         </div>
-        <button id="loadIds" class="btn secondary" type="button">Open</button>
-      </section>
-      <section class="system-section">
-        <div class="nav-label">Dead jobs</div>
-        <label class="field"><span>Job ID</span><input id="jobId" placeholder="Outbox job ID" /></label>
-        <div class="button-row">
-          <button id="listDead" class="btn secondary" type="button">List dead jobs</button>
-          <button id="reclaim" class="btn secondary" type="button">Reclaim expired</button>
-          <button id="replayJob" class="btn secondary" type="button">Replay job</button>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">Leave one blank if you only have one ID.</p>
+        <div class="dialog-actions">
+          <button id="openIdCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="loadIds" class="btn primary" type="submit">Open</button>
         </div>
-        <pre id="adminStatus" class="admin-status"></pre>
-      </section>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="deadJobsDialog" class="dialog small-dialog">
+    <div class="dialog-head">
+      <h2>Dead jobs</h2>
+      <button id="deadJobsClose" class="icon-button" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <label class="field"><span>Job ID</span><input id="jobId" placeholder="Outbox job ID" /></label>
+      <div class="button-row">
+        <button id="listDead" class="btn secondary" type="button">List dead jobs</button>
+        <button id="reclaim" class="btn secondary" type="button">Reclaim expired</button>
+        <button id="replayJob" class="btn secondary" type="button">Replay job</button>
+      </div>
+      <pre id="adminStatus" class="admin-status"></pre>
     </div>
   </dialog>
 
