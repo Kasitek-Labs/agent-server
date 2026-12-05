@@ -35,15 +35,40 @@ export interface ProviderPresetView {
   apiKeyOptional: boolean;
 }
 
+const HIDDEN_PROVIDER_VARIANTS = new Set([
+  "openai-responses",
+  "google-openai",
+  "opencode-responses",
+  "opencode-anthropic",
+  "opencode-google",
+  "opencode-go-responses",
+  "opencode-go-anthropic",
+  "opencode-go-google",
+]);
+
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  openai: "OpenAI",
+  opencode: "OpenCode Console",
+  "opencode-go": "OpenCode Go",
+  google: "Google Gemini",
+  anthropic: "Anthropic",
+};
+
+export function providerDisplayName(preset: { id: string; name: string }): string {
+  return PROVIDER_DISPLAY_NAMES[preset.id] ?? preset.name.replace(/\s*\([^)]*\)\s*$/, "");
+}
+
 export function listProviderPresets(): ProviderPresetView[] {
   return [
-    ...listModelProviderPresets().map((preset) => ({
-      id: preset.id,
-      name: preset.name,
-      protocol: preset.protocol,
-      defaultBaseUrl: preset.defaultBaseUrl,
-      apiKeyOptional: Boolean(preset.apiKeyOptional),
-    })),
+    ...listModelProviderPresets()
+      .filter((preset) => !HIDDEN_PROVIDER_VARIANTS.has(preset.id))
+      .map((preset) => ({
+        id: preset.id,
+        name: providerDisplayName(preset),
+        protocol: preset.protocol,
+        defaultBaseUrl: preset.defaultBaseUrl,
+        apiKeyOptional: Boolean(preset.apiKeyOptional),
+      })),
     {
       id: "custom",
       name: "Custom OpenAI-compatible",
@@ -112,7 +137,7 @@ export async function saveProviderCredential(
   if (!row) throw new Error("could not save provider");
   return {
     provider: row.provider,
-    name: preset.name,
+    name: providerDisplayName(preset),
     protocol: preset.protocol,
     baseUrl: row.base_url,
     model: row.model || "",
@@ -170,7 +195,7 @@ export async function getMaskedProvider(
   const preset = resolvePreset(row.provider);
   return {
     provider: preset?.id ?? row.provider,
-    name: preset?.name ?? row.provider,
+    name: preset ? providerDisplayName(preset) : row.provider,
     protocol: preset?.protocol ?? "openai-chat",
     baseUrl: row.base_url || preset?.defaultBaseUrl || "",
     model: row.model || "",

@@ -159,6 +159,7 @@ describe("provider credentials", () => {
       });
       expect(presets.json().presets.some((preset: { id: string }) => preset.id === "google")).toBe(true);
       expect(presets.json().presets.some((preset: { id: string }) => preset.id === "anthropic")).toBe(true);
+      expect(presets.json().presets.some((preset: { id: string }) => preset.id === "opencode-anthropic")).toBe(false);
       const saved = await app.inject({
         method: "PUT",
         url: "/v1/providers",
