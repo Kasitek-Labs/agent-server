@@ -489,7 +489,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .field { display: flex; flex-direction: column; gap: 8px; margin-bottom: 22px; }
 .field > span:first-child { font-size: 16px; font-weight: 600; }
-.field input, .field textarea {
+.field input, .field textarea, .field select {
   width: 100%;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
@@ -499,7 +499,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   outline: 0;
 }
 .field textarea { resize: vertical; min-height: 110px; line-height: 1.5; }
-.field input:focus, .field textarea:focus { border-color: #6b6b66; }
+.field select { height: 42px; cursor: pointer; }
+.field input:focus, .field textarea:focus, .field select:focus { border-color: #6b6b66; }
 .field-hint { font-size: 13px; color: var(--muted); }
 .meta { color: var(--muted); font-size: 13px; }
 
@@ -729,7 +730,7 @@ body { font-size: 14px; }
 .dialog-body { padding: 18px 24px 6px; max-height: calc(100vh - 190px); }
 .field { gap: 6px; margin-bottom: 16px; }
 .field > span:first-child { font-size: 13px; }
-.field input, .field textarea, .auth-card select {
+.field input, .field textarea, .field select, .auth-card select {
   padding: 8px 10px;
   font-size: 14px;
 }
