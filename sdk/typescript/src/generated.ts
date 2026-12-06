@@ -67,6 +67,11 @@ export const openapiOperations = [
     "description": null
   },
   {
+    "method": "PATCH",
+    "path": "/v1/conversations/{id}",
+    "description": null
+  },
+  {
     "method": "POST",
     "path": "/v1/conversations/{id}/messages",
     "description": null
@@ -584,6 +589,11 @@ export const openapiOperations = [
   {
     "method": "GET",
     "path": "/oauth/client-metadata.json",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/models",
     "description": null
   }
 ] as const;

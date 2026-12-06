@@ -1297,7 +1297,19 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "type": "object",
+                "required": [
+                  "deploymentId"
+                ],
+                "properties": {
+                  "deploymentId": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Optional per-chat model override"
+                  }
+                }
               }
             }
           }
@@ -1324,6 +1336,37 @@
         "responses": {
           "200": {
             "description": "conversation"
+          }
+        }
+      },
+      "patch": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Per-chat model override; null clears it"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Conversation model updated"
+          },
+          "400": {
+            "description": "Invalid model"
+          },
+          "404": {
+            "description": "Conversation not found"
           }
         }
       }
@@ -5840,6 +5883,15 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Tool-capable provider models and the current model"
           }
         }
       }
