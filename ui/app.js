@@ -991,6 +991,16 @@ function applyActivityEvent(event) {
       }
       break;
     }
+    case "tool.catalog.loaded":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "tool",
+        type: event.type,
+        summary: `Catalog loaded: ${Array.isArray(data.tools) ? data.tools.length : 0} tool${Array.isArray(data.tools) && data.tools.length === 1 ? "" : "s"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
     case "tool.search":
       addActivityStep(lane, {
         key: event.id,

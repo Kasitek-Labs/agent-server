@@ -230,6 +230,13 @@ export function activityFromRunEvent(
         type: event.type,
         summary: `Retrying ${event.toolName} (attempt ${event.attempt})`,
       };
+    case "tool.catalog.loaded":
+      return {
+        ...base,
+        kind: "tool",
+        type: event.type,
+        summary: `Catalog loaded: ${event.tools.length} tool${event.tools.length === 1 ? "" : "s"}`,
+      };
     case "tool.search":
       return {
         ...base,
