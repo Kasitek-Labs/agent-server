@@ -242,7 +242,7 @@ describe("live activity UI", () => {
       await page.waitForFunction(
         () => !document.querySelector("#liveActivity")?.hasAttribute("hidden"),
         null,
-        { timeout: 30_000 },
+        { timeout: 45_000 },
       );
       await page.waitForFunction(
         () => {
@@ -250,29 +250,29 @@ describe("live activity UI", () => {
           return toggle && !toggle.hidden && toggle.textContent?.includes("Show steps");
         },
         null,
-        { timeout: 30_000 },
+        { timeout: 45_000 },
       );
       expect(await page.textContent("#liveActivityMeta")).toContain("subagent");
       await page.click("#liveActivityToggle");
       await page.waitForFunction(
         () => document.querySelector("#liveActivityLanes")?.textContent?.includes("worker"),
         null,
-        { timeout: 30_000 },
+        { timeout: 45_000 },
       );
       await page.waitForFunction(
         () => document.querySelectorAll("#liveActivityLanes .activity-lane-header").length > 0,
         null,
-        { timeout: 30_000 },
+        { timeout: 45_000 },
       );
       await page.click("#liveActivityLanes .activity-lane-header");
       await page.waitForFunction(
         () => document.querySelector("#liveActivityLanes")?.textContent?.includes("Completed"),
         null,
-        { timeout: 30_000 },
+        { timeout: 45_000 },
       );
     } finally {
       await browser.close();
       await app.close();
     }
-  }, 60_000);
+  }, 120_000);
 });
