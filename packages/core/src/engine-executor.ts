@@ -45,8 +45,15 @@ export class EngineRunExecutor implements RunExecutor {
     await this.client.submit(runId, runId);
   }
 
-  async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
+  async resumeRun(
+    runId: string,
+    decisionOrDecisions: ApprovalDecision | readonly ApprovalDecision[],
+  ): Promise<void> {
     if (!this.db) throw new Error("EngineRunExecutor resume requires a database");
+    const decision = Array.isArray(decisionOrDecisions)
+      ? decisionOrDecisions[0]
+      : (decisionOrDecisions as ApprovalDecision);
+    if (!decision) throw new Error(`Run ${runId} has no approval decision`);
     const run = await this.db.one<{ pending_approvals: Array<{ opId?: string }> }>(
       `select pending_approvals from runs where id = $1`,
       [runId],

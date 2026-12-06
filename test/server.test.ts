@@ -2852,7 +2852,10 @@ describe("agent server", () => {
       [secondWaiting.body.runId],
     );
     expect(completed).toHaveLength(1);
-    expect(completed[0]?.data.result).toEqual({ value: "after" });
+    expect(completed[0]?.data.result).toEqual({
+      result: { value: "after" },
+      editedArguments: { value: "after" },
+    });
     const audit = await db.one<{
       edited_arguments: { value: string };
       fingerprint: string;
@@ -2966,6 +2969,62 @@ describe("agent server", () => {
     expect(conversation.body.messages.at(-1).content).toBe("always second");
     const requests = await db.query(`select id from approval_requests`);
     expect(requests).toHaveLength(1);
+  });
+
+  it("holds multiple approvals from one turn and resumes when all are decided", async () => {
+    await start([
+      {
+        toolCalls: [
+          { callId: "m1", name: "write_thing", arguments: { value: "one" } },
+          { callId: "m2", name: "write_thing", arguments: { value: "two" } },
+        ],
+      },
+      { content: "multi approval done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-multi-turn-agent", {
+      instructions: "Use the tool twice.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write twice",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    expect(inbox.body.approvals).toHaveLength(2);
+    const first = inbox.body.approvals[0];
+    const second = inbox.body.approvals[1];
+    const firstDecision = await request("POST", `/v1/approvals/${first.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(firstDecision.status).toBe(200);
+    const stillWaiting = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(stillWaiting.body.run.status).toBe("waiting");
+    expect(stillWaiting.body.run.pending_approvals).toHaveLength(1);
+
+    const secondDecision = await request("POST", `/v1/approvals/${second.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(secondDecision.status).toBe(200);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("multi approval done");
+    const completed = await db.query<{ type: string }>(
+      `select type from run_events where run_id = $1 and type = 'tool.completed'`,
+      [waiting.body.runId],
+    );
+    expect(completed).toHaveLength(2);
   });
 
   it("batch-decides approvals from multiple runs together", async () => {

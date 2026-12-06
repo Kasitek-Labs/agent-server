@@ -821,7 +821,10 @@ export class LocalRunExecutor implements RunExecutor {
     }
   }
 
-  async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
+  async resumeRun(
+    runId: string,
+    decision: ApprovalDecision | readonly ApprovalDecision[],
+  ): Promise<void> {
     const { db } = this.options;
     const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     if (!run?.state) throw new Error(`Run ${runId} has no resumable state`);

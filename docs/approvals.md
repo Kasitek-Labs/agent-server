@@ -42,8 +42,9 @@ overridden by an approval or by full-access mode.
 Approvals are bound to a SHA-256 fingerprint of source, tool, and canonical
 arguments. Edited arguments are re-validated against the tool schema, get a new
 fingerprint, re-run the hard-deny and policy checks, and do not re-run
-auto-review. Sticky decisions are stored in `approval_decisions` and re-applied
-to later matching calls.
+auto-review. The model receives the edited arguments alongside the tool result:
+`{ "result": ..., "editedArguments": ... }`. Sticky decisions are stored in
+`approval_decisions` and re-applied to later matching calls.
 
 ## API
 
@@ -80,8 +81,10 @@ logged and never block the run.
 ## Durability and expiry
 
 Pending approvals live in `approval_requests`; the canonical run shape is
-`pending_approvals` JSONB (there is no singular path). Pending requests expire
-after 24 hours by default. Expired requests emit `approval.expired` and fail
+`pending_approvals` JSONB (there is no singular path). One assistant turn can
+suspend with several pending approvals; the run resumes only after the batch is
+decided, and decisions already recorded are applied together. Pending requests
+expire after 24 hours by default. Expired requests emit `approval.expired` and fail
 the waiting run with `APPROVAL_EXPIRED`. Engine mode uses `approval_dispatch`
 with retries and statuses `pending`, `dispatching`, `delivered`, and `failed`.
 
@@ -99,8 +102,8 @@ with retries and statuses `pending`, `dispatching`, `delivered`, and `failed`.
 
 ## Verification
 
-- Runtime: `pnpm verify` (typecheck, build, 145+ tests, pack check).
-- Server: `pnpm lint`, `pnpm typecheck`, `pnpm test` with `DATABASE_URL` set.
+- Runtime: `pnpm verify` (typecheck, build, 149 tests, pack check).
+- Server: `pnpm lint`, `pnpm typecheck`, `pnpm test` with `DATABASE_URL` set (266 tests).
 - UI: Playwright coverage in `test/server.test.ts` for mode selection, inline
   cards, approve, deny, scopes, batch inbox, history, mobile layout, and MCP
   approvals.

@@ -43,6 +43,7 @@ import {
 import type {
   AgentMessage,
   AgentSessionDescriptor,
+  ApprovalDecision,
   ApprovalPolicy,
   ApprovalScope,
   JsonObject,
@@ -3100,6 +3101,61 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     editedArguments?: JsonObject;
   };
 
+  const approvalDecisionsForRun = async (
+    tenantId: string,
+    runId: string,
+  ): Promise<ApprovalDecision[]> => {
+    const rows = await deps.db.query<{
+      request_id: string;
+      scope: string;
+      approved: boolean;
+      reason: string | null;
+      edited_arguments: JsonObject | null;
+      decided_by: string | null;
+      auto_reviewed: boolean;
+      policy_rule_id: string | null;
+      decided_at: Date;
+    }>(
+      `select distinct on (d.request_id)
+         d.request_id, d.scope, d.approved, d.reason, d.edited_arguments,
+         d.decided_by, d.auto_reviewed, d.policy_rule_id, d.decided_at
+       from approval_decisions d
+       join approval_requests ar
+         on ar.tenant_id = d.tenant_id and ar.request_id = d.request_id
+       where ar.tenant_id = $1 and ar.run_id = $2
+       order by d.request_id, d.decided_at desc`,
+      [tenantId, runId],
+    );
+    return rows.map((row) => ({
+      approved: row.approved,
+      requestId: row.request_id,
+      scope: row.scope as ApprovalScope,
+      decidedAtMs: row.decided_at.getTime(),
+      ...(row.reason ? { reason: row.reason } : {}),
+      ...(row.edited_arguments ? { editedArguments: row.edited_arguments } : {}),
+      ...(row.decided_by ? { decidedBy: row.decided_by } : {}),
+      ...(row.auto_reviewed ? { autoReviewed: true } : {}),
+      ...(row.policy_rule_id ? { matchedRuleId: row.policy_rule_id } : {}),
+    }));
+  };
+
+  const resumeRunIfReady = async (
+    tenantId: string,
+    runId: string,
+  ): Promise<{ resumed: boolean; pending: number }> => {
+    const pendingRow = await deps.db.one<{ count: string }>(
+      `select count(*)::text as count from approval_requests
+       where tenant_id = $1 and run_id = $2 and status = 'pending'`,
+      [tenantId, runId],
+    );
+    const pending = Number(pendingRow?.count ?? 0);
+    if (pending > 0) return { resumed: false, pending };
+    const decisions = await approvalDecisionsForRun(tenantId, runId);
+    if (decisions.length === 0) return { resumed: false, pending: 0 };
+    await executor.resumeRun(runId, decisions);
+    return { resumed: true, pending: 0 };
+  };
+
   const decideApproval = async (
     auth: { tenantId: string; principalId: string; role: string; grants?: readonly string[] },
     item: ApprovalDecisionInput,
@@ -3235,7 +3291,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [row.id, item.approved ? "approved" : "denied"],
       );
       if ((updated.rowCount ?? 0) === 0) return { kind: "not_pending" as const };
-      if (scope !== "once") {
+      await client.query(
+        `update runs
+         set pending_approvals = coalesce(
+           (select jsonb_agg(entry)
+            from jsonb_array_elements(pending_approvals) entry
+            where entry->>'requestId' <> $2 and entry->>'opId' <> $2),
+           '[]'::jsonb
+         ), updated_at = now()
+         where id = $1`,
+        [row.run_id, row.request_id],
+      );
+      {
         await client.query(
           `insert into approval_decisions(
              id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
@@ -3293,9 +3360,6 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         result: { requestId: item.requestId, runId: row.run_id, status: "not_pending" },
       };
     }
-    if (deps.config.executionMode !== "engine") {
-      await executor.resumeRun(row.run_id, decision);
-    }
     return {
       ok: true,
       result: {
@@ -3331,6 +3395,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "APPROVAL_NOT_PENDING", message: "approval request is no longer pending" } };
     }
+    if (deps.config.executionMode !== "engine") {
+      await resumeRunIfReady(auth.tenantId, outcome.result.runId);
+    }
     await audit(deps.db, auth, "approval.decide", "approval_request", id, {
       requestId: row.request_id,
       approved: body.approved,
@@ -3356,6 +3423,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         return { error: outcome.error };
       }
       results.push(outcome.result);
+    }
+    if (deps.config.executionMode !== "engine") {
+      for (const runId of new Set(results.map((result) => result.runId).filter(Boolean))) {
+        await resumeRunIfReady(auth.tenantId, runId);
+      }
     }
     await audit(deps.db, auth, "approval.decide", "approval_request", undefined, {
       count: results.length,
@@ -3527,7 +3599,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       fingerprint: string;
       scopes: string[];
     }>(
-      `select id, request_id, matched_rule_id, scopes from approval_requests
+      `select id, request_id, matched_rule_id, fingerprint, scopes from approval_requests
        where tenant_id = $1 and run_id = $2 and request_id = $3 and status = 'pending'`,
       [auth.tenantId, id, requestId],
     );
@@ -3559,7 +3631,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [approvalRequest.id, body.approved ? "approved" : "denied"],
       );
       if ((claimed.rowCount ?? 0) === 0) return false;
-      if (scope !== "once") {
+      await client.query(
+        `update runs
+         set pending_approvals = coalesce(
+           (select jsonb_agg(entry)
+            from jsonb_array_elements(pending_approvals) entry
+            where entry->>'requestId' <> $2 and entry->>'opId' <> $2),
+           '[]'::jsonb
+         ), updated_at = now()
+         where id = $1`,
+        [id, requestId],
+      );
+      {
         await client.query(
           `insert into approval_decisions(
              id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
@@ -3619,7 +3702,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       });
       return { runId: id, requestId, scope, status: "resuming" };
     }
-    await executor.resumeRun(id, decision);
+    await resumeRunIfReady(auth.tenantId, id);
     await audit(deps.db, auth, "run.approve", "run", id, {
       approved: body.approved,
       requestId,
