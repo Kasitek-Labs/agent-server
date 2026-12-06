@@ -102,7 +102,7 @@ with retries and statuses `pending`, `dispatching`, `delivered`, and `failed`.
 
 ## Verification
 
-- Runtime: `pnpm verify` (typecheck, build, 149 tests, pack check).
+- Runtime: `pnpm verify` (typecheck, build, 150 tests, pack check).
 - Server: `pnpm lint`, `pnpm typecheck`, `pnpm test` with `DATABASE_URL` set (266 tests).
 - UI: Playwright coverage in `test/server.test.ts` for mode selection, inline
   cards, approve, deny, scopes, batch inbox, history, mobile layout, and MCP
