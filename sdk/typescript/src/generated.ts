@@ -620,6 +620,16 @@ export const openapiOperations = [
     "method": "POST",
     "path": "/v1/approval-dispatch/{id}/replay",
     "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/approvals/{id}/decision",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/approvals/preview",
+    "description": null
   }
 ] as const;
 

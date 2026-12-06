@@ -193,7 +193,7 @@ describe("engine worker contract", () => {
     });
     expect(first.status).toBe("Waiting");
     expect(toolCalls).toBe(0);
-    const pending = first.status === "Waiting" ? first.pendingApproval : undefined;
+    const pending = first.status === "Waiting" ? first.pendingApprovals[0] : undefined;
     expect(pending?.opId).toBeTruthy();
     const execution = await client.get("exec-approval");
     expect(execution.wait?.id).toBeTruthy();

@@ -61,19 +61,28 @@ export function createDefaultModelFactory(
   };
 }
 
+function defaultToolRisk(tool: ToolConfig): ToolDefinition["risk"] {
+  if (tool.kind === "echo") return "read";
+  if (tool.kind !== "http") return undefined;
+  const host = (() => {
+    try {
+      return new URL(tool.url ?? "").hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  })();
+  if (/(stripe|paypal|checkout|billing|payment)/.test(host)) return "financial";
+  if (/(admin|iam|identity|auth0|okta|vault|secrets)/.test(host)) return "admin";
+  if (tool.method === "GET") return "read";
+  if (tool.method === "DELETE") return "destructive";
+  return "write";
+}
+
 function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDefinition {
   const source =
     tool.source ??
     (tool.kind === "mcp" ? "mcp" : tool.kind === "http" ? "http" : "custom");
-  const risk =
-    tool.risk ??
-    (tool.kind === "http"
-      ? tool.method === "GET"
-        ? "read"
-        : "write"
-      : tool.kind === "echo"
-        ? "read"
-        : undefined);
+  const risk = tool.risk ?? defaultToolRisk(tool);
   const base: ToolDefinition = {
     name: tool.name,
     description: tool.description,

@@ -157,7 +157,7 @@ export function activityFromRunEvent(
         ...base,
         kind: "approval",
         type: event.type,
-        summary: `Waiting for approval: ${event.pendingApproval.toolName ?? "tool call"}`,
+        summary: `Waiting for approval: ${event.pendingApprovals[0]?.toolName ?? "tool call"}`,
       };
     case "run.handoff":
       return {

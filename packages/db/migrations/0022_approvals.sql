@@ -58,6 +58,8 @@ create table if not exists approval_decisions (
   edited_arguments jsonb,
   decided_by text,
   auto_reviewed boolean not null default false,
+  policy_rule_id text,
+  fingerprint text,
   decided_at timestamptz not null default now(),
   expires_at timestamptz,
   unique (tenant_id, scope_key)
@@ -83,3 +85,7 @@ create table if not exists approval_dispatch (
 
 create index if not exists approval_dispatch_ready
   on approval_dispatch (status, available_at, id);
+
+-- Canonical pending approvals are an array. The singular path is removed.
+alter table runs drop column if exists pending_approval;
+alter table runs add column if not exists pending_approvals jsonb not null default '[]'::jsonb;

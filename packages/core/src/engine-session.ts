@@ -486,8 +486,8 @@ class EngineSessionHandle implements AgentSessionHandle {
   async resume(decision?: ApprovalDecision): Promise<void> {
     const run = await this.currentRun();
     if (!run) throw new Error(`Session ${this.sessionId} has no run`);
-    const pending = run.output as { pendingApproval?: { opId?: string } } | null;
-    const opId = pending?.pendingApproval?.opId;
+    const pending = run.output as { pendingApprovals?: Array<{ opId?: string }> } | null;
+    const opId = pending?.pendingApprovals?.[0]?.opId;
     if (!opId) throw new Error(`Run ${run.id} has no pending approval`);
     const execution = await this.client.get(run.id);
     await this.client.resolveWait(run.id, execution.wait?.id ?? opId, {
@@ -617,8 +617,8 @@ class EngineTaskSessionHandle implements AgentSessionHandle {
     const run = await this.db.one<RunProjection>(`select * from runs where id = $1`, [
       this.sessionId,
     ]);
-    const pending = run?.output as { pendingApproval?: { opId?: string } } | null;
-    const opId = pending?.pendingApproval?.opId;
+    const pending = run?.output as { pendingApprovals?: Array<{ opId?: string }> } | null;
+    const opId = pending?.pendingApprovals?.[0]?.opId;
     if (!opId) throw new Error(`Run ${this.sessionId} has no pending approval`);
     const execution = await this.client.get(this.sessionId);
     await this.client.resolveWait(this.sessionId, execution.wait?.id ?? opId, {

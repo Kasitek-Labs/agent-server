@@ -30,8 +30,27 @@ import {
 } from "../../../packages/core/src/providers.js";
 import { buildAgentDefinition, createSessionPort, type ModelFactory } from "../../../packages/core/src/runtime.js";
 import { PgAgentSessionStore } from "../../../packages/core/src/session-store.js";
-import { approvalScopeKeyForPending } from "../../../packages/core/src/approvals/index.js";
-import type { AgentMessage, AgentSessionDescriptor, ApprovalScope, JsonObject, PendingApproval } from "kasitek-agent-runtime";
+import {
+  ApprovalPolicyValidationError,
+  approvalScopeKeyForPending,
+  expirePendingApprovals,
+  type ApprovalClassifier,
+  resolveApprovalPolicy,
+  validateApprovalPolicy,
+  withApprovalPolicy,
+} from "../../../packages/core/src/approvals/index.js";
+import type {
+  AgentMessage,
+  AgentSessionDescriptor,
+  ApprovalPolicy,
+  ApprovalScope,
+  JsonObject,
+  PendingApproval,
+  ToolAnnotations,
+  ToolRisk,
+  ToolSource,
+} from "kasitek-agent-runtime";
+import { approvalScopesFor, evaluateApproval } from "kasitek-agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
@@ -83,6 +102,7 @@ export interface AppDependencies {
   tracer?: ServerTracer;
   knowledge?: KnowledgeService;
   mcp?: McpConnectionService;
+  approvalClassifier?: ApprovalClassifier;
 }
 
 interface AgentBody {
@@ -353,9 +373,13 @@ async function sessionHandle(
     version.id,
     version.config,
   );
+  const sessionPolicy = await resolveApprovalPolicy(deps.db, auth.tenantId, {
+    agentId: row.descriptor.agentId,
+    ...(row.conversation_id ? { conversationId: row.conversation_id } : {}),
+  });
   const agent = buildAgentDefinition(
     row.descriptor.agentId,
-    version.config,
+    withApprovalPolicy(version.config, sessionPolicy),
     version.config.tools ?? [],
     [],
     undefined,
@@ -484,6 +508,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
     knowledge,
     mcp,
+    ...(deps.approvalClassifier ? { approvalClassifier: deps.approvalClassifier } : {}),
     logger: app.log,
   });
   const limiter: RateLimiter =
@@ -1675,9 +1700,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
             version.id,
             version.config,
           );
+          const conversationPolicy = await resolveApprovalPolicy(deps.db, auth.tenantId, {
+            agentId,
+            conversationId: id,
+          });
           const agent = buildAgentDefinition(
             agentId,
-            version.config,
+            withApprovalPolicy(version.config, conversationPolicy),
             version.config.tools ?? [],
             [],
             undefined,
@@ -2624,7 +2653,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       [id, query.before ? Number(query.before) : null, limit],
     );
     const latestRun = await deps.db.one(
-      `select id, status, error, pending_approval, created_at, updated_at
+      `select id, status, error, pending_approvals, created_at, updated_at
        from runs where conversation_id = $1 and tenant_id = $2
        order by created_at desc limit 1`,
       [id, auth.tenantId],
@@ -2681,7 +2710,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const reason = body.reason ?? "Cancelled by client";
     const cancelled = await deps.db.tx(async (client) => {
       const updated = await client.query(
-        `update runs set status = 'cancelled', pending_approval = null, updated_at = now()
+        `update runs set status = 'cancelled', pending_approvals = '[]'::jsonb, updated_at = now()
          where id = $1 and status not in ('completed', 'failed', 'cancelled', 'handoff')
          returning id`,
         [id],
@@ -2716,6 +2745,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/v1/approvals", async (request) => {
     const auth = request.auth!;
+    await expirePendingApprovals(deps.db, auth.tenantId);
     const query = request.query as { status?: string; runId?: string; limit?: string };
     const limit = Math.min(Math.max(Number(query.limit ?? 100), 1), 500);
     const approvals = await deps.db.query(
@@ -2737,6 +2767,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
   app.get("/v1/approvals/:id", async (request, reply) => {
     const auth = request.auth!;
+    await expirePendingApprovals(deps.db, auth.tenantId);
     const { id } = request.params as { id: string };
     const approval = await deps.db.one(
       `select ar.*, r.status as run_status, r.principal_id, a.name as agent_name,
@@ -2755,110 +2786,301 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return { approval };
   });
 
-  app.post("/v1/approvals/decide", async (request, reply) => {
+  app.post("/v1/approvals/preview", async (request, reply) => {
     const auth = request.auth!;
     const body = request.body as {
-      decisions?: Array<{
-        requestId?: string;
-        approved?: boolean;
-        scope?: ApprovalScope;
-        reason?: string;
-        editedArguments?: JsonObject;
-      }>;
+      agentId?: string;
+      conversationId?: string;
+      toolName?: string;
+      arguments?: JsonObject;
+      source?: ToolSource;
+      risk?: ToolRisk;
+      connectionId?: string;
+      target?: string;
+      annotations?: ToolAnnotations;
+      policy?: unknown;
     };
+    if (!body?.toolName) {
+      reply.code(400);
+      return { error: { code: "INVALID_REQUEST", message: "toolName is required" } };
+    }
+    const row = await deps.db.one<{
+      name: string;
+      kind: string;
+      schema: { type?: string };
+      config: {
+        description?: string;
+        risk?: ToolRisk;
+        source?: ToolSource;
+        connectionId?: string;
+        target?: string;
+        displayName?: string;
+        annotations?: ToolAnnotations;
+      } | null;
+    }>(
+      `select name, kind, schema, config from tools
+       where tenant_id = $1 and name = $2`,
+      [auth.tenantId, body.toolName],
+    );
+    let inlinePolicy: ApprovalPolicy | undefined;
+    if (body.policy !== undefined) {
+      try {
+        inlinePolicy = validateApprovalPolicy(body.policy);
+      } catch (error) {
+        if (error instanceof ApprovalPolicyValidationError) {
+          reply.code(400);
+          return { error: { code: error.code, message: error.message } };
+        }
+        throw error;
+      }
+    }
+    let resolvedPolicy = await resolveApprovalPolicy(deps.db, auth.tenantId, {
+      ...(body.agentId ? { agentId: body.agentId } : {}),
+      ...(body.conversationId ? { conversationId: body.conversationId } : {}),
+    });
+    if (!resolvedPolicy && body.agentId) {
+      const version = await deps.db.one<{ config: AgentVersionConfig }>(
+        `select av.config from agent_versions av
+         join agents a on a.id = av.agent_id
+         where a.tenant_id = $1 and av.agent_id = $2 and av.published = true
+         order by av.version desc limit 1`,
+        [auth.tenantId, body.agentId],
+      );
+      resolvedPolicy = version?.config.approvalPolicy as ApprovalPolicy | undefined;
+    }
+    const tool = {
+      name: row?.name ?? body.toolName,
+      description: row?.config?.description ?? row?.name ?? body.toolName,
+      inputSchema: (row?.schema ?? { type: "object", properties: {} }) as {
+        type?: string;
+        properties?: Record<string, unknown>;
+      },
+      source:
+        body.source ??
+        row?.config?.source ??
+        (row?.kind === "mcp" ? "mcp" : row?.kind === "http" ? "http" : "custom"),
+      ...(body.risk ?? row?.config?.risk
+        ? { risk: body.risk ?? row?.config?.risk }
+        : {}),
+      ...(body.connectionId ?? row?.config?.connectionId
+        ? { connectionId: body.connectionId ?? row?.config?.connectionId }
+        : {}),
+      ...(body.target ?? row?.config?.target
+        ? { target: body.target ?? row?.config?.target }
+        : {}),
+      ...(row?.config?.displayName !== undefined
+        ? { displayName: row.config.displayName }
+        : {}),
+      ...(body.annotations ?? row?.config?.annotations
+        ? { annotations: body.annotations ?? row?.config?.annotations }
+        : {}),
+    } as never;
+    const effective = inlinePolicy ?? resolvedPolicy;
+    const evaluation = evaluateApproval({
+      tool,
+      args: body.arguments ?? {},
+      identity: {
+        tenantId: auth.tenantId,
+        principalId: auth.principalId,
+        grants: auth.grants ?? [],
+      },
+      ...(effective ? { policy: effective } : {}),
+    });
+    return {
+      evaluation,
+      policyMode: effective?.mode ?? null,
+      scopes: approvalScopesFor(tool),
+      source: inlinePolicy ? "inline" : resolvedPolicy ? "database" : "none",
+    };
+  });
+
+  type ApprovalDecisionInput = {
+    requestId?: string;
+    approved?: boolean;
+    scope?: ApprovalScope;
+    reason?: string;
+    editedArguments?: JsonObject;
+  };
+
+  const decideApproval = async (
+    auth: { tenantId: string; principalId: string; role: string },
+    item: ApprovalDecisionInput,
+  ): Promise<
+    | { ok: true; result: { requestId: string; runId: string; status: string } }
+    | { ok: false; status: number; error: { code: string; message: string } }
+  > => {
+    if (!item.requestId || typeof item.approved !== "boolean") {
+      return {
+        ok: false,
+        status: 400,
+        error: { code: "INVALID_DECISION", message: "requestId and approved are required" },
+      };
+    }
+    const row = await deps.db.one<{
+      id: string;
+      run_id: string;
+      request_id: string;
+      tool_name: string;
+      source: string;
+      matched_rule_id: string | null;
+      fingerprint: string;
+      scopes: string[];
+      status: string;
+      principal_id: string;
+      pending_approvals: PendingApproval[];
+    }>(
+      `select ar.id, ar.run_id, ar.request_id, ar.tool_name, ar.source, ar.matched_rule_id,
+              ar.fingerprint, ar.scopes, ar.status, r.principal_id, r.pending_approvals
+       from approval_requests ar join runs r on r.id = ar.run_id
+       where ar.tenant_id = $1 and ar.request_id = $2 and ar.status = 'pending'`,
+      [auth.tenantId, item.requestId],
+    );
+    if (!row) {
+      return {
+        ok: true,
+        result: { requestId: item.requestId, runId: "", status: "not_pending" },
+      };
+    }
+    if (auth.role !== "admin" && row.principal_id !== auth.principalId) {
+      return {
+        ok: false,
+        status: 403,
+        error: { code: "FORBIDDEN", message: "not allowed to approve this run" },
+      };
+    }
+    const scope = item.scope ?? "once";
+    if (!row.scopes.includes(scope)) {
+      return {
+        ok: false,
+        status: 400,
+        error: {
+          code: "INVALID_SCOPE",
+          message: `scope must be one of ${row.scopes.join(", ")}`,
+        },
+      };
+    }
+    const pending =
+      row.pending_approvals?.find(
+        (candidate) =>
+          candidate.requestId === row.request_id || candidate.opId === row.request_id,
+      ) ?? ({ requestId: row.request_id } as PendingApproval);
+    const scopeKey = approvalScopeKeyForPending(pending, row.run_id, scope);
+    const decision = {
+      approved: item.approved,
+      requestId: row.request_id,
+      scope,
+      decidedBy: auth.principalId,
+      decidedAtMs: Date.now(),
+      ...(item.reason ? { reason: item.reason } : {}),
+      ...(item.editedArguments ? { editedArguments: item.editedArguments } : {}),
+    };
+    const claimed = await deps.db.tx(async (client) => {
+      const updated = await client.query(
+        `update approval_requests set status = $2, updated_at = now()
+         where id = $1 and status = 'pending'`,
+        [row.id, item.approved ? "approved" : "denied"],
+      );
+      if ((updated.rowCount ?? 0) === 0) return false;
+      if (scope !== "once") {
+        await client.query(
+          `insert into approval_decisions(
+             id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
+             edited_arguments, decided_by, auto_reviewed, policy_rule_id, fingerprint,
+             decided_at
+           ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, false, $11, $12, now())
+           on conflict (tenant_id, scope_key) do update set
+             approved = excluded.approved, reason = excluded.reason,
+             edited_arguments = excluded.edited_arguments,
+             decided_by = excluded.decided_by, policy_rule_id = excluded.policy_rule_id,
+             fingerprint = excluded.fingerprint, decided_at = excluded.decided_at`,
+          [
+            randomUUID(), auth.tenantId, row.run_id, row.request_id, scope, scopeKey,
+            item.approved, item.reason ?? null,
+            JSON.stringify(item.editedArguments ?? null), auth.principalId,
+            row.matched_rule_id, row.fingerprint,
+          ],
+        );
+      }
+      if (deps.config.executionMode === "engine") {
+        await client.query(
+          `insert into approval_dispatch(tenant_id, run_id, request_id, decision)
+           values ($1, $2, $3, $4::jsonb)
+           on conflict (run_id, request_id) do update set
+             decision = excluded.decision, status = 'pending', attempts = 0,
+             available_at = now(), last_error = null, updated_at = now()`,
+          [auth.tenantId, row.run_id, row.request_id, JSON.stringify(decision)],
+        );
+      }
+      return true;
+    });
+    if (!claimed) {
+      return {
+        ok: true,
+        result: { requestId: item.requestId, runId: row.run_id, status: "not_pending" },
+      };
+    }
+    if (deps.config.executionMode !== "engine") {
+      await executor.resumeRun(row.run_id, decision);
+    }
+    return {
+      ok: true,
+      result: {
+        requestId: row.request_id,
+        runId: row.run_id,
+        status: item.approved ? "approved" : "denied",
+      },
+    };
+  };
+
+  app.post("/v1/approvals/:id/decision", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as Omit<ApprovalDecisionInput, "requestId">;
+    if (typeof body?.approved !== "boolean") {
+      reply.code(400);
+      return { error: { code: "INVALID_DECISION", message: "approved must be boolean" } };
+    }
+    const row = await deps.db.one<{ request_id: string }>(
+      `select request_id from approval_requests where tenant_id = $1 and id = $2`,
+      [auth.tenantId, id],
+    );
+    if (!row) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "approval request not found" } };
+    }
+    const outcome = await decideApproval(auth, { ...body, requestId: row.request_id });
+    if (!outcome.ok) {
+      reply.code(outcome.status);
+      return { error: outcome.error };
+    }
+    if (outcome.result.status === "not_pending") {
+      reply.code(409);
+      return { error: { code: "APPROVAL_NOT_PENDING", message: "approval request is no longer pending" } };
+    }
+    await audit(deps.db, auth, "approval.decide", "approval_request", id, {
+      requestId: row.request_id,
+      approved: body.approved,
+      scope: body.scope ?? "once",
+    });
+    return outcome.result;
+  });
+
+  app.post("/v1/approvals/decide", async (request, reply) => {
+    const auth = request.auth!;
+    await expirePendingApprovals(deps.db, auth.tenantId);
+    const body = request.body as { decisions?: ApprovalDecisionInput[] };
     if (!Array.isArray(body?.decisions) || body.decisions.length === 0) {
       reply.code(400);
       return { error: { code: "INVALID_DECISION", message: "decisions must be a non-empty array" } };
     }
     const results: Array<{ requestId: string; runId: string; status: string }> = [];
     for (const item of body.decisions) {
-      if (!item.requestId || typeof item.approved !== "boolean") {
-        reply.code(400);
-        return { error: { code: "INVALID_DECISION", message: "requestId and approved are required" } };
+      const outcome = await decideApproval(auth, item);
+      if (!outcome.ok) {
+        reply.code(outcome.status);
+        return { error: outcome.error };
       }
-      const row = await deps.db.one<{
-        id: string;
-        run_id: string;
-        request_id: string;
-        scopes: string[];
-        status: string;
-        principal_id: string;
-        pending_approval: PendingApproval | null;
-      }>(
-        `select ar.id, ar.run_id, ar.request_id, ar.scopes, ar.status,
-                r.principal_id, r.pending_approval
-         from approval_requests ar join runs r on r.id = ar.run_id
-         where ar.tenant_id = $1 and ar.request_id = $2 and ar.status = 'pending'`,
-        [auth.tenantId, item.requestId],
-      );
-      if (!row) {
-        results.push({ requestId: item.requestId, runId: "", status: "not_pending" });
-        continue;
-      }
-      if (auth.role !== "admin" && row.principal_id !== auth.principalId) {
-        reply.code(403);
-        return { error: { code: "FORBIDDEN", message: "not allowed to approve this run" } };
-      }
-      const scope = item.scope ?? "once";
-      if (!row.scopes.includes(scope)) {
-        reply.code(400);
-        return { error: { code: "INVALID_SCOPE", message: `scope must be one of ${row.scopes.join(", ")}` } };
-      }
-      const pending = row.pending_approval ?? ({ requestId: row.request_id } as PendingApproval);
-      const scopeKey = approvalScopeKeyForPending(pending, row.run_id, scope);
-      const decision = {
-        approved: item.approved,
-        requestId: row.request_id,
-        scope,
-        decidedBy: auth.principalId,
-        decidedAtMs: Date.now(),
-        ...(item.reason ? { reason: item.reason } : {}),
-        ...(item.editedArguments ? { editedArguments: item.editedArguments } : {}),
-      };
-      const claimed = await deps.db.tx(async (client) => {
-        const updated = await client.query(
-          `update approval_requests set status = $2, updated_at = now()
-           where id = $1 and status = 'pending'`,
-          [row.id, item.approved ? "approved" : "denied"],
-        );
-        if ((updated.rowCount ?? 0) === 0) return false;
-        if (scope !== "once") {
-          await client.query(
-            `insert into approval_decisions(
-               id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
-               edited_arguments, decided_by, auto_reviewed, decided_at
-             ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, false, now())
-             on conflict (tenant_id, scope_key) do update set
-               approved = excluded.approved, reason = excluded.reason,
-               edited_arguments = excluded.edited_arguments,
-               decided_by = excluded.decided_by, decided_at = excluded.decided_at`,
-            [
-              randomUUID(), auth.tenantId, row.run_id, row.request_id, scope, scopeKey,
-              item.approved, item.reason ?? null,
-              JSON.stringify(item.editedArguments ?? null), auth.principalId,
-            ],
-          );
-        }
-        if (deps.config.executionMode === "engine") {
-          await client.query(
-            `insert into approval_dispatch(tenant_id, run_id, request_id, decision)
-             values ($1, $2, $3, $4::jsonb)
-             on conflict (run_id, request_id) do update set
-               decision = excluded.decision, status = 'pending', attempts = 0,
-               available_at = now(), last_error = null, updated_at = now()`,
-            [auth.tenantId, row.run_id, row.request_id, JSON.stringify(decision)],
-          );
-        }
-        return true;
-      });
-      if (!claimed) {
-        results.push({ requestId: item.requestId, runId: row.run_id, status: "not_pending" });
-        continue;
-      }
-      if (deps.config.executionMode !== "engine") {
-        await executor.resumeRun(row.run_id, decision);
-      }
-      results.push({ requestId: row.request_id, runId: row.run_id, status: item.approved ? "approved" : "denied" });
+      results.push(outcome.result);
     }
     await audit(deps.db, auth, "approval.decide", "approval_request", undefined, {
       count: results.length,
@@ -2906,6 +3128,20 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(400);
       return { error: { code: "INVALID_POLICY", message: "invalid mode" } };
     }
+    let validated: ApprovalPolicy;
+    try {
+      validated = validateApprovalPolicy({
+        mode: body.mode,
+        rules: body.rules ?? [],
+        ...(body.autoReview !== undefined ? { autoReview: body.autoReview } : {}),
+      });
+    } catch (error) {
+      if (error instanceof ApprovalPolicyValidationError) {
+        reply.code(400);
+        return { error: { code: error.code, message: error.message } };
+      }
+      throw error;
+    }
     const policy = await deps.db.one(
       `insert into approval_policies(
          id, tenant_id, scope_type, scope_id, mode, rules, auto_review, updated_by
@@ -2916,9 +3152,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
          updated_at = now()
        returning *`,
       [
-        randomUUID(), auth.tenantId, body.scopeType, body.scopeId, body.mode,
-        JSON.stringify(body.rules ?? []),
-        JSON.stringify(body.autoReview ?? null),
+        randomUUID(), auth.tenantId, body.scopeType, body.scopeId, validated.mode,
+        JSON.stringify(validated.rules),
+        JSON.stringify(validated.autoReview ?? null),
         auth.principalId,
       ],
     );
@@ -2934,6 +3170,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const { id } = request.params as { id: string };
     const body = request.body as {
       approved?: boolean;
+      requestId?: string;
       reason?: string;
       scope?: ApprovalScope;
       editedArguments?: JsonObject;
@@ -2955,7 +3192,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "RUN_TERMINAL", message: `run is already ${run.status}`, status: run.status } };
     }
-    const pending = run.pending_approval as PendingApproval | null;
+    const pendingList = (run.pending_approvals ?? []) as unknown as PendingApproval[];
+    const pending = pendingList.find(
+      (candidate) =>
+        !body.requestId ||
+        candidate.requestId === body.requestId ||
+        candidate.opId === body.requestId,
+    );
     if (!pending) {
       reply.code(409);
       return { error: { code: "NO_PENDING_APPROVAL", message: "run has no pending approval" } };
@@ -2964,9 +3207,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const approvalRequest = await deps.db.one<{
       id: string;
       request_id: string;
+      matched_rule_id: string | null;
+      fingerprint: string;
       scopes: string[];
     }>(
-      `select id, request_id, scopes from approval_requests
+      `select id, request_id, matched_rule_id, scopes from approval_requests
        where tenant_id = $1 and run_id = $2 and request_id = $3 and status = 'pending'`,
       [auth.tenantId, id, requestId],
     );
@@ -3002,13 +3247,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         await client.query(
           `insert into approval_decisions(
              id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
-             edited_arguments, decided_by, auto_reviewed, decided_at
-           ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, false, now())
+             edited_arguments, decided_by, auto_reviewed, policy_rule_id, fingerprint,
+             decided_at
+           ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, false, $11, $12, now())
            on conflict (tenant_id, scope_key) do update set
              approved = excluded.approved,
              reason = excluded.reason,
              edited_arguments = excluded.edited_arguments,
              decided_by = excluded.decided_by,
+             policy_rule_id = excluded.policy_rule_id,
+             fingerprint = excluded.fingerprint,
              decided_at = excluded.decided_at`,
           [
             randomUUID(),
@@ -3021,6 +3269,8 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
             body.reason ?? null,
             JSON.stringify(body.editedArguments ?? null),
             auth.principalId,
+            approvalRequest.matched_rule_id,
+            approvalRequest.fingerprint,
           ],
         );
       }

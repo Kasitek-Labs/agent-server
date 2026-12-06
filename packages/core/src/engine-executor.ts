@@ -47,11 +47,11 @@ export class EngineRunExecutor implements RunExecutor {
 
   async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
     if (!this.db) throw new Error("EngineRunExecutor resume requires a database");
-    const run = await this.db.one<{ pending_approval: { opId?: string } | null }>(
-      `select pending_approval from runs where id = $1`,
+    const run = await this.db.one<{ pending_approvals: Array<{ opId?: string }> }>(
+      `select pending_approvals from runs where id = $1`,
       [runId],
     );
-    const opId = run?.pending_approval?.opId;
+    const opId = run?.pending_approvals?.[0]?.opId;
     if (!opId) throw new Error(`Run ${runId} has no pending approval`);
     const execution = await this.client.get(runId);
     await this.client.resolveWait(

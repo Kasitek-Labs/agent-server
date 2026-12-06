@@ -47,7 +47,7 @@ async function seedWaitingRun(): Promise<{ runId: string; outboxId: string }> {
     [conversationId, deploymentId, agentId],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, pending_approval)
+    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, pending_approvals)
      values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'waiting', $5::jsonb, $6::jsonb)`,
     [
       runId,
@@ -55,7 +55,7 @@ async function seedWaitingRun(): Promise<{ runId: string; outboxId: string }> {
       agentId,
       versionId,
       JSON.stringify({ prompt: "x" }),
-      JSON.stringify({ opId: "op-1", toolName: "charge" }),
+      JSON.stringify([{ opId: "op-1", toolName: "charge" }]),
     ],
   );
   const outbox = await db.one<{ id: string }>(

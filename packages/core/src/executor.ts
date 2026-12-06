@@ -48,7 +48,13 @@ import type { CitationMode } from "./knowledge/contracts.js";
 import type { KnowledgeService, KnowledgeTarget } from "./knowledge/service.js";
 import type { McpConnectionService } from "./mcp/service.js";
 import { McpAuthRequired } from "./mcp/errors.js";
-import { PgApprovalStore } from "./approvals/index.js";
+import {
+  PgApprovalStore,
+  createApprovalReviewer,
+  resolveApprovalPolicy,
+  withApprovalPolicy,
+  type ApprovalClassifier,
+} from "./approvals/index.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -59,6 +65,7 @@ interface ExecutorOptions {
   runSource?: RunSource;
   knowledge?: KnowledgeService;
   mcp?: McpConnectionService;
+  approvalClassifier?: ApprovalClassifier;
 }
 
 interface AgentKnowledgeResolution {
@@ -562,9 +569,13 @@ export class LocalRunExecutor implements RunExecutor {
           target.versionId,
           target.config,
         );
+        const targetPolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+          agentId,
+          ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+        });
         targetDefinitions[agentId] = buildAgentDefinition(
           agentId,
-          target.config,
+          withApprovalPolicy(target.config, targetPolicy),
           targetTools.always,
           [],
           undefined,
@@ -695,9 +706,13 @@ export class LocalRunExecutor implements RunExecutor {
               ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
             });
 
+      const runPolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+        agentId: run.agent_id,
+        ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+      });
       const agent = buildAgentDefinition(
         run.agent_id,
-        version.config,
+        withApprovalPolicy(version.config, runPolicy),
         tools,
         version.config.delegates ?? [],
         sessionPort,
@@ -719,6 +734,12 @@ export class LocalRunExecutor implements RunExecutor {
         model,
         executionAdapter: executionAdapter ?? createLocalExecutionAdapter(),
         approvalStore: new PgApprovalStore(db, run.tenant_id),
+        approvalReviewer: createApprovalReviewer({
+          ...(agent.approvalPolicy ? { policy: agent.approvalPolicy } : {}),
+          ...(this.options.approvalClassifier
+            ? { classifier: this.options.approvalClassifier }
+            : {}),
+        }),
         ...(this.options.runSource ? { source: this.options.runSource } : {}),
       });
       const sessionTurn = run.session_id
@@ -730,6 +751,7 @@ export class LocalRunExecutor implements RunExecutor {
           ...(run.input as RunInput),
           ...(sessionTurn ? { messages: sessionTurn.messages } : {}),
           runId: run.id,
+          threadId: run.conversation_id,
         },
         {
           identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
@@ -823,9 +845,13 @@ export class LocalRunExecutor implements RunExecutor {
         run.agent_version_id,
         version.config,
       );
+      const resumePolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+        agentId: run.agent_id,
+        ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+      });
       const agent = buildAgentDefinition(
         run.agent_id,
-        version.config,
+        withApprovalPolicy(version.config, resumePolicy),
         loadedTools.always,
         [],
         undefined,
@@ -841,16 +867,30 @@ export class LocalRunExecutor implements RunExecutor {
         model,
         executionAdapter: createLocalExecutionAdapter(),
         approvalStore: new PgApprovalStore(db, run.tenant_id),
+        approvalReviewer: createApprovalReviewer({
+          ...(agent.approvalPolicy ? { policy: agent.approvalPolicy } : {}),
+          ...(this.options.approvalClassifier
+            ? { classifier: this.options.approvalClassifier }
+            : {}),
+        }),
         ...(this.options.runSource ? { source: this.options.runSource } : {}),
       });
-      const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
+      const resumeState = run.state as unknown as RunState;
+      const outcome = await runtime.resume(
+        agent,
+        {
+          ...resumeState,
+          threadId: resumeState.threadId ?? run.conversation_id,
+        },
+        {
         identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
         approvalDecision: decision,
         ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
         onEvent: (event) => {
           void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
         },
-      });
+      },
+      );
       const sanitizedOutcome =
         outcome.status === "Completed" && outcome.citations && this.options.knowledge
           ? {
@@ -1013,7 +1053,9 @@ export class LocalRunExecutor implements RunExecutor {
     const status = outcome.status.toLowerCase();
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
-    const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
+    const pendingApprovals =
+      outcome.status === "Waiting" ? (outcome.pendingApprovals ?? []) : [];
+    const pending = JSON.stringify(pendingApprovals);
     const { state: _internalState, ...publicOutcome } = outcome as unknown as Record<string, unknown>;
     const committed = await db.tx(async (client) => {
       if (claim) {
@@ -1028,7 +1070,7 @@ export class LocalRunExecutor implements RunExecutor {
       }
       const updated = await client.query(
         `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
-         pending_approval = $6::jsonb, updated_at = now()
+         pending_approvals = $6::jsonb, updated_at = now()
          where id = $1 and status <> 'cancelled'
          returning id`,
         [
@@ -1062,44 +1104,47 @@ export class LocalRunExecutor implements RunExecutor {
             }),
           ],
         );
-      } else if (outcome.status === "Waiting" && outcome.pendingApproval) {
-        const pending = outcome.pendingApproval;
-        const requestId = pending.requestId ?? pending.opId;
-        await client.query(
-          `insert into approval_requests(
-             id, tenant_id, run_id, request_id, call_id, tool_name, display_name,
-             source, connection_id, target, risk, arguments, fingerprint, reason,
-             matched_rule_id, policy_mode, scopes, status, expires_at
-           ) values (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14,
-             $15, $16, $17::jsonb, 'pending', $18
-           )
-           on conflict (run_id, request_id) do update set
-             status = 'pending',
-             reason = excluded.reason,
-             arguments = excluded.arguments,
-             updated_at = now()`,
-          [
-            `approval:${run.id}:${requestId}`,
-            run.tenant_id,
-            run.id,
-            requestId,
-            pending.callId,
-            pending.toolName,
-            pending.displayName ?? null,
-            pending.source ?? "custom",
-            pending.connectionId ?? null,
-            pending.target ?? null,
-            pending.risk ?? "write",
-            JSON.stringify(pending.arguments),
-            pending.fingerprint ?? "",
-            pending.reason ?? "Tool requires approval.",
-            pending.matchedRuleId ?? null,
-            pending.policyMode ?? "custom",
-            JSON.stringify(pending.scopes ?? ["once"]),
-            pending.expiresAtMs ? new Date(pending.expiresAtMs) : null,
-          ],
-        );
+      } else if (outcome.status === "Waiting" && pendingApprovals.length > 0) {
+        for (const pending of pendingApprovals) {
+          const requestId = pending.requestId ?? pending.opId;
+          await client.query(
+            `insert into approval_requests(
+               id, tenant_id, run_id, request_id, call_id, tool_name, display_name,
+               source, connection_id, target, risk, arguments, fingerprint, reason,
+               matched_rule_id, policy_mode, scopes, status, expires_at
+             ) values (
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14,
+               $15, $16, $17::jsonb, 'pending', $18
+             )
+             on conflict (run_id, request_id) do update set
+               status = 'pending',
+               reason = excluded.reason,
+               arguments = excluded.arguments,
+               updated_at = now()`,
+            [
+              `approval:${run.id}:${requestId}`,
+              run.tenant_id,
+              run.id,
+              requestId,
+              pending.callId,
+              pending.toolName,
+              pending.displayName ?? null,
+              pending.source ?? "custom",
+              pending.connectionId ?? null,
+              pending.target ?? null,
+              pending.risk ?? "write",
+              JSON.stringify(pending.arguments),
+              pending.fingerprint ?? "",
+              pending.reason ?? "Tool requires approval.",
+              pending.matchedRuleId ?? null,
+              pending.policyMode ?? "custom",
+              JSON.stringify(pending.scopes ?? ["once"]),
+              pending.expiresAtMs
+                ? new Date(pending.expiresAtMs)
+                : new Date(Date.now() + 24 * 60 * 60 * 1000),
+            ],
+          );
+        }
       } else {
         await client.query(
           `update approval_requests

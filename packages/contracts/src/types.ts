@@ -26,7 +26,7 @@ export interface ToolConfig {
   displayName?: string;
   annotations?: ToolAnnotations;
   url?: string;
-  method?: "POST" | "GET";
+  method?: "POST" | "GET" | "PUT" | "PATCH" | "DELETE";
   allowedHosts?: readonly string[];
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
@@ -120,7 +120,7 @@ export interface RunRow {
   output: Record<string, unknown> | null;
   error: Record<string, unknown> | null;
   state: Record<string, unknown> | null;
-  pending_approval: Record<string, unknown> | null;
+  pending_approvals: Record<string, unknown>[];
   idempotency_key: string | null;
   parent_run_id?: string | null;
   root_run_id?: string | null;

@@ -17,6 +17,8 @@ interface ApprovalDecisionRow {
   edited_arguments: Record<string, unknown> | null;
   decided_by: string | null;
   auto_reviewed: boolean;
+  policy_rule_id: string | null;
+  fingerprint: string | null;
   decided_at: Date;
 }
 
@@ -70,7 +72,7 @@ export class PgApprovalStore implements ApprovalStore {
     if (keys.length === 0) return undefined;
     const row = await this.db.one<ApprovalDecisionRow>(
       `select request_id, scope, approved, reason, edited_arguments, decided_by,
-              auto_reviewed, decided_at
+              auto_reviewed, policy_rule_id, fingerprint, decided_at
        from approval_decisions
        where tenant_id = $1
          and scope_key = any($2::text[])
@@ -91,6 +93,7 @@ export class PgApprovalStore implements ApprovalStore {
         : {}),
       ...(row.decided_by ? { decidedBy: row.decided_by } : {}),
       ...(row.auto_reviewed ? { autoReviewed: true } : {}),
+      ...(row.policy_rule_id ? { matchedRuleId: row.policy_rule_id } : {}),
     };
   }
 
@@ -98,19 +101,22 @@ export class PgApprovalStore implements ApprovalStore {
     request: ToolApprovalRequest,
     decision: ToolApprovalDecision,
   ): Promise<void> {
-    if (!decision.scope || decision.scope === "once") return;
-    const scopeKey = approvalScopeKey(request, decision.scope);
+    const scope = decision.scope ?? "once";
+    const scopeKey = approvalScopeKey(request, scope);
     await this.db.query(
       `insert into approval_decisions(
          id, tenant_id, run_id, request_id, scope, scope_key, approved, reason,
-         edited_arguments, decided_by, auto_reviewed, decided_at, expires_at
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13)
+         edited_arguments, decided_by, auto_reviewed, policy_rule_id, fingerprint,
+         decided_at, expires_at
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15)
        on conflict (tenant_id, scope_key) do update set
          approved = excluded.approved,
          reason = excluded.reason,
          edited_arguments = excluded.edited_arguments,
          decided_by = excluded.decided_by,
          auto_reviewed = excluded.auto_reviewed,
+         policy_rule_id = excluded.policy_rule_id,
+         fingerprint = excluded.fingerprint,
          decided_at = excluded.decided_at,
          expires_at = excluded.expires_at`,
       [
@@ -118,13 +124,15 @@ export class PgApprovalStore implements ApprovalStore {
         this.tenantId,
         request.runId,
         request.id,
-        decision.scope,
+        scope,
         scopeKey,
         decision.approved,
         decision.reason ?? null,
         JSON.stringify(decision.editedArguments ?? null),
         decision.decidedBy ?? null,
         decision.autoReviewed ?? false,
+        decision.matchedRuleId ?? request.matchedRuleId ?? null,
+        request.fingerprint || null,
         new Date(decision.decidedAtMs ?? Date.now()),
         request.expiresAtMs ? new Date(request.expiresAtMs) : null,
       ],

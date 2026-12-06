@@ -571,7 +571,7 @@ function renderRun() {
   $("composerHint").textContent = canCancel ? "Stop to cancel" : "Enter to send";
   $("approval").hidden = !waiting;
   if (!$("approval").hidden) {
-    const pending = run?.pending_approval;
+    const pending = run?.pending_approvals?.[0];
     if (pending) {
       const args = pending.arguments ? JSON.stringify(pending.arguments) : "";
       const connection = mcpConnectionForToolName(pending.toolName);
@@ -1037,7 +1037,7 @@ function applyActivityEvent(event) {
         key: event.id,
         kind: "approval",
         type: event.type,
-        summary: `Waiting for approval: ${data.pendingApproval?.toolName || "tool"}`,
+        summary: `Waiting for approval: ${data.pendingApprovals?.[0]?.toolName || "tool"}`,
         status: "waiting",
         startedAt: event.createdAt,
       });
@@ -1525,7 +1525,7 @@ async function sendMessage() {
       ...(state.chatModel ? { model: state.chatModel } : {}),
     });
     state.runId = result.runId;
-    state.run = { id: result.runId, status: result.runStatus || "accepted", pending_approval: null };
+    state.run = { id: result.runId, status: result.runStatus || "accepted", pending_approvals: [] };
     renderRun();
     setStatus(`run ${shortId(result.runId)}: ${state.run.status}`);
     await refreshConversation({ scroll: true });
@@ -3393,7 +3393,7 @@ async function loadActivity({ quiet = false } = {}) {
       ["Status", state.run.status],
       ["Run", shortId(state.run.id)],
       ["Error", state.run.error?.message || state.run.error?.code || "None"],
-      ["Approval", state.run.pending_approval?.toolName || "None"],
+      ["Approval", state.run.pending_approvals?.[0]?.toolName || "None"],
     ];
     for (const [label, value] of rows) {
       const row = document.createElement("div");

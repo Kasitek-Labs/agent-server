@@ -5966,6 +5966,67 @@
           }
         }
       }
+    },
+    "/v1/approvals/{id}/decision": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decision applied"
+          },
+          "400": {
+            "description": "Invalid decision"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Approval not pending"
+          }
+        }
+      }
+    },
+    "/v1/approvals/preview": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Policy evaluation"
+          },
+          "400": {
+            "description": "Invalid request or policy"
+          }
+        }
+      }
     }
   }
 }
