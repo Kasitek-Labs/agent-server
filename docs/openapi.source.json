@@ -1762,37 +1762,6 @@
         }
       }
     },
-    "/v1/approval-outbox": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "Approval outbox entries"
-          }
-        }
-      }
-    },
-    "/v1/approval-outbox/{id}/replay": {
-      "post": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Replayed"
-          },
-          "404": {
-            "description": "Not found"
-          }
-        }
-      }
-    },
     "/v1/quotas": {
       "get": {
         "responses": {
@@ -5892,6 +5861,108 @@
         "responses": {
           "200": {
             "description": "Tool-capable provider models and the current model"
+          }
+        }
+      }
+    },
+    "/v1/approvals": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval requests"
+          }
+        }
+      }
+    },
+    "/v1/approvals/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval request"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/approvals/decide": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decisions applied"
+          }
+        }
+      }
+    },
+    "/v1/approval-policies": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval policies"
+          }
+        }
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Policy saved"
+          }
+        }
+      }
+    },
+    "/v1/approval-dispatch": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval dispatch entries"
+          }
+        }
+      }
+    },
+    "/v1/approval-dispatch/{id}/replay": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replayed"
           }
         }
       }

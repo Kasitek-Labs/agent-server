@@ -62,8 +62,11 @@ async function seedOldData(): Promise<void> {
     [runId, conversationId],
   );
   await db.query(
-    `insert into run_approvals(id, tenant_id, run_id, status, request, created_at)
-     values ($1, 'tenant-r', $2, 'approved', '{}'::jsonb, now() - interval '60 days')`,
+    `insert into approval_requests(
+       id, tenant_id, run_id, request_id, call_id, tool_name, source, risk,
+       fingerprint, reason, policy_mode, status, created_at
+     ) values ($1, 'tenant-r', $2, 'req-r', 'call-r', 'echo', 'custom', 'read',
+       'fingerprint', 'approved', 'ask', 'approved', now() - interval '60 days')`,
     [randomUUID(), runId],
   );
   await db.query(

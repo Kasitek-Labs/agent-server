@@ -58,13 +58,8 @@ async function seedWaitingRun(): Promise<{ runId: string; outboxId: string }> {
       JSON.stringify({ opId: "op-1", toolName: "charge" }),
     ],
   );
-  await db.query(
-    `insert into run_approvals(id, tenant_id, run_id, status, request)
-     values ($1, 'tenant-a', $2, 'approved', $3::jsonb)`,
-    [randomUUID(), runId, JSON.stringify({ opId: "op-1", toolName: "charge" })],
-  );
   const outbox = await db.one<{ id: string }>(
-    `insert into approval_outbox(tenant_id, run_id, op_id, decision)
+    `insert into approval_dispatch(tenant_id, run_id, request_id, decision)
      values ('tenant-a', $1, 'op-1', $2::jsonb) returning id`,
     [runId, JSON.stringify({ approved: true })],
   );
@@ -102,14 +97,14 @@ describe("ApprovalDispatcher", () => {
     const dispatcher = new ApprovalDispatcher(db, () => client, "test", { maxAttempts: 3 });
     expect(await dispatcher.runOnce()).toBe(true);
     let row = await db.one<{ status: string; attempts: number }>(
-      `select status, attempts from approval_outbox where id = $1`,
+      `select status, attempts from approval_dispatch where id = $1`,
       [outboxId],
     );
     expect(row).toMatchObject({ status: "pending", attempts: 1 });
-    await db.query(`update approval_outbox set available_at = now() where id = $1`, [outboxId]);
+    await db.query(`update approval_dispatch set available_at = now() where id = $1`, [outboxId]);
     expect(await dispatcher.runOnce()).toBe(true);
-    row = await db.one<{ status: string }>(`select status from approval_outbox where id = $1`, [outboxId]);
-    expect(row?.status).toBe("done");
+    row = await db.one<{ status: string }>(`select status from approval_dispatch where id = $1`, [outboxId]);
+    expect(row?.status).toBe("delivered");
     expect(client.resolved).toBe(1);
     const event = await db.one<{ type: string }>(
       `select type from run_events where run_id = $1 and type = 'run.approval_resolved'`,
@@ -124,10 +119,10 @@ describe("ApprovalDispatcher", () => {
       maxAttempts: 2,
     });
     await dispatcher.runOnce();
-    await db.query(`update approval_outbox set available_at = now() where id = $1`, [outboxId]);
+    await db.query(`update approval_dispatch set available_at = now() where id = $1`, [outboxId]);
     await dispatcher.runOnce();
     const row = await db.one<{ status: string; last_error: string }>(
-      `select status, last_error from approval_outbox where id = $1`,
+      `select status, last_error from approval_dispatch where id = $1`,
       [outboxId],
     );
     expect(row?.status).toBe("failed");
@@ -143,16 +138,16 @@ describe("ApprovalDispatcher", () => {
   it("reclaims a stale running entry", async () => {
     const { outboxId } = await seedWaitingRun();
     await db.query(
-      `update approval_outbox
-       set status = 'running', attempts = 1, updated_at = now() - interval '10 minutes'
+      `update approval_dispatch
+       set status = 'dispatching', attempts = 1, updated_at = now() - interval '10 minutes'
        where id = $1`,
       [outboxId],
     );
     const client = fakeClient();
     const dispatcher = new ApprovalDispatcher(db, () => client, "test");
     expect(await dispatcher.runOnce()).toBe(true);
-    const row = await db.one<{ status: string }>(`select status from approval_outbox where id = $1`, [outboxId]);
-    expect(row?.status).toBe("done");
+    const row = await db.one<{ status: string }>(`select status from approval_dispatch where id = $1`, [outboxId]);
+    expect(row?.status).toBe("delivered");
     expect(client.resolved).toBe(1);
   });
 

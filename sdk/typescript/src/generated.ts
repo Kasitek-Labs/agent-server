@@ -178,16 +178,6 @@ export const openapiOperations = [
   },
   {
     "method": "GET",
-    "path": "/v1/approval-outbox",
-    "description": null
-  },
-  {
-    "method": "POST",
-    "path": "/v1/approval-outbox/{id}/replay",
-    "description": null
-  },
-  {
-    "method": "GET",
     "path": "/v1/quotas",
     "description": null
   },
@@ -594,6 +584,41 @@ export const openapiOperations = [
   {
     "method": "GET",
     "path": "/v1/models",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/approvals",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/approvals/{id}",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/approvals/decide",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/approval-policies",
+    "description": null
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/approval-policies",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/approval-dispatch",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/approval-dispatch/{id}/replay",
     "description": null
   }
 ] as const;

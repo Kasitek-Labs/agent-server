@@ -62,10 +62,29 @@ export function createDefaultModelFactory(
 }
 
 function toolDefinition(tool: ToolConfig, effectStore?: ToolEffectStore): ToolDefinition {
+  const source =
+    tool.source ??
+    (tool.kind === "mcp" ? "mcp" : tool.kind === "http" ? "http" : "custom");
+  const risk =
+    tool.risk ??
+    (tool.kind === "http"
+      ? tool.method === "GET"
+        ? "read"
+        : "write"
+      : tool.kind === "echo"
+        ? "read"
+        : undefined);
   const base: ToolDefinition = {
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
+    source,
+    ...(risk ? { risk } : {}),
+    displayName: tool.displayName ?? tool.name,
+    ...(tool.connectionId ? { connectionId: tool.connectionId } : {}),
+    ...(tool.target ? { target: tool.target } : {}),
+    ...(tool.displayName ? { displayName: tool.displayName } : {}),
+    ...(tool.annotations ? { annotations: tool.annotations } : {}),
     ...(tool.requiredGrants ? { requiredGrants: tool.requiredGrants } : {}),
     ...(tool.requiresApproval !== undefined ? { requiresApproval: tool.requiresApproval } : {}),
     ...(tool.timeoutMs !== undefined ? { timeoutMs: tool.timeoutMs } : {}),
@@ -181,14 +200,19 @@ export function buildAgentDefinition(
     !definitions.some((definition) => definition.name === "search_knowledge")
   ) {
     definitions.push(
-      createKnowledgeSearchTool(knowledgeOptions.knowledge, {
-        ...(knowledgeOptions.knowledgeLimit !== undefined
-          ? { limit: knowledgeOptions.knowledgeLimit }
-          : {}),
-        ...(knowledgeOptions.knowledgeFilter
-          ? { filter: knowledgeOptions.knowledgeFilter }
-          : {}),
-      }),
+      {
+        ...createKnowledgeSearchTool(knowledgeOptions.knowledge, {
+          ...(knowledgeOptions.knowledgeLimit !== undefined
+            ? { limit: knowledgeOptions.knowledgeLimit }
+            : {}),
+          ...(knowledgeOptions.knowledgeFilter
+            ? { filter: knowledgeOptions.knowledgeFilter }
+            : {}),
+        }),
+        source: "builtin",
+        risk: "read",
+        displayName: "Search knowledge",
+      },
     );
   }
   const systemHealth = knowledgeOptions?.systemHealth;
@@ -197,6 +221,9 @@ export function buildAgentDefinition(
       name: "kasitek_service_health",
       description:
         "Checks the live health of the Kasitek agent server, database, execution engine, and MCP connections. Use only for Kasitek infrastructure health. Do not use for Linear project, issue, or document status.",
+      source: "builtin",
+      risk: "read",
+      displayName: "Kasitek service health",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       async execute(_args, ctx) {
         return systemHealth.check(ctx.identity);
@@ -242,6 +269,7 @@ export function buildAgentDefinition(
     model: config.model,
     tools: definitions,
     ...(catalogDefinitions.length > 0 ? { toolCatalog: catalogDefinitions } : {}),
+    ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
     ...(Object.keys(limits).length > 0
       ? { limits: limits as AgentDefinition["limits"] }

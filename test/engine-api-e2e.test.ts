@@ -419,10 +419,10 @@ suite("public API engine mode", () => {
     expect(cancelled.status).toBe(200);
     await dispatchApproval();
     const row = await db.one<{ status: string }>(
-      `select status from approval_outbox where run_id = $1`,
+      `select status from approval_dispatch where run_id = $1`,
       [submitted.body.runId],
     );
-    expect(row?.status).toBe("done");
+    expect(row?.status).toBe("delivered");
     const run = await request("GET", `/v1/runs/${submitted.body.runId}`);
     expect(run.body.run.status).toBe("cancelled");
   });

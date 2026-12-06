@@ -1884,14 +1884,97 @@ describe("agent server", () => {
     expect([first.status, second.status].sort()).toEqual([200, 409]);
     const after = await request("GET", `/v1/runs/${waiting.body.runId}`);
     expect(after.body.run.status).toBe("completed");
-    const approvals = await db.query<{ status: string; decision: { approved: boolean } }>(
-      `select status, decision from run_approvals where run_id = $1`,
+    const approvals = await db.query<{ status: string }>(
+      `select status from approval_requests where run_id = $1`,
       [waiting.body.runId],
     );
     expect(approvals).toHaveLength(1);
     expect(approvals[0]?.status).toBe("approved");
     const transcript = await request("GET", `/v1/conversations/${conversationId}`);
     expect(transcript.body.messages.at(-1).content).toBe("approved once");
+  });
+
+  it("applies approval policy modes to any tool", async () => {
+    await start([
+      { toolCalls: [{ callId: "p1", name: "write_thing", arguments: { value: "x" } }] },
+      { content: "policy approved" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: { value: { type: "string" } } },
+    };
+    const { deploymentId } = await createAgent("policy-ask-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const pending = await db.one<{ risk: string; source: string; status: string }>(
+      `select risk, source, status from approval_requests where run_id = $1`,
+      [waiting.body.runId],
+    );
+    expect(pending).toMatchObject({ risk: "write", source: "custom", status: "pending" });
+    const approved = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(approved.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("policy approved");
+  });
+
+  it("honors full access and deny rules", async () => {
+    await start([
+      { toolCalls: [{ callId: "f1", name: "write_thing", arguments: {} }] },
+      { content: "full access done" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const { deploymentId } = await createAgent("policy-full-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "full" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(response.body.status).toBe("completed");
+
+    await start([
+      { toolCalls: [{ callId: "d1", name: "write_thing", arguments: {} }] },
+      { content: "denied handled" },
+    ]);
+    const denied = await createAgent("policy-deny-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: {
+        mode: "ask",
+        rules: [{ id: "deny-write", match: { tool: "write_thing" }, action: "deny" }],
+      },
+      tools: [writeTool],
+    });
+    const deniedConversation = await createConversation(denied.deploymentId);
+    const deniedResponse = await request("POST", `/v1/conversations/${deniedConversation}/messages`, {
+      content: "write it",
+    });
+    expect(deniedResponse.body.status).toBe("completed");
+    const events = await request("GET", `/v1/runs/${deniedResponse.body.runId}`);
+    expect(events.body.events.some((event: { type: string }) => event.type === "tool.denied")).toBe(true);
   });
 
   it("cancels descendant sessions when a parent run is cancelled", async () => {
@@ -2198,19 +2281,19 @@ describe("agent server", () => {
     const conversationId = await createConversation(deploymentId);
     const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
     const outbox = await db.one<{ id: string }>(
-      `insert into approval_outbox(tenant_id, run_id, op_id, decision, status, attempts, last_error)
+      `insert into approval_dispatch(tenant_id, run_id, request_id, decision, status, attempts, last_error)
        values ('tenant-a', $1, 'approval-op', $2::jsonb, 'failed', 4, 'engine down')
        returning id`,
       [run.body.runId, JSON.stringify({ approved: true })],
     );
-    const listed = await request("GET", "/v1/approval-outbox?status=failed");
+    const listed = await request("GET", "/v1/approval-dispatch?status=failed");
     expect(listed.status).toBe(200);
     expect(listed.body.entries.some((entry: { id: string }) => entry.id === outbox!.id)).toBe(true);
-    const replayed = await request("POST", `/v1/approval-outbox/${outbox!.id}/replay`, {});
+    const replayed = await request("POST", `/v1/approval-dispatch/${outbox!.id}/replay`, {});
     expect(replayed.status).toBe(200);
     expect(replayed.body.status).toBe("pending");
     const row = await db.one<{ status: string; attempts: number; last_error: string | null }>(
-      `select status, attempts, last_error from approval_outbox where id = $1`,
+      `select status, attempts, last_error from approval_dispatch where id = $1`,
       [outbox!.id],
     );
     expect(row).toMatchObject({ status: "pending", attempts: 0, last_error: null });
