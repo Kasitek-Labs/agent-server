@@ -636,6 +636,95 @@ describe("agent server", () => {
     }
   });
 
+  it("suspends and resumes approval for a catalog-loaded MCP tool", async () => {
+    let calls = 0;
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string; params?: { name?: string; arguments?: unknown } };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: Array.from({ length: 12 }, (_, index) => ({
+                name: `echo_${index}`,
+                description: `MCP echo ${index}`,
+                inputSchema: { type: "object", properties: { value: { type: "string" } } },
+              })),
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          calls += 1;
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { tool: rpc.params?.name, echoed: rpc.params?.arguments } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      await start([
+        {
+          toolCalls: [
+            {
+              callId: "s1",
+              name: "search_tools",
+              arguments: { query: "mcp_echo_5" },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo_5",
+              arguments: { value: "approved" },
+            },
+          ],
+        },
+        { content: "catalog approval finished" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-approval-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          requiresApproval: true,
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use the fifth echo",
+      });
+      expect(waiting.body.status).toBe("waiting");
+      expect(calls).toBe(0);
+      const approved = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+        approved: true,
+      });
+      expect(approved.body.status).toBe("completed");
+      expect(calls).toBe(1);
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("catalog approval finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
   it("suspends for approval and resumes with a decision", async () => {
     await start([
       { toolCalls: [{ callId: "d1", name: "danger", arguments: {} }] },
