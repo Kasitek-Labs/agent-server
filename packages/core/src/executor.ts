@@ -9,7 +9,6 @@ import {
   type ExecutionAdapter,
   type JsonObject,
   type JsonSchema,
-  type JsonValue,
   type KnowledgePort,
   type RetrievalConfig,
   type RunEvent,
@@ -102,8 +101,8 @@ async function mcpTools(
   tool: ToolConfig,
   fallbackGrants?: readonly string[],
   transport?: McpClientTransport,
-): Promise<ToolConfig[]> {
-  if (tool.kind !== "mcp") return [tool];
+): Promise<{ always: ToolConfig[]; catalog: ToolConfig[] }> {
+  if (tool.kind !== "mcp") return { always: [tool], catalog: [] };
   const mcp = tool.mcp as {
     serverUrl?: string;
     headers?: Record<string, string>;
@@ -112,7 +111,7 @@ async function mcpTools(
     requiredGrants?: string[];
     requiresApproval?: boolean;
   } | undefined;
-  if (!mcp?.serverUrl) return [];
+  if (!mcp?.serverUrl) return { always: [], catalog: [] };
   const adapter = createMcpToolAdapter({
     ...(transport ? { transport } : { serverUrl: mcp.serverUrl }),
     ...(!transport && mcp.headers ? { headers: mcp.headers } : {}),
@@ -133,104 +132,21 @@ async function mcpTools(
       : {}),
   });
   const loaded = await adapter.loadTools();
-  const definitions = loaded.map((definition) => ({
-    ...definition,
-    name: definition.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp_tool",
-  }));
-  const byName = new Map(definitions.map((definition) => [definition.name, definition]));
-  const base = tool.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp";
-  const grants = tool.requiredGrants ?? fallbackGrants ?? mcp.requiredGrants;
-  const configuredApproval = tool.requiresApproval ?? mcp.requiresApproval;
-  const requiresApproval = (
-    args: JsonObject,
-    identity: import("kasitek-agent-runtime").RunIdentity,
-  ): boolean => {
-    const inner = byName.get(String(args.tool ?? ""));
-    const innerArgs =
-      args.arguments !== null && typeof args.arguments === "object" && !Array.isArray(args.arguments)
-        ? (args.arguments as JsonObject)
-        : {};
-    if (configuredApproval === true) return true;
-    if (typeof configuredApproval === "function" && configuredApproval(innerArgs, identity)) return true;
-    if (!inner?.requiresApproval) return false;
-    return typeof inner.requiresApproval === "function"
-      ? inner.requiresApproval(innerArgs, identity)
-      : inner.requiresApproval;
+  return {
+    always: [],
+    catalog: loaded.map((definition) => ({
+      name: definition.name.replace(/[^A-Za-z0-9_-]/g, "_") || "mcp_tool",
+      description: withListHint(definition.description, definition.inputSchema),
+      inputSchema: definition.inputSchema,
+      kind: "custom" as const,
+      execute: definition.execute,
+      ...(definition.requiredGrants ? { requiredGrants: definition.requiredGrants } : {}),
+      ...(definition.requiresApproval !== undefined
+        ? { requiresApproval: definition.requiresApproval }
+        : {}),
+      ...(definition.timeoutMs !== undefined ? { timeoutMs: definition.timeoutMs } : {}),
+    })),
   };
-  return [
-    {
-      name: `${base}__list_tools`,
-      description: `List the tools available on the ${tool.name} MCP server.`,
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      kind: "custom",
-      mcp: { resolved: true },
-      ...(grants ? { requiredGrants: grants } : {}),
-      async execute() {
-        return {
-          tools: definitions.slice(0, 100).map((definition) => ({
-            name: definition.name,
-            description: definition.description.slice(0, 100),
-          })),
-          hint: "Call describe_tool for a tool's input schema before call_tool.",
-          ...(definitions.length > 100 ? { note: "Only the first 100 tools are listed." } : {}),
-        };
-      },
-    },
-    {
-      name: `${base}__describe_tool`,
-      description: `Describe a tool on the ${tool.name} MCP server before calling it.`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          tool: { type: "string", description: "Tool name from list_tools." },
-        },
-        required: ["tool"],
-        additionalProperties: false,
-      },
-      kind: "custom",
-      mcp: { resolved: true },
-      ...(grants ? { requiredGrants: grants } : {}),
-      async execute(args): Promise<JsonObject> {
-        const inner = byName.get(String(args.tool ?? ""));
-        if (!inner) return { error: `Unknown tool "${args.tool}". Call ${base}__list_tools first.` };
-        return {
-          name: inner.name,
-          description: withListHint(inner.description, inner.inputSchema),
-          inputSchema: inner.inputSchema as unknown as JsonValue,
-        };
-      },
-    },
-    {
-      name: `${base}__call_tool`,
-      description: `Call a tool on the ${tool.name} MCP server. Use ${base}__list_tools and ${base}__describe_tool first.`,
-      inputSchema: {
-        type: "object",
-        properties: {
-          tool: { type: "string", description: "Tool name from list_tools." },
-          arguments: {
-            type: "object",
-            description: "Arguments for the selected tool.",
-            additionalProperties: true,
-          },
-        },
-        required: ["tool"],
-        additionalProperties: false,
-      },
-      kind: "custom",
-      mcp: { resolved: true },
-      ...(grants ? { requiredGrants: grants } : {}),
-      requiresApproval,
-      async execute(args, ctx) {
-        const inner = byName.get(String(args.tool ?? ""));
-        if (!inner) throw new Error(`Unknown tool "${args.tool}". Call ${base}__list_tools first.`);
-        const innerArgs =
-          args.arguments !== null && typeof args.arguments === "object" && !Array.isArray(args.arguments)
-            ? (args.arguments as JsonObject)
-            : {};
-        return inner.execute(innerArgs, ctx);
-      },
-    },
-  ];
 }
 
 async function resolveSecret(
@@ -289,8 +205,21 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
 }
 
 interface LoadedTools {
-  tools: ToolConfig[];
+  /** Tools the model can call immediately. */
+  always: ToolConfig[];
+  /** Tools discoverable through search_tools. */
+  catalog: ToolConfig[];
   close: () => Promise<void>;
+}
+
+function matchesToolPattern(name: string, pattern: string): boolean {
+  if (pattern === name) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${escaped}$`).test(name);
 }
 
 async function loadTools(
@@ -300,13 +229,20 @@ async function loadTools(
   agentVersionId?: string,
   mcp?: McpConnectionService,
 ): Promise<LoadedTools> {
-  const byName = new Map<string, ToolConfig>();
+  const alwaysByName = new Map<string, ToolConfig>();
+  const catalogByName = new Map<string, ToolConfig>();
   const closers: Array<() => Promise<void>> = [];
   const add = async (tool: ToolConfig): Promise<void> => {
     const resolved = mcp ? await mcp.resolveToolConfig(tenantId, tool) : { close: async () => undefined };
     try {
-      for (const resolvedTool of await mcpTools(tool, undefined, resolved.transport)) {
-        byName.set(resolvedTool.name, resolvedTool);
+      const loaded = await mcpTools(tool, undefined, resolved.transport);
+      for (const resolvedTool of loaded.always) {
+        alwaysByName.set(resolvedTool.name, resolvedTool);
+      }
+      for (const resolvedTool of loaded.catalog) {
+        if (!alwaysByName.has(resolvedTool.name)) {
+          catalogByName.set(resolvedTool.name, resolvedTool);
+        }
       }
     } catch (error) {
       await resolved.close();
@@ -314,6 +250,31 @@ async function loadTools(
     }
     if (resolved.transport) closers.push(resolved.close);
   };
+
+  const finish = (): LoadedTools => {
+    for (const pattern of config.alwaysLoadTools ?? []) {
+      for (const [name, tool] of catalogByName) {
+        if (!matchesToolPattern(name, pattern)) continue;
+        alwaysByName.set(name, tool);
+        catalogByName.delete(name);
+      }
+    }
+    const mode = config.toolMode ?? "auto";
+    if (mode === "direct" || (mode === "auto" && catalogByName.size <= 10)) {
+      for (const [name, tool] of catalogByName) {
+        alwaysByName.set(name, tool);
+      }
+      catalogByName.clear();
+    }
+    return {
+      always: [...alwaysByName.values()],
+      catalog: [...catalogByName.values()],
+      close: async () => {
+        await Promise.allSettled(closers.map((close) => close()));
+      },
+    };
+  };
+
   for (const tool of config.tools ?? []) {
     await add(tool);
   }
@@ -332,21 +293,11 @@ async function loadTools(
       await add(tool);
     }
     if (bound.length > 0) {
-      return {
-        tools: [...byName.values()],
-        close: async () => {
-          await Promise.allSettled(closers.map((close) => close()));
-        },
-      };
+      return finish();
     }
   }
   if (!config.toolIds?.length) {
-    return {
-      tools: [...byName.values()],
-      close: async () => {
-        await Promise.allSettled(closers.map((close) => close()));
-      },
-    };
+    return finish();
   }
   const rows = await db.query<ToolRow>(
     `select t.name, t.kind, tv.schema, tv.config, tv.id as tool_version_id
@@ -360,12 +311,7 @@ async function loadTools(
     const tool = await toolFromRow(db, tenantId, row);
     await add(tool);
   }
-  return {
-    tools: [...byName.values()],
-    close: async () => {
-      await Promise.allSettled(closers.map((close) => close()));
-    },
-  };
+  return finish();
 }
 
 async function checkEngineHealth(config: ServerConfig, tenantId: string): Promise<JsonObject> {
@@ -544,7 +490,7 @@ export class LocalRunExecutor implements RunExecutor {
         this.options.mcp,
       );
       toolClosers.push(loadedTools.close);
-      const tools = loadedTools.tools;
+      const tools = loadedTools.always;
       const effectStore = new PgToolEffectStore(db, run.tenant_id, { owner: run.id });
       const mainKnowledge = await this.knowledgeFor(
         run.tenant_id,
@@ -601,7 +547,7 @@ export class LocalRunExecutor implements RunExecutor {
         targetDefinitions[agentId] = buildAgentDefinition(
           agentId,
           target.config,
-          targetTools.tools,
+          targetTools.always,
           [],
           undefined,
           effectStore,
@@ -611,6 +557,7 @@ export class LocalRunExecutor implements RunExecutor {
             ...(targetKnowledge.citationMode ? { citationMode: targetKnowledge.citationMode } : {}),
             systemHealth,
           },
+          targetTools.catalog,
         );
       }
 
@@ -743,6 +690,7 @@ export class LocalRunExecutor implements RunExecutor {
           ...(mainKnowledge.citationMode ? { citationMode: mainKnowledge.citationMode } : {}),
           systemHealth,
         },
+        loadedTools.catalog,
       );
       // Attach concrete target definitions so delegated sessions can start.
       for (const tool of agent.tools ?? []) {
@@ -859,7 +807,7 @@ export class LocalRunExecutor implements RunExecutor {
       const agent = buildAgentDefinition(
         run.agent_id,
         version.config,
-        loadedTools.tools,
+        loadedTools.always,
         [],
         undefined,
         new PgToolEffectStore(db, run.tenant_id, { owner: run.id }),
@@ -868,6 +816,7 @@ export class LocalRunExecutor implements RunExecutor {
           ...(resumeKnowledge.retrieval ? { retrieval: resumeKnowledge.retrieval } : {}),
           ...(resumeKnowledge.citationMode ? { citationMode: resumeKnowledge.citationMode } : {}),
         },
+        loadedTools.catalog,
       );
       const runtime = createAgentRuntime({
         model,
@@ -1081,7 +1030,16 @@ export class LocalRunExecutor implements RunExecutor {
             `message:${run.id}:assistant`,
             run.conversation_id,
             outcome.output,
-            JSON.stringify({ runId: run.id, counters: outcome.counters }),
+            JSON.stringify({
+              runId: run.id,
+              counters: outcome.counters,
+              ...(outcome.status === "Completed"
+                ? { finishReason: outcome.finishReason }
+                : {}),
+              ...(outcome.status === "Completed" && outcome.state.wrapUpReason
+                ? { wrapUpReason: outcome.state.wrapUpReason }
+                : {}),
+            }),
           ],
         );
       } else if (outcome.status === "Waiting") {

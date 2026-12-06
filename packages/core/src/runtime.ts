@@ -172,8 +172,10 @@ export function buildAgentDefinition(
   sessionPort?: AgentSessionPort,
   effectStore?: ToolEffectStore,
   knowledgeOptions?: AgentKnowledgeOptions,
+  catalog: readonly ToolConfig[] = [],
 ): AgentDefinition {
   const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
+  const catalogDefinitions: ToolDefinition[] = catalog.map((tool) => toolDefinition(tool, effectStore));
   if (
     knowledgeOptions?.knowledge &&
     !definitions.some((definition) => definition.name === "search_knowledge")
@@ -229,14 +231,21 @@ export function buildAgentDefinition(
     }
   }
   const retrieval = knowledgeOptions?.retrieval ?? config.retrieval;
+  const limits = {
+    ...((config.limits as Record<string, unknown> | undefined) ?? {}),
+    ...(config.maxLoadedTools !== undefined ? { maxLoadedTools: config.maxLoadedTools } : {}),
+  };
   return {
     id: agentId,
     instructions: config.instructions,
     ...(config.tuning ? { tuning: config.tuning } : {}),
     model: config.model,
     tools: definitions,
+    ...(catalogDefinitions.length > 0 ? { toolCatalog: catalogDefinitions } : {}),
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
-    ...(config.limits ? { limits: config.limits as AgentDefinition["limits"] } : {}),
+    ...(Object.keys(limits).length > 0
+      ? { limits: limits as AgentDefinition["limits"] }
+      : {}),
     ...(retrieval ? { retrieval } : {}),
   };
 }

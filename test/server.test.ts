@@ -445,8 +445,8 @@ describe("agent server", () => {
           toolCalls: [
             {
               callId: "m1",
-              name: "mcp-placeholder__call_tool",
-              arguments: { tool: "mcp_echo", arguments: { value: "hello" } },
+              name: "mcp_echo",
+              arguments: { value: "hello" },
             },
           ],
         },
@@ -470,6 +470,167 @@ describe("agent server", () => {
       expect(response.body.status).toBe("completed");
       const conversation = await request("GET", `/v1/conversations/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("mcp finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("returns MCP validation errors to the model", async () => {
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: [{
+                name: "echo",
+                description: "MCP echo",
+                inputSchema: { type: "object", properties: { limit: { type: "number" } } },
+              }],
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [{ type: "text", text: "limit must be <= 50" }],
+              isError: true,
+            },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      const { model } = await start([
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo",
+              arguments: { limit: 100 },
+            },
+          ],
+        },
+        { content: "recovered" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-error-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use a bad limit",
+      });
+      expect(response.body.status).toBe("completed");
+      const toolMessage = model.calls[1]?.messages.find((message) => message.role === "tool");
+      expect(JSON.stringify(toolMessage?.content)).toContain("limit must be <= 50");
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("recovered");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("loads large MCP catalogs through search_tools", async () => {
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string; params?: { name?: string; arguments?: unknown } };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: Array.from({ length: 12 }, (_, index) => ({
+                name: `echo_${index}`,
+                description: `MCP echo ${index}`,
+                inputSchema: { type: "object", properties: { value: { type: "string" } } },
+              })),
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { tool: rpc.params?.name, echoed: rpc.params?.arguments } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      const { model } = await start([
+        {
+          toolCalls: [
+            {
+              callId: "s1",
+              name: "search_tools",
+              arguments: { query: "mcp_echo_5" },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo_5",
+              arguments: { value: "hello" },
+            },
+          ],
+        },
+        { content: "catalog finished" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-catalog-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use the fifth echo",
+      });
+      expect(response.body.status).toBe("completed");
+      const firstTools = model.calls[0]?.tools.map((tool) => tool.name) ?? [];
+      const secondTools = model.calls[1]?.tools.map((tool) => tool.name) ?? [];
+      expect(firstTools).toContain("search_tools");
+      expect(firstTools).not.toContain("mcp_echo_5");
+      expect(secondTools).toContain("mcp_echo_5");
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("catalog finished");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
     }
@@ -1320,6 +1481,63 @@ describe("agent server", () => {
       expect(sanitizedMarkdown).not.toContain("onerror");
       expect(sanitizedMarkdown).not.toContain("javascript:");
       await signIn(page);
+      const uiEvidence = await page.evaluate(() => {
+        const previousActivity = state.activity;
+        const previousMessages = state.messages;
+        resetActivity();
+        state.activity = emptyActivityState();
+        state.activity.rootRunId = "run-ui-test";
+        state.activity.runIds.add("run-ui-test");
+        const now = new Date().toISOString();
+        applyActivityEvent({
+          id: "1",
+          runId: "run-ui-test",
+          type: "tool.search",
+          data: { query: "list linear projects", matches: ["mcp_linear__list_projects"] },
+          createdAt: now,
+        });
+        applyActivityEvent({
+          id: "2",
+          runId: "run-ui-test",
+          type: "tool.loaded",
+          data: { tools: ["mcp_linear__list_projects"] },
+          createdAt: now,
+        });
+        applyActivityEvent({
+          id: "3",
+          runId: "run-ui-test",
+          type: "tool.completed",
+          data: {
+            callId: "c1",
+            toolName: "mcp_linear__list_projects",
+            isError: true,
+            result: {
+              error: "Invalid tool arguments",
+              issues: [{ message: "value must be <= 50" }],
+            },
+          },
+          createdAt: now,
+        });
+        renderActivity();
+        const activity = document.querySelector("#liveActivity")?.textContent || "";
+        state.messages = [{
+          id: "ui-note",
+          role: "assistant",
+          content: "done",
+          metadata: { wrapUpReason: "tool_calls", finishReason: "budget" },
+        }];
+        renderMessages();
+        const note = document.querySelector(".message-note")?.textContent || "";
+        state.activity = previousActivity;
+        state.messages = previousMessages;
+        renderActivity();
+        renderMessages();
+        return { activity, note };
+      });
+      expect(uiEvidence.activity).toContain("Searching tools");
+      expect(uiEvidence.activity).toContain("Loaded 1 tool");
+      expect(uiEvidence.activity).toContain("value must be <= 50");
+      expect(uiEvidence.note).toContain("tool-call limit");
       expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
       const cookies = await page.context().cookies();
       const sessionCookie = cookies.find((cookie) => cookie.name === "kasitek_ui_session");

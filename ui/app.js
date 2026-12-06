@@ -499,6 +499,18 @@ async function selectConversation(conversationId, { updateLocation = true } = {}
   scrollToBottom();
 }
 
+function wrapUpLabel(reason) {
+  return {
+    turns: "turn",
+    tool_calls: "tool-call",
+    input_tokens: "token",
+    output_tokens: "token",
+    total_tokens: "token",
+    cost: "cost",
+    duration: "time",
+  }[reason] || "working";
+}
+
 function renderMessages({ scroll = false } = {}) {
   const transcript = $("transcript");
   transcript.innerHTML = "";
@@ -525,6 +537,17 @@ function renderMessages({ scroll = false } = {}) {
       body.textContent = String(message.content ?? "");
     }
     article.appendChild(body);
+    if (message.role === "assistant" && message.metadata?.wrapUpReason) {
+      const note = document.createElement("div");
+      note.className = "message-note";
+      note.textContent = `Stopped: ${wrapUpLabel(message.metadata.wrapUpReason)} limit`;
+      article.appendChild(note);
+    } else if (message.role === "assistant" && message.metadata?.finishReason === "budget") {
+      const note = document.createElement("div");
+      note.className = "message-note";
+      note.textContent = "Stopped early at a working limit";
+      article.appendChild(note);
+    }
     transcript.appendChild(article);
   }
   if (scroll) scrollToBottom();
@@ -913,8 +936,13 @@ function applyActivityEvent(event) {
     case "tool.completed": {
       const callId = data.callId || event.id;
       const step = lane.stepByKey.get(`tool:${callId}`);
+      let detail = "";
+      if (data.isError && data.result && typeof data.result === "object" && !Array.isArray(data.result)) {
+        const issues = Array.isArray(data.result.issues) ? data.result.issues : [];
+        detail = [data.result.error, issues[0]?.message].filter(Boolean).join(": ");
+      }
       const summary = data.isError
-        ? `${activityToolName(data.toolName)} failed`
+        ? `${activityToolName(data.toolName)} failed${detail ? `: ${detail}` : ""}`
         : `${activityToolName(data.toolName)} completed`;
       if (step) {
         step.status = data.isError ? "failed" : "completed";
@@ -963,6 +991,36 @@ function applyActivityEvent(event) {
       }
       break;
     }
+    case "tool.search":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "tool",
+        type: event.type,
+        summary: `Searching tools: ${data.query || "all"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "tool.loaded":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "tool",
+        type: event.type,
+        summary: `Loaded ${Array.isArray(data.tools) ? data.tools.length : 0} tool${Array.isArray(data.tools) && data.tools.length === 1 ? "" : "s"}`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "run.wrapup_started":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "run",
+        type: event.type,
+        summary: `Wrapping up: ${wrapUpLabel(data.reason)} limit`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
     case "run.waiting":
       lane.status = "waiting";
       addActivityStep(lane, {
@@ -1819,6 +1877,8 @@ function openAgentDialog(mode) {
   });
   $("maxTurns").value = config.limits?.maxTurns ?? "";
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
+  $("toolMode").value = config.toolMode || "auto";
+  $("maxLoadedTools").value = config.maxLoadedTools ?? "";
   $("createAgent").textContent = editing ? "Save changes" : "Create agent";
   $("agentDialogNote").textContent = editing
     ? "Saved changes apply to new chats."
@@ -3252,6 +3312,12 @@ async function saveAgent(event) {
         ...(maxTotalTokens > 0 ? { maxTotalTokens } : {}),
       };
     }
+    const toolMode = $("toolMode").value;
+    if (toolMode && toolMode !== "auto") config.toolMode = toolMode;
+    else delete config.toolMode;
+    const maxLoadedTools = Number($("maxLoadedTools").value);
+    if (maxLoadedTools > 0) config.maxLoadedTools = maxLoadedTools;
+    else delete config.maxLoadedTools;
 
     if (!editing) {
       const created = await api("POST", "/v1/agents", { name, config });

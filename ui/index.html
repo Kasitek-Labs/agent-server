@@ -284,6 +284,15 @@
             <div class="advanced-grid">
               <label class="field"><span>Max turns</span><input id="maxTurns" type="number" min="1" placeholder="Unlimited" /></label>
               <label class="field"><span>Max total tokens</span><input id="maxTotalTokens" type="number" min="1" placeholder="Unlimited" /></label>
+              <label class="field">
+                <span>Tool loading</span>
+                <select id="toolMode">
+                  <option value="auto">Auto</option>
+                  <option value="direct">Load all</option>
+                  <option value="search">Search on demand</option>
+                </select>
+              </label>
+              <label class="field"><span>Max loaded tools</span><input id="maxLoadedTools" type="number" min="1" max="100" placeholder="20" /></label>
             </div>
           </section>
         </div>
