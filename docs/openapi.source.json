@@ -6027,6 +6027,30 @@
           }
         }
       }
+    },
+    "/v1/approvals/revoke-all": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Pending approvals revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/approvals/audit": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval audit rows or CSV"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
     }
   }
 }

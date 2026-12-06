@@ -1,5 +1,6 @@
 export { PgApprovalStore, approvalRequestFromPending, approvalScopeKeyForPending } from "./store.js";
-export { expirePendingApprovals } from "./expiry.js";
+export { escalatePendingApprovals, expirePendingApprovals } from "./expiry.js";
+export { notifyApprovalRequested } from "./notifications.js";
 export {
   ApprovalPolicyValidationError,
   resolveApprovalPolicy,

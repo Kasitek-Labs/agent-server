@@ -98,7 +98,6 @@ export interface McpConnectionInput {
   token?: string;
   clientId?: string;
   clientSecret?: string;
-  requiresApproval?: boolean;
   includeTools?: string[];
   /** Default risk class for every discovered tool on this connection. */
   risk?: ToolRisk;
@@ -108,7 +107,6 @@ export interface McpConnectionPatch {
   name?: string;
   description?: string;
   iconData?: string | null;
-  requiresApproval?: boolean;
   includeTools?: string[];
   /** Default risk class for every discovered tool on this connection. */
   risk?: ToolRisk;

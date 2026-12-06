@@ -11,6 +11,10 @@ create table if not exists approval_policies (
   mode text not null check (mode in ('ask', 'auto', 'full', 'custom')),
   rules jsonb not null default '[]'::jsonb,
   auto_review jsonb,
+  locked boolean not null default false,
+  escalation_after_seconds integer,
+  escalation_role text,
+  require_second_approver boolean not null default false,
   version integer not null default 1,
   updated_by text,
   created_at timestamptz not null default now(),
@@ -38,6 +42,14 @@ create table if not exists approval_requests (
   scopes jsonb not null default '[]'::jsonb,
   status text not null default 'pending' check (status in ('pending', 'approved', 'denied', 'expired', 'cancelled')),
   expires_at timestamptz,
+  escalated boolean not null default false,
+  escalated_at timestamptz,
+  escalation_after_seconds integer,
+  escalation_role text,
+  require_second_approver boolean not null default false,
+  approvals_required integer not null default 1,
+  approvals_count integer not null default 0,
+  notified_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (run_id, request_id)
@@ -67,6 +79,20 @@ create table if not exists approval_decisions (
 
 create index if not exists approval_decisions_scope
   on approval_decisions (tenant_id, scope_key, decided_at desc);
+
+create table if not exists approval_signoffs (
+  id text primary key,
+  tenant_id text not null references tenants(id) on delete cascade,
+  request_id text not null,
+  principal_id text not null,
+  approved boolean not null,
+  reason text,
+  created_at timestamptz not null default now(),
+  unique (tenant_id, request_id, principal_id)
+);
+
+create index if not exists approval_signoffs_request
+  on approval_signoffs (tenant_id, request_id, created_at);
 
 create table if not exists approval_dispatch (
   id bigserial primary key,

@@ -120,6 +120,7 @@ Tests create and reset a dedicated test database schema. Use a separate database
 ## Current limits
 
 - Engine mode is implemented for run submission, worker leasing, step journaling, completion, and approval wait resolution.
+- [Approvals](docs/approvals.md) covers policy modes, scopes, audit, escalation, and the tool-agnostic approval UX.
 - MCP tools are discovered and invoked through the runtime adapter.
 - Multi-replica SSE fan-out and HA are not implemented.
 - pgvector is fixed at 1536 dimensions; use Qdrant for other dimensions.

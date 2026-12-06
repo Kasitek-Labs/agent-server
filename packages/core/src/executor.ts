@@ -51,6 +51,7 @@ import { McpAuthRequired } from "./mcp/errors.js";
 import {
   PgApprovalStore,
   createApprovalReviewer,
+  notifyApprovalRequested,
   resolveApprovalPolicy,
   withApprovalPolicy,
   type ApprovalClassifier,
@@ -1105,16 +1106,53 @@ export class LocalRunExecutor implements RunExecutor {
           ],
         );
       } else if (outcome.status === "Waiting" && pendingApprovals.length > 0) {
+        const pendingCount = await client.query<{ count: string }>(
+          `select count(*)::text as count from approval_requests
+           where tenant_id = $1 and status = 'pending'`,
+          [run.tenant_id],
+        );
+        const cap = this.options.config.maxPendingApprovalsPerTenant ?? 100;
+        if (Number(pendingCount.rows[0]?.count ?? 0) + pendingApprovals.length > cap) {
+          await client.query(
+            `update runs
+             set status = 'failed',
+                 error = jsonb_build_object(
+                   'code', 'APPROVAL_RATE_LIMITED',
+                   'message', 'Too many pending approvals for this tenant'
+                 ),
+                 pending_approvals = '[]'::jsonb,
+                 updated_at = now()
+             where id = $1`,
+            [run.id],
+          );
+          await client.query(
+            `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+             values ($1, $2, $3, 'run.failed', $4::jsonb)`,
+            [
+              run.tenant_id,
+              run.id,
+              run.conversation_id,
+              JSON.stringify({
+                code: "APPROVAL_RATE_LIMITED",
+                message: "Too many pending approvals for this tenant",
+              }),
+            ],
+          );
+          pendingApprovals.splice(0);
+          return true;
+        }
         for (const pending of pendingApprovals) {
           const requestId = pending.requestId ?? pending.opId;
           await client.query(
             `insert into approval_requests(
                id, tenant_id, run_id, request_id, call_id, tool_name, display_name,
                source, connection_id, target, risk, arguments, fingerprint, reason,
-               matched_rule_id, policy_mode, scopes, status, expires_at
+               matched_rule_id, policy_mode, scopes, status, expires_at,
+               approvals_required, escalation_after_seconds, escalation_role,
+               require_second_approver
              ) values (
                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14,
-               $15, $16, $17::jsonb, 'pending', $18
+               $15, $16, $17::jsonb, 'pending', $18, $19, $20, $21, $22
              )
              on conflict (run_id, request_id) do update set
                status = 'pending',
@@ -1142,6 +1180,10 @@ export class LocalRunExecutor implements RunExecutor {
               pending.expiresAtMs
                 ? new Date(pending.expiresAtMs)
                 : new Date(Date.now() + 24 * 60 * 60 * 1000),
+              pending.approvalsRequired ?? 1,
+              pending.escalation?.afterSeconds ?? null,
+              pending.escalation?.role ?? null,
+              pending.escalation?.requireSecondApprover ?? false,
             ],
           );
         }
@@ -1155,6 +1197,22 @@ export class LocalRunExecutor implements RunExecutor {
       }
       return true;
     });
+    if (committed && outcome.status === "Waiting") {
+      for (const request of pendingApprovals) {
+        void notifyApprovalRequested(this.options.config, {
+          tenantId: run.tenant_id,
+          runId: run.id,
+          agentId: run.agent_id,
+          conversationId: run.conversation_id,
+          request,
+        }).catch((error) => {
+          this.options.logger?.info(
+            { runId: run.id, error: error instanceof Error ? error.message : String(error) },
+            "approval.notification_failed",
+          );
+        });
+      }
+    }
     if (committed && outcome.status === "Handoff") {
       const router = new ConversationRouter({
         store: new PgConversationStore(db, run.tenant_id, run.conversation_id),

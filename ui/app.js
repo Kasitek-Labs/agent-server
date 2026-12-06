@@ -47,6 +47,13 @@ const state = {
   mcpDialogConnectionId: null,
   mcpIconData: null,
   mcpReconnectNotified: false,
+  approvalMode: "ask",
+  approvalPolicy: null,
+  approvalLocked: false,
+  approvalsTab: "pending",
+  approvalsCache: [],
+  approvalsSelected: new Set(),
+  approvalsRisk: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -443,6 +450,7 @@ async function loadAgentDetail(agentId) {
   $("message").placeholder = `Message ${state.agent.name}...`;
   $("configureAgent").disabled = false;
   renderAgents();
+  void loadApprovalPolicy();
   return detail;
 }
 
@@ -496,6 +504,8 @@ async function selectConversation(conversationId, { updateLocation = true } = {}
   }
   if (state.runId) void startActivityStream(conversationId, state.runId);
   else resetActivity();
+  await loadApprovalPolicy();
+  void refreshApprovalsBadge();
   scrollToBottom();
 }
 
@@ -569,7 +579,8 @@ function renderRun() {
   $("send").title = canCancel ? "Cancel run" : "Send";
   $("send").disabled = false;
   $("composerHint").textContent = canCancel ? "Stop to cancel" : "Enter to send";
-  $("approval").hidden = !waiting;
+  const pendingCount = waiting ? run.pending_approvals?.length || 0 : 0;
+  $("approval").hidden = !waiting || pendingCount > 0;
   if (!$("approval").hidden) {
     const pending = run?.pending_approvals?.[0];
     if (pending) {
@@ -580,9 +591,11 @@ function renderRun() {
       $("approvalDetail").textContent = "This run is waiting for a decision.";
     }
   }
+  renderApprovalCards();
   if (run) {
     setStatus(`run ${shortId(run.id)}: ${run.status}`);
   }
+  void refreshApprovalsBadge();
   renderActivity();
 }
 
@@ -1028,6 +1041,48 @@ function applyActivityEvent(event) {
         type: event.type,
         summary: `Wrapping up: ${wrapUpLabel(data.reason)} limit`,
         status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "approval.requested":
+      lane.status = "waiting";
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "approval",
+        type: event.type,
+        summary: `Approval requested: ${data.request?.toolName || "tool"}`,
+        status: "waiting",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "approval.decided":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "approval",
+        type: event.type,
+        summary: `Approval ${data.approved ? "approved" : "denied"}${data.autoReviewed ? " by auto-review" : ""}`,
+        status: data.approved ? "completed" : "failed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "approval.escalated":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "approval",
+        type: event.type,
+        summary: `Approval escalated${data.role ? ` to ${data.role}` : ""}`,
+        status: "waiting",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "approval.expired":
+      lane.status = "failed";
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "approval",
+        type: event.type,
+        summary: "Approval expired",
+        status: "failed",
         startedAt: event.createdAt,
       });
       break;
@@ -1542,7 +1597,222 @@ async function sendMessage() {
   }
 }
 
-async function decide(approved) {
+const APPROVAL_MODE_LABELS = {
+  ask: "Ask for approval",
+  auto: "Approve for me",
+  full: "Full access",
+  custom: "Custom",
+};
+const APPROVAL_SCOPE_LABELS = {
+  conversation: "This conversation",
+  agent: "This agent",
+  connection: "This connection",
+  tool: "This tool",
+  target: "This target",
+  always: "Always",
+};
+
+function approvalModeLabel(mode) {
+  return APPROVAL_MODE_LABELS[mode] || APPROVAL_MODE_LABELS.ask;
+}
+
+function renderApprovalMode() {
+  const mode = state.approvalMode || "ask";
+  const label = approvalModeLabel(mode);
+  $("approvalModeLabel").textContent = label;
+  $("approvalModeChip").textContent = label;
+  $("approvalModeDot").dataset.mode = mode;
+  const locked = Boolean(state.approvalLocked);
+  $("approvalModeButton").disabled = locked;
+  $("approvalModeChip").disabled = locked;
+  $("approvalModeButton").title = locked
+    ? "Approval mode is locked by your organization."
+    : "Approval mode";
+  $("approvalModeLocked").hidden = !locked;
+  for (const option of document.querySelectorAll("[data-approval-mode]")) {
+    const selected = option.dataset.approvalMode === mode;
+    option.classList.toggle("selected", selected);
+    option.setAttribute("aria-checked", selected ? "true" : "false");
+  }
+}
+
+async function loadApprovalPolicy() {
+  if (!state.authenticated) return;
+  try {
+    const payload = await api("GET", "/v1/approval-policies");
+    const rows = payload.policies || [];
+    const conversationId = state.conversation?.id;
+    const agentId = state.agent?.id;
+    const row =
+      rows.find((item) => item.scope_type === "conversation" && item.scope_id === conversationId) ||
+      rows.find((item) => item.scope_type === "agent" && item.scope_id === agentId) ||
+      rows.find((item) => item.scope_type === "org") ||
+      null;
+    state.approvalPolicy = row;
+    const lockedOrg = rows.find((item) => item.scope_type === "org" && item.locked === true);
+    state.approvalLocked = Boolean(lockedOrg);
+    const lockedRow = lockedOrg || null;
+    const agentMode = state.agentDetail?.versions?.[0]?.config?.approvalPolicy?.mode;
+    state.approvalMode = lockedRow?.mode || row?.mode || agentMode || "ask";
+    renderApprovalMode();
+  } catch {
+    renderApprovalMode();
+  }
+}
+
+function closeApprovalModeMenu() {
+  $("approvalModeMenu").hidden = true;
+  $("approvalModeButton").setAttribute("aria-expanded", "false");
+}
+
+function toggleApprovalModeMenu() {
+  const menu = $("approvalModeMenu");
+  const open = menu.hidden;
+  menu.hidden = !open;
+  $("approvalModeButton").setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    $("approvalModeDefault").checked = false;
+    renderApprovalMode();
+  }
+}
+
+async function persistApprovalPolicy(scopeType, scopeId, mode, rules, autoReview) {
+  const payload = {
+    scopeType,
+    scopeId,
+    mode,
+    rules: Array.isArray(rules) ? rules : [],
+    ...(autoReview ? { autoReview } : {}),
+  };
+  await api("PUT", "/v1/approval-policies", payload);
+}
+
+async function applyApprovalMode(mode, rules) {
+  if (state.approvalLocked) {
+    toast("Approval mode is locked by your organization.");
+    return;
+  }
+  const scope = state.conversation
+    ? { type: "conversation", id: state.conversation.id }
+    : state.agent
+      ? { type: "agent", id: state.agent.id }
+      : null;
+  if (!scope) {
+    toast("Choose an agent or conversation first.");
+    return;
+  }
+  const effectiveRules = rules ?? state.approvalPolicy?.rules ?? [];
+  const autoReview = state.approvalPolicy?.auto_review ?? undefined;
+  await persistApprovalPolicy(scope.type, scope.id, mode, effectiveRules, autoReview);
+  if ($("approvalModeDefault").checked && scope.type === "conversation" && state.agent) {
+    await persistApprovalPolicy("agent", state.agent.id, mode, effectiveRules, autoReview);
+  }
+  state.approvalMode = mode;
+  state.approvalPolicy = {
+    ...(state.approvalPolicy || {}),
+    scope_type: scope.type,
+    scope_id: scope.id,
+    mode,
+    rules: effectiveRules,
+  };
+  renderApprovalMode();
+  closeApprovalModeMenu();
+  toast(`Approval mode: ${approvalModeLabel(mode)}`);
+}
+
+async function selectApprovalMode(mode) {
+  if (mode === "custom") {
+    closeApprovalModeMenu();
+    openCustomPolicyDialog();
+    return;
+  }
+  try {
+    await applyApprovalMode(mode);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function openCustomPolicyDialog() {
+  const rules = state.approvalPolicy?.rules ?? [];
+  $("customPolicyRules").value = JSON.stringify(rules, null, 2);
+  $("customPolicyStatus").textContent = "";
+  $("customPolicyDialog").showModal();
+}
+
+async function saveCustomPolicy() {
+  let rules;
+  try {
+    rules = JSON.parse($("customPolicyRules").value || "[]");
+    if (!Array.isArray(rules)) throw new Error("Rules must be a JSON array.");
+  } catch (error) {
+    $("customPolicyStatus").textContent = error.message;
+    return;
+  }
+  try {
+    await applyApprovalMode("custom", rules);
+    $("customPolicyDialog").close();
+  } catch (error) {
+    $("customPolicyStatus").textContent = error.message;
+  }
+}
+
+function approvalRisk(risk) {
+  return ["read", "write", "destructive", "external", "financial", "admin"].includes(risk)
+    ? risk
+    : "write";
+}
+
+function approvalSourceLabel(source) {
+  return {
+    mcp: "MCP",
+    http: "HTTP",
+    builtin: "Built-in",
+    custom: "Custom",
+    delegation: "Delegation",
+    handoff: "Handoff",
+  }[source] || source || "Custom";
+}
+
+function approvalToolTitle(pending) {
+  return pending.displayName || pending.toolName || "Tool call";
+}
+
+function approvalWhyText(pending, mode) {
+  const parts = [];
+  parts.push(`Mode: ${approvalModeLabel(mode)}.`);
+  if (pending.reason) parts.push(pending.reason);
+  if (pending.matchedRuleId) parts.push(`Matched rule: ${pending.matchedRuleId}.`);
+  parts.push(`Risk: ${pending.risk || "write"}.`);
+  return parts.join(" ");
+}
+
+async function decideApproval(requestId, approved, scope, editedArguments) {
+  if (!requestId) {
+    return decideWithRun(approved);
+  }
+  const decision = {
+    requestId,
+    approved,
+    scope: scope || "once",
+    ...(editedArguments ? { editedArguments } : {}),
+    ...(approved ? {} : { reason: "Denied in the workspace" }),
+  };
+  try {
+    const payload = await api("POST", "/v1/approvals/decide", { decisions: [decision] });
+    const result = payload.results?.[0];
+    setStatus(`approval ${result?.status || (approved ? "approved" : "denied")}`);
+    await pollRunOnce();
+    if (isRunActive()) startPolling();
+    await refreshApprovalsBadge();
+    if (!$("approvalsDialog").open) startPolling();
+  } catch (error) {
+    toast(error.message);
+    await refreshApprovalsBadge();
+  }
+}
+
+async function decideWithRun(approved) {
   if (!state.runId) return;
   try {
     const payload = await api("POST", `/v1/runs/${state.runId}/approve`, {
@@ -1552,9 +1822,398 @@ async function decide(approved) {
     setStatus(`run ${shortId(state.runId)}: ${payload.status}`);
     await pollRunOnce();
     startPolling();
+    await refreshApprovalsBadge();
   } catch (error) {
     toast(error.message);
   }
+}
+
+async function decideAllApprovals(approved) {
+  const pendings = state.run?.pending_approvals || [];
+  if (pendings.length === 0) return;
+  const decisions = pendings.map((pending) => ({
+    requestId: pending.requestId || pending.opId,
+    approved,
+    scope: "once",
+    ...(approved ? {} : { reason: "Denied in the workspace" }),
+  }));
+  try {
+    await api("POST", "/v1/approvals/decide", { decisions });
+    setStatus(`run ${shortId(state.runId)}: ${approved ? "approved" : "denied"} ${decisions.length} action${decisions.length === 1 ? "" : "s"}`);
+    await pollRunOnce();
+    startPolling();
+    await refreshApprovalsBadge();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function buildApprovalCard(pending, index) {
+  const mode = state.approvalMode || "ask";
+  const requestId = pending.requestId || pending.opId;
+  const risk = approvalRisk(pending.risk);
+  const connection = mcpConnectionForToolName(pending.toolName);
+  const card = document.createElement("section");
+  card.className = "approval-card";
+  card.dataset.requestId = requestId;
+  card.dataset.risk = risk;
+
+  const head = document.createElement("div");
+  head.className = "approval-card-head";
+  const title = document.createElement("div");
+  title.className = "approval-card-title";
+  const kicker = document.createElement("strong");
+  kicker.textContent = index === 0 ? "Approval needed" : `Approval needed (${index + 1})`;
+  const action = document.createElement("div");
+  action.className = "approval-card-action";
+  action.textContent = approvalToolTitle(pending);
+  const sub = document.createElement("div");
+  sub.className = "approval-card-sub";
+  sub.textContent = [connection?.name, pending.target].filter(Boolean).join(" · ") || "Tool call";
+  title.append(kicker, action, sub);
+  const badges = document.createElement("div");
+  badges.className = "approval-card-badges";
+  const source = document.createElement("span");
+  source.className = "approval-pill source";
+  source.dataset.source = pending.source || "custom";
+  source.textContent = approvalSourceLabel(pending.source);
+  const riskBadge = document.createElement("span");
+  riskBadge.className = `approval-pill risk-${risk}`;
+  riskBadge.dataset.risk = risk;
+  riskBadge.textContent = risk;
+  badges.append(source, riskBadge);
+  if (pending.target) {
+    const target = document.createElement("span");
+    target.className = "approval-pill";
+    target.textContent = pending.target;
+    badges.appendChild(target);
+  }
+  head.append(title, badges);
+
+  const why = document.createElement("div");
+  why.className = "approval-card-why";
+  why.textContent = approvalWhyText(pending, mode);
+
+  const args = document.createElement("details");
+  const argsSummary = document.createElement("summary");
+  argsSummary.textContent = "Arguments";
+  const pre = document.createElement("pre");
+  pre.textContent = JSON.stringify(pending.arguments || {}, null, 2);
+  args.append(argsSummary, pre);
+
+  const explanation = document.createElement("details");
+  const explanationSummary = document.createElement("summary");
+  explanationSummary.textContent = "Why am I seeing this?";
+  const explanationBody = document.createElement("p");
+  explanationBody.className = "approval-card-sub";
+  explanationBody.textContent =
+    `${pending.toolName} is ${risk} risk from ${approvalSourceLabel(pending.source)}. ` +
+    approvalWhyText(pending, mode);
+  explanation.append(explanationSummary, explanationBody);
+
+  const actions = document.createElement("div");
+  actions.className = "approval-card-actions";
+  const deny = document.createElement("button");
+  deny.type = "button";
+  deny.className = "btn secondary";
+  deny.dataset.action = "deny";
+  deny.textContent = "Deny";
+  deny.addEventListener("click", () => decideApproval(requestId, false));
+
+  const allowOnce = document.createElement("button");
+  allowOnce.type = "button";
+  allowOnce.className = "btn primary";
+  allowOnce.dataset.action = "allow-once";
+  allowOnce.textContent = "Allow once";
+  allowOnce.addEventListener("click", () => decideApproval(requestId, true, "once"));
+
+  const scopeWrap = document.createElement("span");
+  scopeWrap.className = "approval-scope-wrap";
+  const scopeSelect = document.createElement("select");
+  scopeSelect.className = "approval-scope";
+  scopeSelect.setAttribute("aria-label", "Approval scope");
+  const scopes = (pending.scopes || ["once"]).filter((scope) => scope !== "once");
+  if (scopes.length === 0) scopes.push("always");
+  for (const scope of scopes) {
+    const option = document.createElement("option");
+    option.value = scope;
+    option.textContent = APPROVAL_SCOPE_LABELS[scope] || scope;
+    scopeSelect.appendChild(option);
+  }
+  const allowScope = document.createElement("button");
+  allowScope.type = "button";
+  allowScope.className = "btn secondary";
+  allowScope.dataset.action = "allow-scope";
+  allowScope.textContent = "Always allow";
+  allowScope.addEventListener("click", () =>
+    decideApproval(requestId, true, scopeSelect.value),
+  );
+  scopeWrap.append(scopeSelect, allowScope);
+
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "btn secondary";
+  edit.dataset.action = "edit";
+  edit.textContent = "Edit arguments";
+  const editWrap = document.createElement("div");
+  editWrap.className = "approval-edit";
+  editWrap.hidden = true;
+  const editArea = document.createElement("textarea");
+  editArea.setAttribute("aria-label", "Edited arguments");
+  editArea.value = JSON.stringify(pending.arguments || {}, null, 2);
+  const editActions = document.createElement("div");
+  editActions.className = "approval-edit-actions";
+  const saveEdit = document.createElement("button");
+  saveEdit.type = "button";
+  saveEdit.className = "btn primary";
+  saveEdit.dataset.action = "allow-edited";
+  saveEdit.textContent = "Allow with edits";
+  saveEdit.addEventListener("click", async () => {
+    let parsed;
+    try {
+      parsed = JSON.parse(editArea.value || "{}");
+    } catch {
+      toast("Arguments must be valid JSON.");
+      return;
+    }
+    await decideApproval(requestId, true, "once", parsed);
+  });
+  const cancelEdit = document.createElement("button");
+  cancelEdit.type = "button";
+  cancelEdit.className = "btn secondary";
+  cancelEdit.textContent = "Cancel";
+  cancelEdit.addEventListener("click", () => {
+    editWrap.hidden = true;
+  });
+  editActions.append(saveEdit, cancelEdit);
+  editWrap.append(editArea, editActions);
+  edit.addEventListener("click", () => {
+    editWrap.hidden = !editWrap.hidden;
+    if (!editWrap.hidden) editArea.focus();
+  });
+
+  actions.append(deny, allowOnce, scopeWrap, edit);
+  card.append(head, why, args, explanation, actions, editWrap);
+  return card;
+}
+
+function renderApprovalCards() {
+  const container = $("inlineApprovals");
+  container.replaceChildren();
+  const waiting = state.run && WAITING_RUN.includes(state.run.status);
+  const pendings = waiting ? state.run.pending_approvals || [] : [];
+  container.hidden = pendings.length === 0;
+  if (pendings.length === 0) return;
+  if (pendings.length > 1) {
+    const bulk = document.createElement("div");
+    bulk.className = "approval-card-actions";
+    const approveAll = document.createElement("button");
+    approveAll.type = "button";
+    approveAll.className = "btn primary";
+    approveAll.textContent = `Approve all ${pendings.length}`;
+    approveAll.addEventListener("click", () => decideAllApprovals(true));
+    const denyAll = document.createElement("button");
+    denyAll.type = "button";
+    denyAll.className = "btn secondary";
+    denyAll.textContent = "Deny all";
+    denyAll.addEventListener("click", () => decideAllApprovals(false));
+    const inbox = document.createElement("button");
+    inbox.type = "button";
+    inbox.className = "btn secondary";
+    inbox.textContent = "Open inbox";
+    inbox.addEventListener("click", () => openApprovalsInbox("pending"));
+    bulk.append(approveAll, denyAll, inbox);
+    container.appendChild(bulk);
+  }
+  pendings.forEach((pending, index) => {
+    container.appendChild(buildApprovalCard(pending, index));
+  });
+}
+
+async function refreshApprovalsBadge() {
+  try {
+    const payload = await api("GET", "/v1/approvals?status=pending&limit=200");
+    const count = Array.isArray(payload.approvals) ? payload.approvals.length : 0;
+    const badge = $("approvalsBadge");
+    badge.textContent = String(count);
+    badge.hidden = count === 0;
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+function openApprovalsInbox(tab = "pending") {
+  state.approvalsTab = tab;
+  $("approvalsStatus").textContent = "";
+  $("approvalsDialog").showModal();
+  void loadApprovals();
+}
+
+async function loadApprovals() {
+  const tab = state.approvalsTab || "pending";
+  $("approvalsTabPending").classList.toggle("active", tab === "pending");
+  $("approvalsTabHistory").classList.toggle("active", tab === "history");
+  $("approvalsToolbar").hidden = tab !== "pending";
+  state.approvalsSelected = new Set();
+  try {
+    const risk = state.approvalsRisk ? `&risk=${encodeURIComponent(state.approvalsRisk)}` : "";
+    const payload = await api("GET", `/v1/approvals?status=${tab === "pending" ? "pending" : "history"}&limit=200${risk}`);
+    state.approvalsCache = payload.approvals || [];
+    renderApprovals();
+  } catch (error) {
+    $("approvalsStatus").textContent = error.message;
+  }
+}
+
+function approvalStatusClass(status) {
+  return ["pending", "approved", "denied", "expired"].includes(status) ? status : "pending";
+}
+
+function renderApprovals() {
+  const list = $("approvalsList");
+  list.replaceChildren();
+  const rows = state.approvalsCache || [];
+  const pendingTab = (state.approvalsTab || "pending") === "pending";
+  if (rows.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "dialog-note";
+    empty.textContent = pendingTab ? "No pending approvals." : "No approval history yet.";
+    list.appendChild(empty);
+    $("approvalsStatus").textContent = "";
+    updateApprovalSelection();
+    return;
+  }
+  for (const approval of rows) {
+    const row = document.createElement("div");
+    row.className = "approval-row";
+    row.dataset.approvalId = approval.id;
+    const head = document.createElement("div");
+    head.className = "approval-row-head";
+    const title = document.createElement("div");
+    title.className = "approval-row-title";
+    if (pendingTab) {
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.className = "approval-select";
+      check.value = approval.id;
+      check.addEventListener("change", () => {
+        if (check.checked) state.approvalsSelected.add(approval.id);
+        else state.approvalsSelected.delete(approval.id);
+        updateApprovalSelection();
+      });
+      title.appendChild(check);
+    }
+    const name = document.createElement("strong");
+    name.textContent = approval.display_name || approval.tool_name || "Tool call";
+    title.appendChild(name);
+    const pill = document.createElement("span");
+    pill.className = `approval-pill approval-status-pill ${approvalStatusClass(approval.status)}`;
+    pill.textContent = approval.status;
+    const risk = document.createElement("span");
+    risk.className = `approval-pill risk-${approvalRisk(approval.risk)}`;
+    risk.textContent = approval.risk || "write";
+    head.append(title, pill);
+
+    const meta = document.createElement("div");
+    meta.className = "approval-row-meta";
+    const parts = [
+      approval.agent_name || "Agent",
+      approval.conversation_id ? `chat ${shortId(approval.conversation_id)}` : "",
+      approval.run_id ? `run ${shortId(approval.run_id)}` : "",
+      approval.created_at ? relativeTime(approval.created_at) : "",
+    ].filter(Boolean);
+    meta.textContent = parts.join(" · ");
+
+    const actions = document.createElement("div");
+    actions.className = "approval-row-actions";
+    if (pendingTab) {
+      const allow = document.createElement("button");
+      allow.type = "button";
+      allow.className = "btn primary";
+      allow.dataset.action = "inbox-allow";
+      allow.textContent = "Allow once";
+      allow.addEventListener("click", () =>
+        decideInboxApproval([approval.request_id], true),
+      );
+      const deny = document.createElement("button");
+      deny.type = "button";
+      deny.className = "btn secondary";
+      deny.dataset.action = "inbox-deny";
+      deny.textContent = "Deny";
+      deny.addEventListener("click", () =>
+        decideInboxApproval([approval.request_id], false),
+      );
+      actions.append(allow, deny);
+    } else {
+      const details = document.createElement("div");
+      details.className = "approval-row-meta";
+      const decision = [
+        approval.decision_scope ? `scope ${approval.decision_scope}` : "",
+        approval.decided_by ? `by ${shortId(approval.decided_by)}` : "",
+        approval.auto_reviewed ? "auto-reviewed" : "",
+        approval.decision_reason || approval.reason || "",
+      ].filter(Boolean);
+      details.textContent = decision.join(" · ");
+      row.appendChild(details);
+    }
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn secondary";
+    open.textContent = "Open";
+    open.addEventListener("click", () => {
+      $("approvalsDialog").close();
+      if (approval.conversation_id) void selectConversation(approval.conversation_id);
+    });
+    actions.appendChild(open);
+    row.append(head, meta, actions);
+    list.appendChild(row);
+  }
+  $("approvalsStatus").textContent = `${rows.length} ${pendingTab ? "pending" : "historical"} approval${rows.length === 1 ? "" : "s"}`;
+  updateApprovalSelection();
+}
+
+function updateApprovalSelection() {
+  const count = state.approvalsSelected?.size || 0;
+  $("approvalsApproveSelected").disabled = count === 0;
+  $("approvalsDenySelected").disabled = count === 0;
+  $("approvalsSelectAll").checked = count > 0 && count === (state.approvalsCache || []).length;
+}
+
+async function decideInboxApproval(requestIds, approved) {
+  const ids = (requestIds || []).filter(Boolean);
+  if (ids.length === 0) return;
+  const decisions = ids.map((requestId) => ({
+    requestId,
+    approved,
+    scope: "once",
+    ...(approved ? {} : { reason: "Denied in the approval inbox" }),
+  }));
+  try {
+    await api("POST", "/v1/approvals/decide", { decisions });
+    state.approvalsSelected = new Set();
+    await loadApprovals();
+    await refreshApprovalsBadge();
+    await loadConversations();
+    toast(`${approved ? "Approved" : "Denied"} ${ids.length} action${ids.length === 1 ? "" : "s"}`);
+  } catch (error) {
+    $("approvalsStatus").textContent = error.message;
+  }
+}
+
+async function decideSelectedApprovals(approved) {
+  const ids = [...(state.approvalsSelected || [])];
+  const rows = state.approvalsCache || [];
+  const requestIds = rows
+    .filter((row) => ids.includes(row.id))
+    .map((row) => row.request_id);
+  await decideInboxApproval(requestIds, approved);
+}
+
+async function decide(approved) {
+  const pending = state.run?.pending_approvals?.[0];
+  const requestId = pending?.requestId || pending?.opId;
+  await decideApproval(requestId, approved, "once");
 }
 
 async function cancelRun() {
@@ -2277,7 +2936,6 @@ function openMcpConnectionDialog(entry, connection) {
   $("mcpBearerToken").value = "";
   $("mcpHeaders").value = "";
   $("mcpOAuthSetupNote").textContent = entry?.setupNote ?? "";
-  $("mcpRequiresApproval").checked = Boolean(connection?.auth_config?.requiresApproval);
   $("mcpRisk").checked = false;
   $("mcpConnectionStatus").textContent = "";
   $("mcpConnectionSubmit").textContent = connection ? "Save and authorize" : "Create connection";
@@ -2348,7 +3006,6 @@ async function submitMcpConnection(event) {
             ...(clientSecret ? { clientSecret } : {}),
           }
         : {}),
-      requiresApproval: $("mcpRequiresApproval").checked,
     });
     closeDialog("mcpConnectionDialog");
     await loadMcp();
@@ -4499,6 +5156,7 @@ function bindEvents() {
     if (!event.target.closest(".provider-picker")) closeProviderMenu();
     if (!event.target.closest(".model-picker")) agentModelMenu?.close();
     if (!event.target.closest(".chat-model-picker")) chatModelMenu?.close();
+    if (!event.target.closest(".approval-mode-picker")) closeApprovalModeMenu();
   });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
@@ -4521,6 +5179,59 @@ function bindEvents() {
   $("loadOlder").addEventListener("click", () => loadOlder().catch((error) => toast(error.message)));
   $("approve").addEventListener("click", () => decide(true));
   $("deny").addEventListener("click", () => decide(false));
+  $("approvalModeButton").addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleApprovalModeMenu();
+  });
+  $("approvalModeChip").addEventListener("click", () => toggleApprovalModeMenu());
+  for (const option of document.querySelectorAll("[data-approval-mode]")) {
+    option.addEventListener("click", () => void selectApprovalMode(option.dataset.approvalMode));
+  }
+  $("customPolicySave").addEventListener("click", () => void saveCustomPolicy());
+  $("customPolicyCancel").addEventListener("click", () => $("customPolicyDialog").close());
+  $("customPolicyClose").addEventListener("click", () => $("customPolicyDialog").close());
+  $("openApprovals").addEventListener("click", () => openApprovalsInbox("pending"));
+  $("approvalsClose").addEventListener("click", () => $("approvalsDialog").close());
+  $("approvalsDone").addEventListener("click", () => $("approvalsDialog").close());
+  $("approvalsTabPending").addEventListener("click", () => {
+    state.approvalsTab = "pending";
+    void loadApprovals();
+  });
+  $("approvalsTabHistory").addEventListener("click", () => {
+    state.approvalsTab = "history";
+    void loadApprovals();
+  });
+  $("approvalsSelectAll").addEventListener("change", (event) => {
+    state.approvalsSelected = new Set();
+    if (event.target.checked) {
+      for (const row of state.approvalsCache || []) state.approvalsSelected.add(row.id);
+    }
+    for (const check of document.querySelectorAll(".approval-select")) {
+      check.checked = event.target.checked;
+    }
+    updateApprovalSelection();
+  });
+  $("approvalsApproveSelected").addEventListener("click", () => void decideSelectedApprovals(true));
+  $("approvalsDenySelected").addEventListener("click", () => void decideSelectedApprovals(false));
+  $("approvalsRiskFilter").addEventListener("change", (event) => {
+    state.approvalsRisk = event.target.value;
+    void loadApprovals();
+  });
+  $("approvalsExport").addEventListener("click", () => {
+    window.location.assign("/v1/approvals/audit?format=csv");
+  });
+  $("approvalsRevokeAll").addEventListener("click", () => {
+    if (!window.confirm("Revoke all pending approvals for this tenant?")) return;
+    api("POST", "/v1/approvals/revoke-all", {})
+      .then(async () => {
+        await loadApprovals();
+        await refreshApprovalsBadge();
+        toast("All pending approvals were revoked.");
+      })
+      .catch((error) => {
+        $("approvalsStatus").textContent = error.message;
+      });
+  });
   $("refresh").addEventListener("click", refresh);
   $("runChip").addEventListener("click", openActivity);
   $("activityClose").addEventListener("click", closeActivity);

@@ -1,4 +1,5 @@
 import type {
+  ApprovalEscalation,
   ApprovalMode,
   ApprovalPolicy,
   ApprovalRule,
@@ -140,10 +141,51 @@ export function validateApprovalPolicy(input: unknown): ApprovalPolicy {
       reviewer: input.autoReview.reviewer,
     };
   }
+  let escalation: ApprovalEscalation | undefined;
+  if (input.escalation !== undefined && input.escalation !== null) {
+    if (!isRecord(input.escalation)) {
+      throw new ApprovalPolicyValidationError("escalation must be an object");
+    }
+    if (
+      input.escalation.afterSeconds !== undefined &&
+      (!Number.isInteger(input.escalation.afterSeconds) ||
+        (input.escalation.afterSeconds as number) <= 0)
+    ) {
+      throw new ApprovalPolicyValidationError("escalation.afterSeconds must be a positive integer");
+    }
+    if (
+      input.escalation.role !== undefined &&
+      (typeof input.escalation.role !== "string" || input.escalation.role.length === 0)
+    ) {
+      throw new ApprovalPolicyValidationError("escalation.role must be a non-empty string");
+    }
+    if (
+      input.escalation.requireSecondApprover !== undefined &&
+      typeof input.escalation.requireSecondApprover !== "boolean"
+    ) {
+      throw new ApprovalPolicyValidationError(
+        "escalation.requireSecondApprover must be boolean",
+      );
+    }
+    escalation = {
+      ...(typeof input.escalation.afterSeconds === "number"
+        ? { afterSeconds: input.escalation.afterSeconds }
+        : {}),
+      ...(typeof input.escalation.role === "string" ? { role: input.escalation.role } : {}),
+      ...(typeof input.escalation.requireSecondApprover === "boolean"
+        ? { requireSecondApprover: input.escalation.requireSecondApprover }
+        : {}),
+    };
+  }
+  if (input.locked !== undefined && typeof input.locked !== "boolean") {
+    throw new ApprovalPolicyValidationError("locked must be boolean");
+  }
   return {
     mode: input.mode as ApprovalMode,
     rules,
     ...(autoReview ? { autoReview } : {}),
+    ...(input.locked === true ? { locked: true } : {}),
+    ...(escalation ? { escalation } : {}),
   };
 }
 
@@ -153,6 +195,10 @@ interface ApprovalPolicyRow {
   mode: ApprovalMode;
   rules: unknown;
   auto_review: { enabled?: unknown; reviewer?: unknown } | null;
+  locked?: boolean;
+  escalation_after_seconds?: number | null;
+  escalation_role?: string | null;
+  require_second_approver?: boolean | null;
   version: number;
 }
 
@@ -175,7 +221,8 @@ export async function resolveApprovalPolicy(
   scope: { agentId?: string; conversationId?: string },
 ): Promise<ApprovalPolicy | undefined> {
   const rows = await db.query<ApprovalPolicyRow>(
-    `select scope_type, scope_id, mode, rules, auto_review, version
+    `select scope_type, scope_id, mode, rules, auto_review, locked,
+            escalation_after_seconds, escalation_role, require_second_approver, version
      from approval_policies
      where tenant_id = $1
        and (
@@ -203,7 +250,8 @@ export async function resolveApprovalPolicy(
       }
     }
   }
-  const mostSpecific = rows[rows.length - 1]!;
+  const lockedOrg = rows.find((row) => row.scope_type === "org" && row.locked === true);
+  const mostSpecific = lockedOrg ?? rows[rows.length - 1]!;
   const mode = MODES.includes(mostSpecific.mode) ? mostSpecific.mode : "ask";
   const autoReview =
     mostSpecific.auto_review &&
@@ -216,10 +264,23 @@ export async function resolveApprovalPolicy(
         }
       : undefined;
 
+  const escalation: ApprovalEscalation = {
+    ...(typeof mostSpecific.escalation_after_seconds === "number"
+      ? { afterSeconds: mostSpecific.escalation_after_seconds }
+      : {}),
+    ...(typeof mostSpecific.escalation_role === "string"
+      ? { role: mostSpecific.escalation_role }
+      : {}),
+    ...(mostSpecific.require_second_approver === true
+      ? { requireSecondApprover: true }
+      : {}),
+  };
   return {
     mode,
     rules,
     ...(autoReview ? { autoReview } : {}),
+    ...(lockedOrg ? { locked: true } : {}),
+    ...(Object.keys(escalation).length > 0 ? { escalation } : {}),
   };
 }
 

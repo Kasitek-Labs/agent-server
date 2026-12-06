@@ -92,6 +92,8 @@ describe("OpenAPI contract", () => {
       ["/v1/approvals", "get"],
       ["/v1/approvals/{id}", "get"],
       ["/v1/approvals/preview", "post"],
+      ["/v1/approvals/revoke-all", "post"],
+      ["/v1/approvals/audit", "get"],
       ["/v1/approvals/{id}/decision", "post"],
       ["/v1/approvals/decide", "post"],
       ["/v1/approval-policies", "get"],

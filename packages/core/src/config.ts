@@ -111,6 +111,10 @@ export interface ServerConfig {
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
   bootstrapAdminName?: string;
+  approvalWebhookUrl?: string;
+  approvalWebhookSecret?: string;
+  maxPendingApprovalsPerTenant?: number;
+  approvalDecisionsPerMinute?: number;
   /** Optional deterministic source for run/message IDs and timestamps. */
   runSource?: RunSource;
 }
@@ -140,6 +144,10 @@ const envSchema = z.object({
   WORKER_ID: z.string().min(1).optional(),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().nonnegative().default(600),
   RATE_LIMIT_STORE: z.enum(["memory", "postgres"]).default("memory"),
+  APPROVAL_WEBHOOK_URL: z.string().url().optional(),
+  APPROVAL_WEBHOOK_SECRET: z.string().optional(),
+  MAX_PENDING_APPROVALS_PER_TENANT: z.coerce.number().int().positive().default(100),
+  APPROVAL_DECISIONS_PER_MINUTE: z.coerce.number().int().positive().default(120),
   MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(200),
   MAX_REQUESTS_PER_SOCKET: z.coerce.number().int().positive().default(1000),
   REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
@@ -297,6 +305,12 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     workerId: parsed.WORKER_ID ?? `worker-${process.pid}`,
     rateLimitPerMinute: parsed.RATE_LIMIT_PER_MINUTE,
     rateLimitStore: parsed.RATE_LIMIT_STORE,
+    ...(parsed.APPROVAL_WEBHOOK_URL ? { approvalWebhookUrl: parsed.APPROVAL_WEBHOOK_URL } : {}),
+    ...(parsed.APPROVAL_WEBHOOK_SECRET
+      ? { approvalWebhookSecret: parsed.APPROVAL_WEBHOOK_SECRET }
+      : {}),
+    maxPendingApprovalsPerTenant: parsed.MAX_PENDING_APPROVALS_PER_TENANT,
+    approvalDecisionsPerMinute: parsed.APPROVAL_DECISIONS_PER_MINUTE,
     maxConcurrentRequests: parsed.MAX_CONCURRENT_REQUESTS,
     maxRequestsPerSocket: parsed.MAX_REQUESTS_PER_SOCKET,
     requestTimeoutMs: parsed.REQUEST_TIMEOUT_MS,
