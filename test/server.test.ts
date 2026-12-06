@@ -174,6 +174,49 @@ describe("agent server", () => {
     expect(detail.body.latestRun.id).toBe(run.body.runId);
   });
 
+  it("stores a per-chat model override and applies it to the run", async () => {
+    await start([{ content: "model override complete" }]);
+    const { deploymentId } = await createAgent("model-agent", {
+      instructions: "Model.",
+      model: { model: "scripted" },
+    });
+    const created = await request("POST", "/v1/conversations", {
+      deploymentId,
+      model: "chat-model-a",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body.model).toBe("chat-model-a");
+    const conversationId = created.body.id as string;
+
+    const detail = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(detail.body.conversation.model).toBe("chat-model-a");
+
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "hi",
+      model: "chat-model-b",
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.model).toBe("chat-model-b");
+    const updated = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(updated.body.conversation.model).toBe("chat-model-b");
+    const run = await request("GET", `/v1/runs/${response.body.runId}`);
+    expect(run.body.run.input.model).toBe("chat-model-b");
+
+    const patched = await request("PATCH", `/v1/conversations/${conversationId}`, {
+      model: "chat-model-c",
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.conversation.model).toBe("chat-model-c");
+
+    const invalid = await request("PATCH", `/v1/conversations/${conversationId}`, {
+      model: " ",
+    });
+    expect(invalid.status).toBe(400);
+
+    const missing = await request("PATCH", `/v1/conversations/${conversationId}`, {});
+    expect(missing.status).toBe(400);
+  });
+
   it("executes a registered tool through the runtime", async () => {
     await start([
       { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: "ok" } }] },
@@ -1288,6 +1331,16 @@ describe("agent server", () => {
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 30000 });
+      await page.waitForFunction(
+        () => document.querySelector("#chatModelLabel")?.textContent === "scripted",
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#chatModelButton");
+      expect(await page.isVisible("#chatModelMenu")).toBe(true);
+      expect(await page.textContent("#chatModelOptions")).toContain("Custom model");
+      await page.keyboard.press("Escape");
+      expect(await page.isVisible("#chatModelMenu")).toBe(false);
       await page.click("#configureAgent");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(true);
       await page.click("#agentKnowledgeTab");

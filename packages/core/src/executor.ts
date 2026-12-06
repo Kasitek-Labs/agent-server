@@ -496,6 +496,8 @@ export class LocalRunExecutor implements RunExecutor {
       [run.agent_version_id],
     );
     if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
+    const runModel = typeof run.input?.model === "string" ? run.input.model.trim() : "";
+    if (runModel) version.config.model = { ...version.config.model, model: runModel };
 
     const principal = await db.one<{ grants: string[] }>(
       `select grants from principals where id = $1`,
@@ -838,6 +840,8 @@ export class LocalRunExecutor implements RunExecutor {
       [run.agent_version_id],
     );
     if (!version) throw new Error(`Unknown agent version ${run.agent_version_id}`);
+    const runModel = typeof run.input?.model === "string" ? run.input.model.trim() : "";
+    if (runModel) version.config.model = { ...version.config.model, model: runModel };
     const loadedTools = await loadTools(
       db,
       run.tenant_id,

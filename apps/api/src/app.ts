@@ -384,6 +384,14 @@ function idempotencyKey(request: FastifyRequest): string | undefined {
   return typeof value === "string" ? value : Array.isArray(value) ? value[0] : undefined;
 }
 
+function normalizeModel(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") return undefined;
+  const model = value.trim();
+  if (!model || model.length > 200) return undefined;
+  return model;
+}
+
 function sessionMessage(sessionId: string, agentId: string, content: string, type: AgentMessage["type"] = "message"): AgentMessage {
   return {
     id: crypto.randomUUID(),
@@ -2379,10 +2387,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
       throw error;
     }
-    const body = request.body as { deploymentId?: string };
+    const body = request.body as { deploymentId?: string; model?: string };
     if (!body?.deploymentId) {
       reply.code(400);
       return { error: { code: "INVALID_CONVERSATION", message: "deploymentId is required" } };
+    }
+    if (body.model !== undefined && body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
     }
     const deployment = await deps.db.one<{ id: string; agent_id: string }>(
       `select id, agent_id from deployments where id = $1 and tenant_id = $2`,
@@ -2393,11 +2405,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "NOT_FOUND", message: "deployment not found" } };
     }
     const conversationId = randomUUID();
+    const model = normalizeModel(body.model);
     await deps.db.tx(async (client) => {
       await client.query(
-        `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-         values ($1, $2, $3, $4)`,
-        [conversationId, auth.tenantId, deployment.id, deployment.agent_id],
+        `insert into conversations(id, tenant_id, deployment_id, active_agent_id, model)
+         values ($1, $2, $3, $4, $5)`,
+        [conversationId, auth.tenantId, deployment.id, deployment.agent_id, model ?? null],
       );
       await client.query(
         `insert into conversation_routes(conversation_id, active_agent_id)
@@ -2405,29 +2418,68 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [conversationId, deployment.agent_id],
       );
     });
-    return { id: conversationId, activeAgentId: deployment.agent_id, deploymentId: deployment.id };
+    return {
+      id: conversationId,
+      activeAgentId: deployment.agent_id,
+      deploymentId: deployment.id,
+      model: model ?? null,
+    };
+  });
+
+  app.patch("/v1/conversations/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { model?: string | null };
+    if (body.model === undefined) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model is required" } };
+    }
+    if (body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
+    }
+    const model = normalizeModel(body.model);
+    const conversation = await deps.db.one<{ id: string; model: string | null }>(
+      `update conversations
+       set model = $2, updated_at = now()
+       where id = $1 and tenant_id = $3
+       returning id, model`,
+      [id, model ?? null, auth.tenantId],
+    );
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    return { conversation };
   });
 
   app.post("/v1/conversations/:id/messages", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
-    const body = request.body as { content?: string; idempotencyKey?: string };
+    const body = request.body as { content?: string; idempotencyKey?: string; model?: string };
     if (!body?.content?.trim()) {
       reply.code(400);
       return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
+    }
+    if (body.model !== undefined && body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
     }
     const conversation = await deps.db.one<{
       id: string;
       active_agent_id: string;
       deployment_id: string;
+      model: string | null;
     }>(
-      `select id, active_agent_id, deployment_id from conversations where id = $1 and tenant_id = $2`,
+      `select id, active_agent_id, deployment_id, model
+       from conversations where id = $1 and tenant_id = $2`,
       [id, auth.tenantId],
     );
     if (!conversation) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "conversation not found" } };
     }
+    const runModel = normalizeModel(body.model) ?? conversation.model ?? undefined;
 
     if (body.idempotencyKey) {
       const existing = await deps.db.one<{ run_id: string }>(
@@ -2455,6 +2507,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
     const runId = randomUUID();
     await deps.db.tx(async (client) => {
+      if (runModel && runModel !== conversation.model) {
+        await client.query(
+          `update conversations set model = $2, updated_at = now() where id = $1`,
+          [id, runModel],
+        );
+      }
       await client.query(
         `insert into messages(id, conversation_id, role, content, metadata)
          values ($1, $2, 'user', $3, $4::jsonb)
@@ -2473,6 +2531,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
           deployment.version_id,
           JSON.stringify({
             prompt: body.content!.trim(),
+            ...(runModel ? { model: runModel } : {}),
             ...(typeof request.headers.traceparent === "string"
               ? { traceparent: request.headers.traceparent }
               : {}),
@@ -2508,6 +2567,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       runId,
       status: deps.config.executionMode === "inline" ? run?.status ?? "accepted" : "accepted",
       runStatus: run?.status ?? "accepted",
+      model: runModel ?? null,
     };
   });
 
@@ -2516,7 +2576,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const query = request.query as { limit?: string; agentId?: string };
     const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 200);
     const conversations = await deps.db.query(
-      `select c.id, c.active_agent_id, c.deployment_id, c.created_at, c.updated_at,
+      `select c.id, c.active_agent_id, c.deployment_id, c.model, c.created_at, c.updated_at,
          a.name as agent_name,
          m.content as last_message, m.created_at as last_message_at,
          (select content from messages first_msg
@@ -2544,7 +2604,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
     const conversation = await deps.db.one(
-      `select c.id, c.active_agent_id, c.parent_agent_id, c.deployment_id, c.created_at, c.updated_at,
+      `select c.id, c.active_agent_id, c.parent_agent_id, c.deployment_id, c.model, c.created_at, c.updated_at,
          r.active_agent_id as route_active_agent_id
        from conversations c left join conversation_routes r on r.conversation_id = c.id
        where c.id = $1 and c.tenant_id = $2`,

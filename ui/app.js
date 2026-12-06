@@ -26,6 +26,7 @@ const state = {
   providerPresets: [],
   models: [],
   modelsCurrent: "",
+  chatModel: "",
   selectedProviderId: "",
   knowledgeBases: [],
   knowledgeBaseId: null,
@@ -328,6 +329,7 @@ async function bootWorkspace() {
   await Promise.all([loadAgents(), loadTools(), loadConversations()]);
   await loadMcp().catch(() => undefined);
   await loadProvider().catch(() => undefined);
+  await loadModels().catch(() => undefined);
   const params = new URLSearchParams(location.search);
   const requestedConversation = params.get("conversation");
   if (requestedConversation) {
@@ -434,9 +436,10 @@ async function loadAgentDetail(agentId) {
   state.agentDetail = detail;
   state.deploymentId = detail.deployments?.[0]?.id ?? null;
   $("agentTitle").textContent = state.agent.name;
-  const model = detail.versions?.[0]?.config?.model?.model || "";
-  $("agentModel").textContent = model;
-  $("agentModel").hidden = !model;
+  if (!state.conversation || state.conversation.active_agent_id !== agentId) {
+    state.chatModel = agentDefaultModel();
+  }
+  renderChatModel();
   $("message").placeholder = `Message ${state.agent.name}...`;
   $("configureAgent").disabled = false;
   renderAgents();
@@ -460,6 +463,8 @@ function clearConversation() {
   state.run = null;
   state.runId = null;
   state.oldestSequence = null;
+  state.chatModel = agentDefaultModel();
+  renderChatModel();
   stopPolling();
   renderMessages();
   renderRun();
@@ -474,6 +479,8 @@ async function selectConversation(conversationId, { updateLocation = true } = {}
     await loadAgentDetail(activeAgentId);
   }
   state.conversation = payload.conversation;
+  state.chatModel = payload.conversation.model || agentDefaultModel();
+  renderChatModel();
   state.messages = payload.messages || [];
   state.oldestSequence = state.messages[0]?.sequence ?? null;
   state.run = payload.latestRun ?? null;
@@ -1339,6 +1346,8 @@ async function refreshConversation({ scroll = false } = {}) {
   if (!state.conversation) return;
   const payload = await api("GET", `/v1/conversations/${state.conversation.id}?limit=100`);
   state.conversation = payload.conversation;
+  state.chatModel = payload.conversation.model || agentDefaultModel();
+  renderChatModel();
   state.messages = payload.messages || [];
   state.oldestSequence = state.messages[0]?.sequence ?? null;
   if (!state.run && payload.latestRun) {
@@ -1406,7 +1415,10 @@ async function newConversation() {
     state.deploymentId = deployed.id;
     await loadAgentDetail(state.agent.id);
   }
-  const created = await api("POST", "/v1/conversations", { deploymentId: state.deploymentId });
+  const created = await api("POST", "/v1/conversations", {
+    deploymentId: state.deploymentId,
+    ...(state.chatModel ? { model: state.chatModel } : {}),
+  });
   state.conversations.unshift({
     id: created.id,
     active_agent_id: created.activeAgentId,
@@ -1440,7 +1452,10 @@ async function sendMessage() {
   $("message").value = "";
   autosize();
   try {
-    const result = await api("POST", `/v1/conversations/${state.conversation.id}/messages`, { content });
+    const result = await api("POST", `/v1/conversations/${state.conversation.id}/messages`, {
+      content,
+      ...(state.chatModel ? { model: state.chatModel } : {}),
+    });
     state.runId = result.runId;
     state.run = { id: result.runId, status: result.runStatus || "accepted", pending_approval: null };
     renderRun();
@@ -1535,6 +1550,9 @@ function populateAgentRole(config, isNew) {
   $("agentTuning").value = config.tuning || (isNew ? DEFAULT_TUNING : "");
 }
 
+let agentModelMenu = null;
+let chatModelMenu = null;
+
 async function loadModels() {
   if (state.models.length > 0) return state.models;
   try {
@@ -1545,60 +1563,231 @@ async function loadModels() {
     state.models = [];
     state.modelsCurrent = "";
   }
+  agentModelMenu?.refresh();
+  chatModelMenu?.refresh();
+  renderChatModel();
   return state.models;
 }
 
-function renderModelPicker(currentModel) {
-  const select = $("modelSelect");
-  const custom = $("model");
-  select.replaceChildren();
-  const models = state.models;
-  const selected = currentModel || state.modelsCurrent || state.provider?.model || "";
-  if (models.length === 0) {
-    const option = document.createElement("option");
-    option.value = "__custom__";
-    option.textContent = selected ? `${selected} (custom)` : "Custom model";
-    select.append(option);
-    select.value = "__custom__";
-    custom.hidden = false;
-    custom.value = selected;
-    return;
-  }
-  const addOption = (value, label) => {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    select.append(option);
+function modelLabel(model) {
+  return model.name ? `${model.name} — ${model.id}` : model.id;
+}
+
+function createModelMenu({ button, menu, search, options, label, allowCustom = false, onSelect, onCustom }) {
+  let selected = "";
+  let query = "";
+
+  const instance = {
+    get selected() {
+      return selected;
+    },
+    setSelected(value) {
+      selected = String(value || "");
+      updateLabel();
+    },
+    refresh() {
+      render();
+    },
+    open() {
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      search.value = "";
+      query = "";
+      render();
+      setTimeout(() => search.focus(), 10);
+    },
+    close() {
+      menu.hidden = true;
+      button.setAttribute("aria-expanded", "false");
+    },
+    toggle() {
+      if (menu.hidden) instance.open();
+      else instance.close();
+    },
   };
-  if (selected && !models.some((model) => model.id === selected)) {
-    addOption(selected, `${selected} (current)`);
+
+  function updateLabel() {
+    label.textContent = selected || "Choose model";
+    button.title = selected ? `Model: ${selected}` : "Choose model";
   }
-  const free = models.filter((model) => model.free);
-  const paid = models.filter((model) => !model.free);
-  const addGroup = (label, items) => {
-    if (items.length === 0) return;
-    const group = document.createElement("optgroup");
-    group.label = label;
-    for (const model of items) {
-      const option = document.createElement("option");
-      option.value = model.id;
-      option.textContent = model.name ? `${model.name} — ${model.id}` : model.id;
-      group.append(option);
+
+  function render() {
+    options.innerHTML = "";
+    const needle = query.trim().toLowerCase();
+    const matches = state.models.filter(
+      (model) =>
+        !needle ||
+        model.id.toLowerCase().includes(needle) ||
+        String(model.name || "").toLowerCase().includes(needle),
+    );
+    const selectedInList = matches.some((model) => model.id === selected);
+    if (selected && !selectedInList && (!needle || selected.toLowerCase().includes(needle))) {
+      const current = state.models.find((model) => model.id === selected);
+      options.appendChild(optionRow(current || { id: selected }, true));
     }
-    select.append(group);
-  };
-  addGroup("Free", free);
-  addGroup("Paid", paid);
-  addOption("__custom__", "Custom model…");
-  if (selected) select.value = selected;
-  else select.value = free[0]?.id || paid[0]?.id || "__custom__";
-  custom.hidden = select.value !== "__custom__";
-  custom.value = select.value === "__custom__" ? selected : "";
-  select.onchange = () => {
-    const isCustom = select.value === "__custom__";
-    custom.hidden = !isCustom;
-    if (!isCustom) custom.value = "";
-  };
+    const free = matches.filter((model) => model.free);
+    const paid = matches.filter((model) => !model.free);
+    if (free.length > 0) appendGroup("Free", free);
+    if (paid.length > 0) appendGroup("Paid", paid);
+    if (free.length === 0 && paid.length === 0 && !allowCustom) {
+      const empty = document.createElement("div");
+      empty.className = "muted-text";
+      empty.textContent = needle ? `No model matches “${query.trim()}”.` : "No models available.";
+      options.appendChild(empty);
+    }
+    if (allowCustom) {
+      const custom = document.createElement("button");
+      custom.type = "button";
+      custom.className = "provider-option";
+      custom.dataset.modelId = "__custom__";
+      const name = document.createElement("span");
+      name.className = "provider-option-name";
+      name.textContent = "Custom model…";
+      custom.appendChild(name);
+      custom.addEventListener("click", () => {
+        instance.close();
+        onCustom?.();
+      });
+      options.appendChild(custom);
+    }
+  }
+
+  function appendGroup(name, models) {
+    const group = document.createElement("div");
+    group.className = "provider-option-group";
+    group.textContent = name;
+    options.appendChild(group);
+    for (const model of models) options.appendChild(optionRow(model));
+  }
+
+  function optionRow(model, current = false) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "provider-option" + (model.id === selected ? " active" : "");
+    row.dataset.modelId = model.id;
+    const name = document.createElement("span");
+    name.className = "provider-option-name";
+    name.textContent = modelLabel(model);
+    row.appendChild(name);
+    if (current || model.free) {
+      const tag = document.createElement("small");
+      tag.textContent = current ? "current" : "free";
+      row.appendChild(tag);
+    }
+    row.addEventListener("click", () => {
+      instance.setSelected(model.id);
+      instance.close();
+      onSelect?.(model.id);
+    });
+    return row;
+  }
+
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    instance.toggle();
+  });
+  button.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") instance.close();
+  });
+  search.addEventListener("input", () => {
+    query = search.value;
+    render();
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") instance.close();
+  });
+  updateLabel();
+  return instance;
+}
+
+function agentDefaultModel() {
+  return (
+    state.agentDetail?.versions?.[0]?.config?.model?.model ||
+    state.provider?.model ||
+    state.modelsCurrent ||
+    ""
+  );
+}
+
+function renderChatModel() {
+  const model = state.chatModel || state.conversation?.model || agentDefaultModel();
+  state.chatModel = model;
+  chatModelMenu?.setSelected(model);
+  $("chatModelButton").disabled = !state.agent;
+  $("chatModelButton").title = model ? `Model: ${model}` : "Choose model";
+}
+
+async function selectChatModel(model) {
+  const value = String(model || "").trim();
+  if (!value) return;
+  state.chatModel = value;
+  chatModelMenu?.setSelected(value);
+  if (!state.conversation) return;
+  const conversationId = state.conversation.id;
+  try {
+    await api("PATCH", `/v1/conversations/${conversationId}`, { model: value });
+    if (state.conversation?.id === conversationId) state.conversation.model = value;
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function useChatCustomModel() {
+  const value = $("chatModelCustomInput").value.trim();
+  if (!value) return;
+  $("chatModelCustom").hidden = true;
+  $("chatModelCustomInput").value = "";
+  chatModelMenu?.setSelected(value);
+  void selectChatModel(value);
+}
+
+function bindModelMenus() {
+  agentModelMenu = createModelMenu({
+    button: $("modelPickerButton"),
+    menu: $("modelPickerMenu"),
+    search: $("modelSearch"),
+    options: $("modelOptions"),
+    label: $("modelPickerLabel"),
+    allowCustom: true,
+    onSelect: (model) => {
+      $("model").value = model;
+      $("model").hidden = true;
+    },
+    onCustom: () => {
+      $("model").hidden = false;
+      $("model").value = "";
+      $("model").focus();
+      $("modelPickerLabel").textContent = "Custom model";
+    },
+  });
+  chatModelMenu = createModelMenu({
+    button: $("chatModelButton"),
+    menu: $("chatModelMenu"),
+    search: $("chatModelSearch"),
+    options: $("chatModelOptions"),
+    label: $("chatModelLabel"),
+    allowCustom: true,
+    onSelect: (model) => {
+      $("chatModelCustom").hidden = true;
+      void selectChatModel(model);
+    },
+    onCustom: () => {
+      $("chatModelCustom").hidden = false;
+      $("chatModelCustomInput").value = "";
+      $("chatModelCustomInput").focus();
+    },
+  });
+  $("chatModelCustomUse").addEventListener("click", useChatCustomModel);
+  $("chatModelCustomInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      useChatCustomModel();
+    }
+  });
+  $("model").addEventListener("input", () => {
+    const value = $("model").value.trim();
+    $("modelPickerLabel").textContent = value || "Custom model";
+  });
 }
 
 function openAgentDialog(mode) {
@@ -1609,10 +1798,25 @@ function openAgentDialog(mode) {
   $("agentDialogTitle").textContent = editing ? `Configure ${state.agent.name}` : "New agent";
   $("agentName").value = editing ? state.agent.name : "";
   populateAgentRole(config, !editing);
-  $("modelSelect").innerHTML = '<option value="__custom__">Loading models…</option>';
-  $("model").hidden = true;
   const currentModel = config.model?.model || state.provider?.model || state.modelsCurrent || "";
-  loadModels().then(() => renderModelPicker(currentModel));
+  $("model").value = currentModel;
+  $("model").hidden = true;
+  $("modelPickerLabel").textContent = currentModel || "Choose model";
+  agentModelMenu?.setSelected(currentModel);
+  loadModels().then(() => {
+    const value = $("model").value.trim();
+    if (state.models.length === 0) {
+      $("model").hidden = false;
+      $("model").value = value || currentModel;
+      $("modelPickerLabel").textContent = value || currentModel || "Custom model";
+    } else if (!value || state.models.some((model) => model.id === value)) {
+      $("model").hidden = true;
+      agentModelMenu?.setSelected(value);
+    } else {
+      $("model").hidden = false;
+      $("modelPickerLabel").textContent = value;
+    }
+  });
   $("maxTurns").value = config.limits?.maxTurns ?? "";
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
   $("createAgent").textContent = editing ? "Save changes" : "Create agent";
@@ -2995,10 +3199,7 @@ async function saveAgent(event) {
   const name = $("agentName").value.trim();
   const instructions = $("instructions").value.trim();
   const tuning = $("agentTuning").value.trim();
-  const model =
-    $("modelSelect").value === "__custom__"
-      ? $("model").value.trim()
-      : $("modelSelect").value;
+  const model = $("model").value.trim();
   if (!name || !instructions) {
     toast("Name and instructions are required.");
     return;
@@ -3409,6 +3610,8 @@ async function saveProvider(event) {
     $("providerStatus").textContent = `Connected · ${tested.models} models available`;
     $("providerDialogStatus").textContent = "";
     await loadProvider();
+    state.models = [];
+    await loadModels();
     closeDialog("providerDialog");
     toast(`Provider connected · ${tested.models} models`);
   } catch (error) {
@@ -4099,6 +4302,7 @@ function autosize() {
 }
 
 function bindEvents() {
+  bindModelMenus();
   $("loginForm").addEventListener("submit", emailLogin);
   $("registerForm").addEventListener("submit", registerAccount);
   $("apiKeyForm").addEventListener("submit", apiKeyLogin);
@@ -4217,6 +4421,8 @@ function bindEvents() {
   });
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".provider-picker")) closeProviderMenu();
+    if (!event.target.closest(".model-picker")) agentModelMenu?.close();
+    if (!event.target.closest(".chat-model-picker")) chatModelMenu?.close();
   });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));

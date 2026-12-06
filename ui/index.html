@@ -100,11 +100,26 @@
 
     <main class="main">
       <header class="main-header">
-        <button id="agentMenu" class="agent-heading" type="button">
-          <span id="agentTitle">No agent</span>
-          <span id="agentModel" class="agent-model" hidden></span>
-          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
-        </button>
+        <div class="header-left">
+          <button id="agentMenu" class="agent-heading" type="button">
+            <span id="agentTitle">No agent</span>
+            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
+          </button>
+          <div class="provider-picker chat-model-picker">
+            <button id="chatModelButton" class="chat-model-button" type="button" aria-haspopup="listbox" aria-expanded="false" disabled>
+              <span id="chatModelLabel">No model</span>
+              <span class="provider-select-chevron">⌄</span>
+            </button>
+            <div id="chatModelMenu" class="provider-select-menu chat-model-menu" hidden>
+              <input id="chatModelSearch" class="provider-search" placeholder="Search models" autocomplete="off" />
+              <div id="chatModelOptions" class="provider-options" role="listbox"></div>
+              <div id="chatModelCustom" class="model-custom" hidden>
+                <input id="chatModelCustomInput" autocomplete="off" placeholder="Custom model ID" />
+                <button id="chatModelCustomUse" class="btn secondary" type="button">Use</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="header-actions">
           <button id="runChip" class="run-chip" type="button" hidden>queued</button>
           <button id="configureAgent" class="header-action" type="button" disabled>
@@ -223,7 +238,16 @@
             </label>
             <label class="field">
               <span>Model</span>
-              <select id="modelSelect"></select>
+              <div class="provider-picker model-picker">
+                <button id="modelPickerButton" class="provider-select-button" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="modelPickerLabel">Choose model</span>
+                  <span class="provider-select-chevron">⌄</span>
+                </button>
+                <div id="modelPickerMenu" class="provider-select-menu" hidden>
+                  <input id="modelSearch" class="provider-search" placeholder="Search models" autocomplete="off" />
+                  <div id="modelOptions" class="provider-options" role="listbox"></div>
+                </div>
+              </div>
               <input id="model" autocomplete="off" placeholder="Custom model ID" hidden />
               <span class="field-hint">Choose a model from the provider, or enter a custom ID.</span>
             </label>

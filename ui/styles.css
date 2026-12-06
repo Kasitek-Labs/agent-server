@@ -164,6 +164,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   border-bottom: 1px solid var(--line);
 }
 .agent-heading {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -174,19 +175,66 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-weight: 500;
   letter-spacing: -.015em;
 }
-.chevron { width: 18px; height: 18px; color: #535350; }
-.agent-model {
-  max-width: 260px;
+#agentTitle {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 2px 8px;
+}
+.chevron { width: 18px; height: 18px; color: #535350; }
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.chat-model-picker { min-width: 0; }
+.chat-model-button {
+  max-width: 260px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
   border: 1px solid var(--line);
   border-radius: 999px;
+  background: white;
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
+  cursor: pointer;
 }
+.chat-model-button:hover { border-color: #b9b9b4; color: var(--ink); }
+.chat-model-button:disabled { cursor: default; opacity: .55; }
+#chatModelLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-model-menu {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 360px;
+  max-width: min(360px, calc(100vw - 40px));
+}
+.chat-model-menu .provider-options { max-height: 320px; }
+.model-custom {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.model-custom input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  padding: 6px 8px;
+  font-size: 12px;
+  outline: 0;
+}
+.model-custom input:focus { border-color: #6b6b66; }
+.model-custom .btn { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 .header-actions { display: flex; align-items: center; gap: 22px; }
 .header-action {
   display: flex;
@@ -899,6 +947,8 @@ body { font-size: 14px; }
 /* Custom provider picker */
 .provider-picker-field { margin-bottom: 16px; }
 .provider-picker { position: relative; }
+.model-picker .provider-select-button { min-height: 42px; font-size: 14px; }
+#modelPickerLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-select-button {
   width: 100%;
   min-height: 36px;
@@ -2109,4 +2159,9 @@ body { font-size: 14px; }
   .live-activity-lanes {
     max-height: 200px;
   }
+}
+
+@media (max-width: 700px) {
+  .header-left { gap: 8px; }
+  .chat-model-button { max-width: 120px; }
 }
