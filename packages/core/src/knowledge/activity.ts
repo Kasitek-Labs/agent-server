@@ -6,6 +6,7 @@ import { redactSecrets } from "../security.js";
 export interface ActivityRecordInput {
   tenantId: string;
   runId?: string;
+  parentRunId?: string;
   conversationId?: string;
   sessionId?: string;
   agentId?: string;
@@ -30,6 +31,7 @@ interface ActivityRow {
   id: string;
   tenant_id: string;
   run_id: string | null;
+  parent_run_id: string | null;
   conversation_id: string | null;
   session_id: string | null;
   agent_id: string | null;
@@ -47,6 +49,7 @@ function rowToEvent(row: ActivityRow): ActivityEvent {
     id: String(row.id),
     tenantId: row.tenant_id,
     ...(row.run_id ? { runId: row.run_id } : {}),
+    ...(row.parent_run_id ? { parentRunId: row.parent_run_id } : {}),
     ...(row.conversation_id ? { conversationId: row.conversation_id } : {}),
     ...(row.session_id ? { sessionId: row.session_id } : {}),
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
@@ -67,13 +70,14 @@ export class ActivityStore {
     const data = JSON.parse(redactSecrets(JSON.stringify(input.data ?? {}))) as JsonObject;
     const row = await this.db.one<ActivityRow>(
       `insert into activity_events(
-         tenant_id, run_id, conversation_id, session_id, agent_id, attempt,
+         tenant_id, run_id, parent_run_id, conversation_id, session_id, agent_id, attempt,
          kind, type, summary, visibility, data
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
        returning *`,
       [
         input.tenantId,
         input.runId ?? null,
+        input.parentRunId ?? null,
         input.conversationId ?? null,
         input.sessionId ?? null,
         input.agentId ?? null,
@@ -123,6 +127,8 @@ export function activityFromRunEvent(
   context: {
     tenantId: string;
     conversationId?: string;
+    sessionId?: string;
+    parentRunId?: string;
     agentId?: string;
     attempt?: number;
   },
@@ -130,7 +136,9 @@ export function activityFromRunEvent(
   const base = {
     tenantId: context.tenantId,
     runId: event.runId,
+    ...(context.parentRunId ? { parentRunId: context.parentRunId } : {}),
     ...(context.conversationId ? { conversationId: context.conversationId } : {}),
+    ...(context.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context.agentId ? { agentId: context.agentId } : {}),
     ...(context.attempt !== undefined ? { attempt: context.attempt } : {}),
     data: event as unknown as JsonObject,
@@ -181,13 +189,26 @@ export function activityFromRunEvent(
         type: event.type,
         summary: `Calling ${event.toolName}`,
       };
-    case "tool.completed":
+    case "tool.completed": {
+      let detail = "";
+      if (event.isError && event.result && typeof event.result === "object" && !Array.isArray(event.result)) {
+        const record = event.result as Record<string, unknown>;
+        const issues = Array.isArray(record.issues) ? record.issues : [];
+        const firstIssue = issues[0] as { message?: unknown } | undefined;
+        detail = [
+          typeof record.error === "string" ? record.error : "",
+          typeof firstIssue?.message === "string" ? firstIssue.message : "",
+        ].filter(Boolean).join(": ");
+      }
       return {
         ...base,
         kind: "tool",
         type: event.type,
-        summary: event.isError ? `${event.toolName} failed` : `${event.toolName} completed`,
+        summary: event.isError
+          ? `${event.toolName} failed${detail ? `: ${detail}` : ""}`
+          : `${event.toolName} completed`,
       };
+    }
     case "tool.denied":
       return {
         ...base,
@@ -208,6 +229,34 @@ export function activityFromRunEvent(
         kind: "tool",
         type: event.type,
         summary: `Retrying ${event.toolName} (attempt ${event.attempt})`,
+      };
+    case "tool.catalog.loaded":
+      return {
+        ...base,
+        kind: "tool",
+        type: event.type,
+        summary: `Catalog loaded: ${event.tools.length} tool${event.tools.length === 1 ? "" : "s"}`,
+      };
+    case "tool.search":
+      return {
+        ...base,
+        kind: "tool",
+        type: event.type,
+        summary: `Searching tools: ${event.query || "all"} (${event.matches.length} match${event.matches.length === 1 ? "" : "es"})`,
+      };
+    case "tool.loaded":
+      return {
+        ...base,
+        kind: "tool",
+        type: event.type,
+        summary: `Loaded ${event.tools.length} tool${event.tools.length === 1 ? "" : "s"}`,
+      };
+    case "run.wrapup_started":
+      return {
+        ...base,
+        kind: "run",
+        type: event.type,
+        summary: `Wrapping up: ${event.reason}`,
       };
     case "context.retrieval":
       return {
@@ -271,7 +320,6 @@ export function activityFromRunEvent(
     case "context.compacted":
     case "context.usage":
     case "run.limit_approaching":
-    case "run.wrapup_started":
     case "run.paused":
     case "memory.written":
     case "run.auto_continued":

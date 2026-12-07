@@ -57,6 +57,7 @@ export interface KnowledgeBaseRow {
   retrieval_config: JsonObject;
   index_backend: string;
   status: string;
+  is_default: boolean;
   active_index_version: number;
   citation_mode: CitationMode;
   retrieval_defaults: JsonObject;
@@ -449,6 +450,7 @@ export class KnowledgeService {
       citationMode?: CitationMode;
       indexBackend?: "pgvector" | "qdrant";
       redactionConfig?: JsonObject;
+      isDefault?: boolean;
     },
   ): Promise<KnowledgeBaseRow> {
     const name = input.name.trim();
@@ -464,29 +466,40 @@ export class KnowledgeService {
       0,
       Math.min(input.chunkOverlap ?? this.options.config.chunkOverlap, chunkSize - 1),
     );
-    const row = await this.db.one<KnowledgeBaseRow>(
-      `insert into knowledge_bases(
-         id, tenant_id, name, description, embedding_provider, embedding_model,
-         embedding_dim, chunk_size, chunk_overlap, retrieval_config, retrieval_defaults,
-         index_backend, citation_mode, redaction_config
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $10::jsonb, $11, $12, $13::jsonb)
-       returning *`,
-      [
-        randomUUID(),
-        tenantId,
-        name,
-        input.description ?? null,
-        input.embeddingProvider ?? this.options.embeddingProvider.id,
-        input.embeddingModel ?? this.options.embeddingProvider.model,
-        embeddingDim,
-        chunkSize,
-        chunkOverlap,
-        asJson(input.retrievalDefaults ?? {}),
-        indexBackend,
-        input.citationMode ?? this.options.config.citationMode,
-        asJson(input.redactionConfig ?? {}),
-      ],
-    );
+    const row = await this.db.tx(async (client) => {
+      if (input.isDefault) {
+        await client.query(
+          `update knowledge_bases set is_default = false
+           where tenant_id = $1 and is_default = true`,
+          [tenantId],
+        );
+      }
+      const inserted = await client.query<KnowledgeBaseRow>(
+        `insert into knowledge_bases(
+           id, tenant_id, name, description, embedding_provider, embedding_model,
+           embedding_dim, chunk_size, chunk_overlap, retrieval_config, retrieval_defaults,
+           index_backend, citation_mode, redaction_config, is_default
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $10::jsonb, $11, $12, $13::jsonb, $14)
+         returning *`,
+        [
+          randomUUID(),
+          tenantId,
+          name,
+          input.description ?? null,
+          input.embeddingProvider ?? this.options.embeddingProvider.id,
+          input.embeddingModel ?? this.options.embeddingProvider.model,
+          embeddingDim,
+          chunkSize,
+          chunkOverlap,
+          asJson(input.retrievalDefaults ?? {}),
+          indexBackend,
+          input.citationMode ?? this.options.config.citationMode,
+          asJson(input.redactionConfig ?? {}),
+          input.isDefault ?? false,
+        ],
+      );
+      return inserted.rows[0]!;
+    });
     await this.emitEvent(tenantId, {
       kbId: row!.id,
       type: "document.ready",
@@ -495,6 +508,37 @@ export class KnowledgeService {
       activity: true,
     });
     return row!;
+  }
+
+  async ensureDefaultCollection(tenantId: string): Promise<KnowledgeBaseRow> {
+    const existing = await this.db.one<KnowledgeBaseRow>(
+      `select * from knowledge_bases where tenant_id = $1 and is_default = true limit 1`,
+      [tenantId],
+    );
+    if (existing) return existing;
+    const general = await this.db.one<KnowledgeBaseRow>(
+      `select * from knowledge_bases
+       where tenant_id = $1 and lower(name) = 'general'
+       order by created_at asc limit 1`,
+      [tenantId],
+    );
+    if (general) {
+      return (await this.updateKnowledgeBase(tenantId, general.id, { isDefault: true })) ?? general;
+    }
+    try {
+      return await this.createKnowledgeBase(tenantId, {
+        name: "General",
+        description: "Shared knowledge for all agents",
+        isDefault: true,
+      });
+    } catch {
+      const fallback = await this.db.one<KnowledgeBaseRow>(
+        `select * from knowledge_bases where tenant_id = $1 and is_default = true limit 1`,
+        [tenantId],
+      );
+      if (fallback) return fallback;
+      throw new Error("could not create the default collection");
+    }
   }
 
   async listKnowledgeBases(
@@ -533,6 +577,7 @@ export class KnowledgeService {
       chunkOverlap?: number;
       redactionConfig?: JsonObject;
       status?: string;
+      isDefault?: boolean;
     },
   ): Promise<KnowledgeBaseRow | undefined> {
     const current = await this.getKnowledgeBase(tenantId, kbId);
@@ -542,11 +587,19 @@ export class KnowledgeService {
       0,
       Math.min(patch.chunkOverlap ?? current.chunk_overlap, chunkSize - 1),
     );
+    if (patch.isDefault === true) {
+      await this.db.query(
+        `update knowledge_bases set is_default = false
+         where tenant_id = $1 and id <> $2 and is_default = true`,
+        [tenantId, kbId],
+      );
+    }
     return this.db.one<KnowledgeBaseRow>(
       `update knowledge_bases
        set name = $3, description = $4, retrieval_config = $5::jsonb,
            retrieval_defaults = $5::jsonb, citation_mode = $6, chunk_size = $7,
-           chunk_overlap = $8, redaction_config = $9::jsonb, status = $10, updated_at = now()
+           chunk_overlap = $8, redaction_config = $9::jsonb, status = $10,
+           is_default = $11, updated_at = now()
        where id = $1 and tenant_id = $2
        returning *`,
       [
@@ -560,6 +613,7 @@ export class KnowledgeService {
         chunkOverlap,
         asJson(patch.redactionConfig ?? current.redaction_config),
         patch.status ?? current.status,
+        patch.isDefault ?? current.is_default,
       ],
     );
   }
@@ -567,6 +621,9 @@ export class KnowledgeService {
   async deleteKnowledgeBase(tenantId: string, kbId: string): Promise<boolean> {
     const kb = await this.getKnowledgeBase(tenantId, kbId);
     if (!kb) return false;
+    if (kb.is_default) {
+      throw new Error("cannot delete the default collection; set another default first");
+    }
     const documents = await this.db.query<{ id: string; storage_key: string }>(
       `select id, storage_key from knowledge_documents where kb_id = $1 and tenant_id = $2`,
       [kbId, tenantId],
@@ -3265,6 +3322,8 @@ export class KnowledgeService {
     context: {
       tenantId: string;
       conversationId?: string;
+      sessionId?: string;
+      parentRunId?: string;
       agentId?: string;
       attempt?: number;
     },

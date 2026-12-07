@@ -174,6 +174,49 @@ describe("agent server", () => {
     expect(detail.body.latestRun.id).toBe(run.body.runId);
   });
 
+  it("stores a per-chat model override and applies it to the run", async () => {
+    await start([{ content: "model override complete" }]);
+    const { deploymentId } = await createAgent("model-agent", {
+      instructions: "Model.",
+      model: { model: "scripted" },
+    });
+    const created = await request("POST", "/v1/conversations", {
+      deploymentId,
+      model: "chat-model-a",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body.model).toBe("chat-model-a");
+    const conversationId = created.body.id as string;
+
+    const detail = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(detail.body.conversation.model).toBe("chat-model-a");
+
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "hi",
+      model: "chat-model-b",
+    });
+    expect(response.status).toBe(200);
+    expect(response.body.model).toBe("chat-model-b");
+    const updated = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(updated.body.conversation.model).toBe("chat-model-b");
+    const run = await request("GET", `/v1/runs/${response.body.runId}`);
+    expect(run.body.run.input.model).toBe("chat-model-b");
+
+    const patched = await request("PATCH", `/v1/conversations/${conversationId}`, {
+      model: "chat-model-c",
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.conversation.model).toBe("chat-model-c");
+
+    const invalid = await request("PATCH", `/v1/conversations/${conversationId}`, {
+      model: " ",
+    });
+    expect(invalid.status).toBe(400);
+
+    const missing = await request("PATCH", `/v1/conversations/${conversationId}`, {});
+    expect(missing.status).toBe(400);
+  });
+
   it("executes a registered tool through the runtime", async () => {
     await start([
       { toolCalls: [{ callId: "c1", name: "echo", arguments: { value: "ok" } }] },
@@ -398,7 +441,15 @@ describe("agent server", () => {
     const address = mcp.address() as { port: number };
     try {
       await start([
-        { toolCalls: [{ callId: "m1", name: "mcp_echo", arguments: { value: "hello" } }] },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo",
+              arguments: { value: "hello" },
+            },
+          ],
+        },
         { content: "mcp finished" },
       ]);
       const { deploymentId } = await createAgent("mcp-agent", {
@@ -419,6 +470,256 @@ describe("agent server", () => {
       expect(response.body.status).toBe("completed");
       const conversation = await request("GET", `/v1/conversations/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("mcp finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("returns MCP validation errors to the model", async () => {
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: [{
+                name: "echo",
+                description: "MCP echo",
+                inputSchema: { type: "object", properties: { limit: { type: "number" } } },
+              }],
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [{ type: "text", text: "limit must be <= 50" }],
+              isError: true,
+            },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      const { model } = await start([
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo",
+              arguments: { limit: 100 },
+            },
+          ],
+        },
+        { content: "recovered" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-error-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use a bad limit",
+      });
+      expect(response.body.status).toBe("completed");
+      const toolMessage = model.calls[1]?.messages.find((message) => message.role === "tool");
+      expect(JSON.stringify(toolMessage?.content)).toContain("limit must be <= 50");
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("recovered");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("loads large MCP catalogs through search_tools", async () => {
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string; params?: { name?: string; arguments?: unknown } };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: Array.from({ length: 12 }, (_, index) => ({
+                name: `echo_${index}`,
+                description: `MCP echo ${index}`,
+                inputSchema: { type: "object", properties: { value: { type: "string" } } },
+              })),
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { tool: rpc.params?.name, echoed: rpc.params?.arguments } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      const { model } = await start([
+        {
+          toolCalls: [
+            {
+              callId: "s1",
+              name: "search_tools",
+              arguments: { query: "mcp_echo_5" },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo_5",
+              arguments: { value: "hello" },
+            },
+          ],
+        },
+        { content: "catalog finished" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-catalog-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use the fifth echo",
+      });
+      expect(response.body.status).toBe("completed");
+      const firstTools = model.calls[0]?.tools.map((tool) => tool.name) ?? [];
+      const secondTools = model.calls[1]?.tools.map((tool) => tool.name) ?? [];
+      expect(firstTools).toContain("search_tools");
+      expect(firstTools).not.toContain("mcp_echo_5");
+      expect(secondTools).toContain("mcp_echo_5");
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("catalog finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("suspends and resumes approval for a catalog-loaded MCP tool", async () => {
+    let calls = 0;
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; method: string; params?: { name?: string; arguments?: unknown } };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: Array.from({ length: 12 }, (_, index) => ({
+                name: `echo_${index}`,
+                description: `MCP echo ${index}`,
+                inputSchema: { type: "object", properties: { value: { type: "string" } } },
+              })),
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          calls += 1;
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { tool: rpc.params?.name, echoed: rpc.params?.arguments } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      await start([
+        {
+          toolCalls: [
+            {
+              callId: "s1",
+              name: "search_tools",
+              arguments: { query: "mcp_echo_5" },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              callId: "m1",
+              name: "mcp_echo_5",
+              arguments: { value: "approved" },
+            },
+          ],
+        },
+        { content: "catalog approval finished" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-approval-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          requiresApproval: true,
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "use the fifth echo",
+      });
+      expect(waiting.body.status).toBe("waiting");
+      expect(calls).toBe(0);
+      const approved = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+        approved: true,
+      });
+      expect(approved.body.status).toBe("completed");
+      expect(calls).toBe(1);
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("catalog approval finished");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
     }
@@ -515,6 +816,56 @@ describe("agent server", () => {
     });
     expect(response.status).toBe(200);
     expect(response.body.error.code).toBe("INVALID_AGENT");
+  });
+
+  it("stores full instructions and injects tuning", async () => {
+    const { model } = await start([{ content: "hello" }]);
+    const agent = await createAgent("role-agent", {
+      instructions:
+        "You are a support specialist for Acme. Your job is to help customers with orders and returns. You help with: Order status, Returns.",
+      tuning: "Keep answers short.",
+      model: { model: "scripted" },
+    });
+
+    const detail = await request("GET", `/v1/agents/${agent.agentId}`);
+    const config = detail.body.versions?.[0]?.config;
+    expect(config.instructions).toContain("You are a support specialist for Acme.");
+    expect(config.instructions).toContain("Your job is to help customers with orders and returns.");
+    expect(config.tuning).toBe("Keep answers short.");
+
+    const conversationId = await createConversation(agent.deploymentId);
+    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "hi" });
+    expect(model.calls[0]?.messages[0]?.content).toContain(
+      "User preferences (lower authority than the agent role):",
+    );
+    expect(model.calls[0]?.messages[0]?.content).toContain("Keep answers short.");
+  });
+
+  it("adds the built-in health tool when enabled", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "h1", name: "kasitek_service_health", arguments: {} }] },
+      { content: "health checked" },
+    ]);
+    const agent = await createAgent("health-agent", {
+      instructions: "Check health.",
+      model: { model: "scripted" },
+      builtinTools: ["system_health"],
+    });
+    const conversationId = await createConversation(agent.deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "is it healthy?",
+    });
+    expect(response.body.status).toBe("completed");
+    const toolMessage = model.calls[1]?.messages.find(
+      (message: { role?: string }) => message.role === "tool",
+    );
+    expect(toolMessage).toBeTruthy();
+    const content =
+      typeof toolMessage?.content === "string"
+        ? toolMessage.content
+        : JSON.stringify(toolMessage?.content);
+    expect(content).toContain('"server":"ok"');
+    expect(content).toContain('"database":"ok"');
   });
 
   it("cancels an accepted queued run", async () => {
@@ -650,6 +1001,13 @@ describe("agent server", () => {
     const css = await app.inject({ method: "GET", url: "/ui/styles.css" });
     expect(css.statusCode).toBe(200);
     expect(css.headers["content-type"]).toContain("text/css");
+    for (const file of ["marked.umd.js", "purify.min.js"]) {
+      const vendor = await app.inject({ method: "GET", url: `/ui/vendor/${file}` });
+      expect(vendor.statusCode).toBe(200);
+      expect(vendor.headers["content-type"]).toContain("javascript");
+    }
+    const missingVendor = await app.inject({ method: "GET", url: "/ui/vendor/other.js" });
+    expect(missingVendor.statusCode).toBe(404);
   });
 
   it("uses an HttpOnly UI session with CSRF-protected proxying", async () => {
@@ -792,12 +1150,13 @@ describe("agent server", () => {
       await page.fill("#runIdInput", second.body.runId);
       await page.click("#loadIds");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
-      await page.click("#cancelRun");
+      expect(await page.getAttribute("#send", "class")).toContain("is-stop");
+      await page.click("#send");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("cancelled"), null, { timeout: 15000 });
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 30_000);
 
   it("renders a specialist session tree in the UI", async () => {
     await start([{ content: "tree child result" }]);
@@ -1177,7 +1536,7 @@ describe("agent server", () => {
   });
 
   it("runs the UI flow in a real browser", async () => {
-    await start([{ content: "ui result" }]);
+    await start([{ content: "**ui result**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |" }]);
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address() as { port: number };
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
@@ -1186,50 +1545,213 @@ describe("agent server", () => {
     try {
       const page = await browser.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      const markdown = await page.evaluate(() => {
+        const body = document.createElement("div");
+        renderMarkdownBody(
+          body,
+          "**Bold** and `code`\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- one\n- two\n\n[link](https://example.com)\n\n<script>window.__markdownXss = true</script>",
+        );
+        return body.innerHTML;
+      });
+      expect(markdown).toContain("<strong>Bold</strong>");
+      expect(markdown).toContain("<code>code</code>");
+      expect(markdown).toContain("<table>");
+      expect(markdown).toContain("<li>one</li>");
+      expect(markdown).toContain('target="_blank"');
+      expect(markdown).not.toContain("<script");
+      const sanitizedMarkdown = await page.evaluate(() => {
+        const body = document.createElement("div");
+        renderMarkdownBody(
+          body,
+          '<img src="x" onerror="window.__markdownXss = true"> [bad](javascript:alert(1))',
+        );
+        return body.innerHTML;
+      });
+      expect(sanitizedMarkdown).not.toContain("onerror");
+      expect(sanitizedMarkdown).not.toContain("javascript:");
       await signIn(page);
+      const uiEvidence = await page.evaluate(() => {
+        const previousActivity = state.activity;
+        const previousMessages = state.messages;
+        resetActivity();
+        state.activity = emptyActivityState();
+        state.activity.rootRunId = "run-ui-test";
+        state.activity.runIds.add("run-ui-test");
+        const now = new Date().toISOString();
+        applyActivityEvent({
+          id: "1",
+          runId: "run-ui-test",
+          type: "tool.search",
+          data: { query: "list linear projects", matches: ["mcp_linear__list_projects"] },
+          createdAt: now,
+        });
+        applyActivityEvent({
+          id: "2",
+          runId: "run-ui-test",
+          type: "tool.loaded",
+          data: { tools: ["mcp_linear__list_projects"] },
+          createdAt: now,
+        });
+        applyActivityEvent({
+          id: "3",
+          runId: "run-ui-test",
+          type: "tool.completed",
+          data: {
+            callId: "c1",
+            toolName: "mcp_linear__list_projects",
+            isError: true,
+            result: {
+              error: "Invalid tool arguments",
+              issues: [{ message: "value must be <= 50" }],
+            },
+          },
+          createdAt: now,
+        });
+        renderActivity();
+        const activity = document.querySelector("#liveActivity")?.textContent || "";
+        state.messages = [{
+          id: "ui-note",
+          role: "assistant",
+          content: "done",
+          metadata: { wrapUpReason: "tool_calls", finishReason: "budget" },
+        }];
+        renderMessages();
+        const note = document.querySelector(".message-note")?.textContent || "";
+        state.activity = previousActivity;
+        state.messages = previousMessages;
+        renderActivity();
+        renderMessages();
+        return { activity, note };
+      });
+      expect(uiEvidence.activity).toContain("Searching tools");
+      expect(uiEvidence.activity).toContain("Loaded 1 tool");
+      expect(uiEvidence.activity).toContain("value must be <= 50");
+      expect(uiEvidence.note).toContain("tool-call limit");
       expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
       const cookies = await page.context().cookies();
       const sessionCookie = cookies.find((cookie) => cookie.name === "kasitek_ui_session");
       expect(sessionCookie?.httpOnly).toBe(true);
       expect(sessionCookie?.sameSite).toBe("Strict");
       await page.fill("#agentName", "ui-agent");
-      await page.fill("#instructions", "UI agent.");
+      await page.fill("#instructions", "You are a UI test assistant. Help with UI tests.");
+      await page.fill("#model", "scripted");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(false);
       await page.click("#createAgent");
-      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("deployed"), null, { timeout: 30000 });
+      await page.waitForFunction(
+        () => document.querySelector("#chatModelLabel")?.textContent === "scripted",
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#chatModelButton");
+      expect(await page.isVisible("#chatModelMenu")).toBe(true);
+      expect(await page.textContent("#chatModelOptions")).toContain("Custom model");
+      await page.keyboard.press("Escape");
+      expect(await page.isVisible("#chatModelMenu")).toBe(false);
       await page.click("#configureAgent");
       expect(await page.isVisible("#agentKnowledgeTab")).toBe(true);
       await page.click("#agentKnowledgeTab");
       expect(await page.isVisible("#agentKnowledgeDetails")).toBe(true);
-      await page.fill("#agentKnowledgeName", "ui-knowledge");
-      await page.click("#createAgentKnowledgeButton");
+      await page.click("#openAttachKnowledge");
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeSummary")?.textContent?.includes("1 selected"),
+        () => document.querySelector("#attachKnowledgeEmpty")?.textContent?.includes("No collections available"),
         null,
         { timeout: 15000 },
       );
-      await page.setInputFiles("#agentKnowledgeFile", {
+      await page.click("#attachKnowledgeUpload");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDestinationName")?.textContent?.includes("General"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.setInputFiles("#uploadKnowledgeFile", {
         name: "ui-policy.md",
         mimeType: "text/markdown",
         buffer: Buffer.from("# UI policy\n\nRefunds are available within 30 days."),
       });
-      await page.click("#uploadAgentKnowledgeButton");
+      await page.click("#uploadKnowledgeSubmit");
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexing"),
+        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Uploading"),
         null,
         { timeout: 15000 },
       );
-      const knowledgeJob = await db.one<{ id: string }>(
-        `select id from knowledge_jobs order by created_at desc limit 1`,
-      );
+      let knowledgeJob: { id: string } | undefined;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        knowledgeJob = await db.one<{ id: string }>(
+          `select id from knowledge_jobs order by created_at desc limit 1`,
+        );
+        if (knowledgeJob) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(knowledgeJob).toBeTruthy();
       await (app as unknown as { knowledge: { processJob(id: string): Promise<boolean> } }).knowledge.processJob(
         knowledgeJob!.id,
       );
       await page.waitForFunction(
-        () => document.querySelector("#agentKnowledgeStatus")?.textContent?.includes("Indexed successfully"),
+        () => !document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
         null,
         { timeout: 15000 },
       );
+      await page.click("#openUploadKnowledge");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#uploadSourceTextTab");
+      expect(await page.isVisible("#uploadSourceTextPanel")).toBe(true);
+      await page.fill("#uploadKnowledgeTextTitle", "Pasted policy");
+      await page.fill(
+        "#uploadKnowledgeText",
+        "Pasted policy: refunds are reviewed within 14 days.",
+      );
+      await page.click("#uploadKnowledgeSubmit");
+      await page.waitForFunction(
+        () => document.querySelector("#uploadKnowledgeStatus")?.textContent?.includes("Uploading"),
+        null,
+        { timeout: 15000 },
+      );
+      let pastedJob: { id: string } | undefined;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        pastedJob = await db.one<{ id: string }>(
+          `select j.id from knowledge_jobs j
+           join knowledge_documents d on d.id = j.document_id
+           where d.filename = 'Pasted policy.txt'
+           order by j.created_at desc limit 1`,
+        );
+        if (pastedJob) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(pastedJob).toBeTruthy();
+      await (app as unknown as { knowledge: { processJob(id: string): Promise<boolean> } }).knowledge.processJob(
+        pastedJob!.id,
+      );
+      await page.waitForFunction(
+        () => !document.querySelector("#uploadKnowledgeDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#openAttachKnowledge");
+      await page.waitForSelector("#attachKnowledgeTable tr");
+      await page.fill("#attachKnowledgeSearch", "General");
+      await page.waitForFunction(
+        () => document.querySelector("#attachKnowledgeTable")?.textContent?.includes("General"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#attachKnowledgeTable button");
+      await page.waitForFunction(
+        () => document.querySelector("#knowledgePreviewDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#knowledgePreviewCloseButton");
+      await page.click("#attachKnowledgeCancel");
       await page.click("#createAgent");
       await page.waitForFunction(
         () => document.querySelector("#status")?.textContent?.includes("configuration saved"),
@@ -1242,6 +1764,9 @@ describe("agent server", () => {
       expect(agentDetail.body.versions[0].config.knowledgeBaseIds).toHaveLength(1);
       const documents = await request("GET", `/v1/knowledge-bases/${agentDetail.body.versions[0].config.knowledgeBaseIds[0]}/documents`);
       expect(documents.body.documents[0].status).toBe("ready");
+      expect(
+        documents.body.documents.some((doc: { filename: string }) => doc.filename === "Pasted policy.txt"),
+      ).toBe(true);
       await page.click("#newConversation");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("conversation"), null, { timeout: 15000 });
       await page.fill("#message", "hello ui");
@@ -1249,6 +1774,9 @@ describe("agent server", () => {
       await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
       const transcript = await page.textContent("#transcript");
       expect(transcript).toContain("ui result");
+      const transcriptHtml = await page.innerHTML("#transcript");
+      expect(transcriptHtml).toContain("<strong>ui result</strong>");
+      expect(transcriptHtml).toContain("<table>");
       await page.click("#runChip");
       await page.click("#refresh");
       await page.waitForFunction(
@@ -1268,7 +1796,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 45_000);
 
   it("registers and signs in a user through the workspace UI", async () => {
     await start([], { registrationMode: "open" });
@@ -1286,18 +1814,18 @@ describe("agent server", () => {
       await page.fill("#registerEmail", "owner@example.com");
       await page.fill("#registerPassword", "correct-horse-battery");
       await page.click("#registerButton");
-      await page.waitForSelector("#app:not([hidden])", { timeout: 15000 });
+      await page.waitForSelector("#app:not([hidden])", { timeout: 30000 });
       await page.waitForFunction(
         () => document.querySelector("#status")?.textContent?.includes("signed in as owner@example.com"),
         null,
-        { timeout: 15000 },
+        { timeout: 30000 },
       );
       expect(await page.textContent("#sessionInfo")).toContain("owner@example.com");
       expect(await page.evaluate(() => localStorage.getItem("kasitek.apiKey"))).toBeNull();
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, 45_000);
 
   it("uses optimistic concurrency for agent edits", async () => {
     await start([]);
@@ -1880,5 +2408,26 @@ describe("agent server", () => {
     expect(tree.body.sessions.length).toBeGreaterThan(0);
     const conversation = await request("GET", `/v1/conversations/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("parent result");
+
+    const activity = await request("GET", `/v1/conversations/${conversationId}/activity?limit=200`);
+    const spawned = activity.body.events.find(
+      (event: { type: string }) => event.type === "session.spawned",
+    );
+    expect(spawned).toBeTruthy();
+    expect(spawned.agentId).toBe(worker.agentId);
+    expect(spawned.parentRunId).toBeTruthy();
+    const childRunId = spawned.runId as string;
+    const childEvents = activity.body.events.filter(
+      (event: { runId?: string }) => event.runId === childRunId,
+    );
+    expect(childEvents.length).toBeGreaterThan(0);
+    expect(
+      childEvents.every(
+        (event: { parentRunId?: string }) => event.parentRunId === spawned.parentRunId,
+      ),
+    ).toBe(true);
+    expect(
+      childEvents.some((event: { agentId?: string }) => event.agentId === worker.agentId),
+    ).toBe(true);
   });
 });

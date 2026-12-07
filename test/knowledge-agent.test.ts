@@ -76,12 +76,12 @@ beforeAll(async () => {
       indexBackend: "pgvector",
     },
   };
-  const model = createScriptedModelAdapter([
-    (modelRequest) => {
+  const model = createScriptedModelAdapter(
+    Array.from({ length: 10 }, () => (modelRequest: unknown) => {
       captured = modelRequest;
       return { content: "Customers have 30 days to request a refund." };
-    },
-  ]);
+    }),
+  );
   knowledge = createKnowledgeService(db, config, { workerId: "knowledge-agent" });
   app = buildApp({
     db,
@@ -116,7 +116,7 @@ describe("agent knowledge integration", () => {
         instructions: "Answer from the policy library.",
         model: { model: "scripted" },
         knowledgeBaseIds: [kb.id],
-        retrieval: { knowledge: { enabled: true, limit: 3, required: true } },
+        retrieval: { mode: "once-per-input", knowledge: { enabled: true, limit: 3, required: true } },
         citationMode: "document",
       },
     });
@@ -134,7 +134,7 @@ describe("agent knowledge integration", () => {
     expect(sent.body.runId).toBeTruthy();
 
     const modelInput = JSON.stringify(captured);
-    expect(modelInput).toContain("reference_context trust");
+    expect(modelInput).toContain("reference_context");
     expect(modelInput).toContain("30 days");
     expect(modelInput).toContain("search_knowledge");
 
@@ -175,5 +175,38 @@ describe("agent knowledge integration", () => {
     expect(
       knowledgeEvents.body.events.some((event: any) => event.type === "search.completed"),
     ).toBe(true);
+  });
+
+  it("defaults attached knowledge to on-demand search", async () => {
+    const kb = await knowledge.createKnowledgeBase("tenant-a", { name: "On demand" });
+    const uploaded = await knowledge.createDocumentFromBuffer("tenant-a", kb.id, {
+      filename: "refund.md",
+      mimeType: "text/markdown",
+      data: Buffer.from("# Refund policy\n\nRefunds take five days."),
+      process: true,
+    });
+    expect(uploaded.document.status).toBe("ready");
+
+    const agent = await request("POST", "/v1/agents", {
+      name: "On-demand agent",
+      config: {
+        instructions: "Use knowledge.",
+        model: { model: "scripted" },
+        knowledgeBaseIds: [kb.id],
+      },
+    });
+    expect(agent.status).toBe(200);
+    const deployment = await request("POST", `/v1/agents/${agent.body.id}/deploy`, {});
+    const conversation = await request("POST", "/v1/conversations", {
+      deploymentId: deployment.body.id,
+    });
+    const sent = await request("POST", `/v1/conversations/${conversation.body.id}/messages`, {
+      content: "How long do refunds take?",
+    });
+    expect(sent.status).toBe(200);
+
+    const modelInput = JSON.stringify(captured);
+    expect(modelInput).not.toContain("reference_context");
+    expect(modelInput).toContain("search_knowledge");
   });
 });

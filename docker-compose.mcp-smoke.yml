@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      MCP_ALLOW_PRIVATE_URLS: "true"
+  worker:
+    environment:
+      MCP_ALLOW_PRIVATE_URLS: "true"
+  mcp-mock:
+    build:
+      context: ./docker/mcp-mock
+    ports:
+      - "8766:8766"

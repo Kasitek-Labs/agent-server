@@ -8,6 +8,7 @@ import {
   createProviderAwareModelFactory,
   getMaskedProvider,
   getProviderCredential,
+  listProviderModels,
   saveProviderCredential,
 } from "../packages/core/src/providers.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
@@ -76,6 +77,47 @@ afterAll(async () => {
 });
 
 describe("provider credentials", () => {
+  it("lists tool-capable OpenRouter models with free and paid metadata", async () => {
+    const models = await listProviderModels(
+      {
+        provider: "openrouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "openrouter/free",
+        apiKey: "provider-secret-key",
+      },
+      (async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "free/model",
+                name: "Free Model",
+                pricing: { prompt: "0", completion: "0" },
+                supported_parameters: ["tools"],
+                context_length: 1000,
+              },
+              {
+                id: "paid/model",
+                name: "Paid Model",
+                pricing: { prompt: "0.1", completion: "0.2" },
+                supported_parameters: ["tools"],
+              },
+              {
+                id: "no-tools",
+                name: "No Tools",
+                pricing: { prompt: "0", completion: "0" },
+                supported_parameters: [],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )) as typeof fetch,
+    );
+    expect(models).toHaveLength(2);
+    expect(models[0]).toMatchObject({ id: "free/model", free: true, contextLength: 1000 });
+    expect(models[1]).toMatchObject({ id: "paid/model" });
+  });
+
   it("encrypts keys and keeps them out of masked reads", async () => {
     const saved = await saveProviderCredential(
       db,

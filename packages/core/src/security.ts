@@ -1,5 +1,3 @@
-import type { JsonValue } from "kasitek-agent-runtime";
-
 const SECRET_PATTERNS: Array<[RegExp, string]> = [
   [/\b(sk-[A-Za-z0-9_-]{8,})\b/g, "sk-[REDACTED]"],
   [/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1[REDACTED]"],
@@ -56,12 +54,4 @@ export function assertSafeToolUrl(raw: string, allowedHosts?: readonly string[])
     throw new Error(`Tool URL target is not allowed: ${host}`);
   }
   return url;
-}
-
-export function wrapUntrustedToolOutput(source: string, output: JsonValue): JsonValue {
-  return {
-    trust: "untrusted",
-    source,
-    output,
-  };
 }

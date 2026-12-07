@@ -12,6 +12,7 @@ import { EngineEventProjector } from "../../../packages/core/src/engine-event-pr
 import { EngineReconciler } from "../../../packages/core/src/engine-reconciler.js";
 import { ApprovalDispatcher } from "../../../packages/core/src/approval-dispatcher.js";
 import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
+import { createMcpConnectionService } from "../../../packages/core/src/mcp/index.js";
 
 const config = configFromEnv();
 if (config.executionMode !== "engine") {
@@ -25,6 +26,7 @@ const db = createDatabase(config.databaseUrl, config.dbPoolMax ?? 10);
 if (process.env.MIGRATE_ON_START !== "false") await migrate(db);
 
 const client = createEngineClient(config);
+const mcp = createMcpConnectionService(db, config);
 const knowledge = createKnowledgeService(db, config, {
   workerId: `${config.workerId}-knowledge`,
 });
@@ -33,6 +35,7 @@ const executor = new LocalRunExecutor({
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
   knowledge,
+  mcp,
 });
 const workerCount = Math.max(
   1,

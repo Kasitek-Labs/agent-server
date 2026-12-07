@@ -16,12 +16,13 @@ import {
   type ModelProviderPort,
   type RetrievalConfig,
   type RunEvent,
+  type RunIdentity,
   type ToolDefinition,
 } from "kasitek-agent-runtime";
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { createResilientModelProvider } from "./resilience.js";
-import { assertSafeToolUrl, wrapUntrustedToolOutput } from "./security.js";
+import { assertSafeToolUrl } from "./security.js";
 import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
 import type { CitationMode } from "./knowledge/contracts.js";
@@ -97,7 +98,7 @@ async function invokeTool(
   args: Parameters<ToolDefinition["execute"]>[0],
   ctx: Parameters<ToolDefinition["execute"]>[1],
 ): Promise<JsonValue> {
-      if (tool.execute) return wrapUntrustedToolOutput(tool.name, await tool.execute(args, ctx));
+      if (tool.execute) return tool.execute(args, ctx);
       if (tool.kind === "echo") return args as JsonValue;
       if (tool.kind === "mcp") {
         throw new Error(`MCP tool "${tool.name}" must be resolved by the MCP adapter`);
@@ -135,7 +136,7 @@ async function invokeTool(
             signal,
           });
           if (response.ok) {
-            return wrapUntrustedToolOutput(tool.name, (await response.json()) as JsonValue);
+            return (await response.json()) as JsonValue;
           }
           lastError = new Error(`Tool ${tool.name} returned HTTP ${response.status}`);
           if (response.status < 500 && response.status !== 429) throw lastError;
@@ -150,12 +151,17 @@ async function invokeTool(
   throw lastError instanceof Error ? lastError : new Error(`Tool ${tool.name} failed`);
 }
 
+export interface SystemHealthPort {
+  check(identity: RunIdentity): Promise<JsonObject>;
+}
+
 export interface AgentKnowledgeOptions {
   knowledge?: KnowledgePort;
   retrieval?: RetrievalConfig;
   citationMode?: CitationMode;
   knowledgeLimit?: number;
   knowledgeFilter?: JsonObject;
+  systemHealth?: SystemHealthPort;
 }
 
 export function buildAgentDefinition(
@@ -166,8 +172,10 @@ export function buildAgentDefinition(
   sessionPort?: AgentSessionPort,
   effectStore?: ToolEffectStore,
   knowledgeOptions?: AgentKnowledgeOptions,
+  catalog: readonly ToolConfig[] = [],
 ): AgentDefinition {
   const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
+  const catalogDefinitions: ToolDefinition[] = catalog.map((tool) => toolDefinition(tool, effectStore));
   if (
     knowledgeOptions?.knowledge &&
     !definitions.some((definition) => definition.name === "search_knowledge")
@@ -183,6 +191,18 @@ export function buildAgentDefinition(
       }),
     );
   }
+  const systemHealth = knowledgeOptions?.systemHealth;
+  if (config.builtinTools?.includes("system_health") && systemHealth) {
+    definitions.push({
+      name: "kasitek_service_health",
+      description:
+        "Checks the live health of the Kasitek agent server, database, execution engine, and MCP connections. Use only for Kasitek infrastructure health. Do not use for Linear project, issue, or document status.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      async execute(_args, ctx) {
+        return systemHealth.check(ctx.identity);
+      },
+    });
+  }
   if (sessionPort) {
     for (const delegate of delegates) {
       if (delegate.mode === "session") {
@@ -196,11 +216,13 @@ export function buildAgentDefinition(
           }),
         );
       } else {
+        const delegateName =
+          delegate.name ?? `delegate_${delegate.agentId.replace(/[^a-zA-Z0-9_]/g, "_")}`;
         definitions.push(
           createSessionTaskTool({
             port: sessionPort,
             agentId: delegate.agentId,
-            ...(delegate.name ? { name: delegate.name } : {}),
+            name: delegateName,
             ...(delegate.description ? { description: delegate.description } : {}),
             ...(delegate.context ? { context: delegate.context } : {}),
           }),
@@ -209,13 +231,21 @@ export function buildAgentDefinition(
     }
   }
   const retrieval = knowledgeOptions?.retrieval ?? config.retrieval;
+  const limits = {
+    ...((config.limits as Record<string, unknown> | undefined) ?? {}),
+    ...(config.maxLoadedTools !== undefined ? { maxLoadedTools: config.maxLoadedTools } : {}),
+  };
   return {
     id: agentId,
     instructions: config.instructions,
+    ...(config.tuning ? { tuning: config.tuning } : {}),
     model: config.model,
     tools: definitions,
+    ...(catalogDefinitions.length > 0 ? { toolCatalog: catalogDefinitions } : {}),
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
-    ...(config.limits ? { limits: config.limits as AgentDefinition["limits"] } : {}),
+    ...(Object.keys(limits).length > 0
+      ? { limits: limits as AgentDefinition["limits"] }
+      : {}),
     ...(retrieval ? { retrieval } : {}),
   };
 }

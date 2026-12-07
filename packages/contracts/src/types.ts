@@ -40,9 +40,19 @@ export interface DelegateConfig {
 
 export interface AgentVersionConfig {
   instructions: string;
+  /** Default user tuning. Lower authority than the agent role. */
+  tuning?: string;
+  /** Built-in tools enabled for this agent, e.g. "system_health". */
+  builtinTools?: readonly string[];
   model: { model: string; provider?: string; maxOutputTokens?: number; temperature?: number };
   tools?: readonly ToolConfig[];
   toolIds?: readonly string[];
+  /** How MCP tool catalogs are exposed. Defaults to auto. */
+  toolMode?: "auto" | "direct" | "search";
+  /** Maximum catalog tools that can be loaded in one run. Defaults to 20. */
+  maxLoadedTools?: number;
+  /** Tool names or globs that should always be loaded directly. */
+  alwaysLoadTools?: readonly string[];
   handoffs?: readonly HandoffTarget[];
   delegates?: readonly DelegateConfig[];
   limits?: JsonObject;

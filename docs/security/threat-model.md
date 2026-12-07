@@ -24,6 +24,11 @@
 | Stolen API key | Hashed keys, revocation/rotation, rate limits |
 | Secret leakage in logs/events | `redactSecrets` before logging/event persistence; values resolved only at execution time |
 | SSRF through HTTP tools | `assertSafeToolUrl`; block localhost/private/link-local ranges |
+| SSRF through custom MCP servers | `assertMcpUrlAllowed`; HTTPS-only outside local/private opt-in; DNS and redirect checks; private ranges blocked by default |
+| MCP OAuth token theft | Tokens and client secrets encrypted with `SECRETS_KEY`; never returned by the API; redacted from logs and events |
+| OAuth mix-up or code replay | Single-use state with 10-minute expiry, PKCE S256, issuer validation (RFC 9207), resource indicator, token audience checks |
+| Malicious MCP server or tool output | Custom-server risk acknowledgement; tool output remains untrusted; approval policy and destructive-tool annotations |
+| Shared workspace MCP credential misuse | Workspace credential is explicit in the UI; connect/disconnect and credential changes are audited; write tools can require approval |
 | Prompt injection via tool output | tool results wrapped as `trust: "untrusted"`; runtime treats as data |
 | Unauthorized tools | required grants and approval policy |
 | Replay side effects | engine step journal and fencing; tool idempotency at provider |

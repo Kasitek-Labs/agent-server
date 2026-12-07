@@ -39,6 +39,33 @@ boundary. Tenants without an override use the default engine.
 - `GET /ready`
 - `GET /metrics` with bearer auth
 
+## MCP connections
+
+MCP connectors are configured in Settings → Tools. Workspace credentials are shared by all agents in the tenant.
+
+- `GET /v1/mcp/health` reports connection counts by status.
+- A `needs_auth` connection must be reconnected with `POST /v1/mcp/connections/{id}/oauth/start` or from the UI.
+- `POST /v1/mcp/connections/{id}/discover` refreshes the cached tool list.
+- Deleting a connection that an agent version references disables it instead of breaking the agent. Detach it from the agent, then delete it.
+- Tokens and client secrets are encrypted with `SECRETS_KEY`; rotate the key only with a planned credential reset.
+- CIMD requires an HTTPS `PUBLIC_BASE_URL`. HTTP local deployments fall back to DCR or a pre-registered OAuth client.
+- `MCP_ALLOW_PRIVATE_URLS=true` is required for local or private-network MCP servers. Keep it false in production.
+
+Mock Compose smoke (mock MCP + OAuth provider):
+
+```bash
+pnpm smoke:mcp
+```
+
+Legacy MCP tool migration:
+
+```bash
+pnpm migrate:mcp
+pnpm rollback:mcp
+```
+
+The migration moves static MCP headers into encrypted connection credentials. The rollback restores legacy tool configs and is intended only for migration rollback.
+
 ## Backup/restore
 
 Back up the server PostgreSQL database as one unit. The execution engine owns separate
@@ -63,8 +90,20 @@ If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgres
 - create agent, deploy, conversation, message
 - verify SSE reconnect
 - verify approval and cancellation
+- verify MCP catalogue, custom MCP discovery, OAuth reconnect, and agent attachment
 - run one live model smoke test
 - verify backup/restore procedure
+
+## MCP release gate
+
+- [ ] Catalogue entries have been verified against the real provider with a test account.
+- [ ] `PUBLIC_BASE_URL` is HTTPS and the OAuth callback is registered with every provider.
+- [ ] `MCP_ALLOW_PRIVATE_URLS=false` in production.
+- [ ] Migrations `0018` and `0019` are applied.
+- [ ] `pnpm migrate:mcp` has been run and reports the expected legacy tool count.
+- [ ] `pnpm rollback:mcp` has been rehearsed on a database copy.
+- [ ] Mock MCP/OAuth smoke and load tests pass in the target environment.
+- [ ] `MCP_CONNECTIONS_ENABLED` and `MCP_CATALOGUE_ENABLED` match the rollout plan.
 
 ## Tenant quotas and throttling
 

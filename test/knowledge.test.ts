@@ -341,6 +341,46 @@ describe("knowledge ingestion and retrieval", () => {
     expect(results?.[1]?.length).toBeGreaterThan(0);
   });
 
+  it("creates a default General collection and protects it from deletion", async () => {
+    const first = await request("POST", "/v1/knowledge-bases/ensure-default", {});
+    expect(first.status).toBe(200);
+    expect(first.body.knowledgeBase.name).toBe("General");
+    expect(first.body.knowledgeBase.is_default).toBe(true);
+    const second = await request("POST", "/v1/knowledge-bases/ensure-default", {});
+    expect(second.body.knowledgeBase.id).toBe(first.body.knowledgeBase.id);
+
+    const hr = await request("POST", "/v1/knowledge-bases", {
+      name: "HR",
+      description: "HR-only policies",
+    });
+    expect(hr.status).toBe(201);
+    const list = await request("GET", "/v1/knowledge-bases");
+    expect(list.body.knowledgeBases).toHaveLength(2);
+    expect(
+      list.body.knowledgeBases.find((entry: any) => entry.id === first.body.knowledgeBase.id)
+        .is_default,
+    ).toBe(true);
+
+    const denied = await request(
+      "DELETE",
+      `/v1/knowledge-bases/${first.body.knowledgeBase.id}`,
+    );
+    expect(denied.status).toBe(409);
+    expect(denied.body.error.code).toBe("DEFAULT_COLLECTION");
+
+    const changed = await request("PATCH", `/v1/knowledge-bases/${hr.body.knowledgeBase.id}`, {
+      isDefault: true,
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.body.knowledgeBase.is_default).toBe(true);
+    const deleted = await request(
+      "DELETE",
+      `/v1/knowledge-bases/${first.body.knowledgeBase.id}`,
+    );
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.deleted).toBe(true);
+  });
+
   it("pre-filters by language and document date", async () => {
     const kbId = await createKnowledgeBase();
     await upload(

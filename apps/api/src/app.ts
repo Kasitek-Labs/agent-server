@@ -22,6 +22,7 @@ import {
 import {
   getMaskedProvider,
   getProviderCredential,
+  listProviderModels,
   listProviderPresets,
   saveProviderCredential,
   secretsKeyFor,
@@ -46,7 +47,7 @@ import {
 } from "../../../packages/core/src/telemetry.js";
 import { PgToolEffectStore, toolEffectMetrics } from "../../../packages/core/src/tool-effects.js";
 import { providerMetrics } from "../../../packages/core/src/resilience.js";
-import { bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
+import { bindInlineToolsWithClient, bindToolsWithClient } from "../../../packages/core/src/app-bind.js";
 import { cancelDescendantSessions } from "../../../packages/core/src/cancellation.js";
 import {
   UiSessionService,
@@ -63,6 +64,15 @@ import {
   type CitationMode,
   type KnowledgeService,
 } from "../../../packages/core/src/knowledge/index.js";
+import {
+  McpClientRegistrationRequired,
+  McpError,
+  createMcpConnectionService,
+  mcpToolMetrics,
+  type McpConnectionInput,
+  type McpConnectionPatch,
+  type McpConnectionService,
+} from "../../../packages/core/src/mcp/index.js";
 
 export interface AppDependencies {
   db: Database;
@@ -71,6 +81,7 @@ export interface AppDependencies {
   logger?: boolean;
   tracer?: ServerTracer;
   knowledge?: KnowledgeService;
+  mcp?: McpConnectionService;
 }
 
 interface AgentBody {
@@ -112,10 +123,18 @@ const sessionPolicySchema = z.object({
 
 const agentConfigSchema = z.object({
   instructions: z.string().min(1),
+  tuning: z.string().optional(),
+  builtinTools: z.array(z.string().min(1)).optional(),
   model: z.object({ model: z.string().min(1) }).passthrough(),
   sessionPolicy: sessionPolicySchema,
   tools: z.array(toolSchema).optional(),
   toolIds: z.array(z.string()).optional(),
+  knowledgeBaseIds: z.array(z.string().min(1)).optional(),
+  citationMode: z.enum(["none", "document", "link", "detailed"]).optional(),
+  limits: z.record(z.unknown()).optional(),
+  context: z.record(z.unknown()).optional(),
+  retrieval: z.record(z.unknown()).optional(),
+  metadata: z.record(z.unknown()).optional(),
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
   delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
 }).passthrough();
@@ -249,6 +268,29 @@ function knowledgeError(
   return { error: { code: "KNOWLEDGE_ERROR", message } };
 }
 
+function mcpError(
+  reply: FastifyReply,
+  error: unknown,
+): { error: { code: string; message: string; details?: unknown } } {
+  if (error instanceof McpClientRegistrationRequired) {
+    reply.code(409);
+    return {
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.discovered ? { details: error.discovered } : {}),
+      },
+    };
+  }
+  if (error instanceof McpError) {
+    reply.code(error.statusCode);
+    return { error: { code: error.code, message: error.message } };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  reply.code(502);
+  return { error: { code: "MCP_ERROR", message } };
+}
+
 async function audit(
   db: Database,
   auth: { tenantId: string; principalId: string },
@@ -342,6 +384,14 @@ function idempotencyKey(request: FastifyRequest): string | undefined {
   return typeof value === "string" ? value : Array.isArray(value) ? value[0] : undefined;
 }
 
+function normalizeModel(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") return undefined;
+  const model = value.trim();
+  if (!model || model.length > 200) return undefined;
+  return model;
+}
+
 function sessionMessage(sessionId: string, agentId: string, content: string, type: AgentMessage["type"] = "message"): AgentMessage {
   return {
     id: crypto.randomUUID(),
@@ -366,6 +416,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   const knowledge =
     deps.knowledge ??
     createKnowledgeService(deps.db, deps.config, { workerId: deps.config.workerId });
+  const mcp =
+    deps.mcp ??
+    createMcpConnectionService(deps.db, deps.config, {
+      ...(deps.tracer ? { tracer: deps.tracer } : {}),
+    });
   const activity = new ActivityStore(deps.db);
   app.addContentTypeParser(
     ["application/octet-stream", "application/pdf"],
@@ -419,6 +474,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
   (app as unknown as { db: Database }).db = deps.db;
   (app as unknown as { knowledge: KnowledgeService }).knowledge = knowledge;
+  (app as unknown as { mcp: McpConnectionService }).mcp = mcp;
   const executor = new LocalRunExecutor({
     db: deps.db,
     config: deps.config,
@@ -426,6 +482,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     ...(deps.tracer ? { tracer: deps.tracer } : {}),
     ...(deps.config.runSource ? { runSource: deps.config.runSource } : {}),
     knowledge,
+    mcp,
     logger: app.log,
   });
   const limiter: RateLimiter =
@@ -538,6 +595,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     applyUiSecurityHeaders(reply);
     reply.type("text/css; charset=utf-8");
     return readUiAsset("styles.css");
+  });
+  app.get("/ui/vendor/:file", async (request, reply) => {
+    const { file } = request.params as { file: string };
+    if (file !== "marked.umd.js" && file !== "purify.min.js") {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "asset not found" } };
+    }
+    applyUiSecurityHeaders(reply);
+    reply.type("application/javascript; charset=utf-8");
+    return readUiAsset(`vendor/${file}`);
   });
 
   app.get("/ui/auth/config", async (_request, reply) => {
@@ -692,6 +759,32 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     return sessionPayload(session, session, account);
   });
 
+  app.get("/ui/activity/stream", async (request, reply) => {
+    const token = parseCookies(request.headers.cookie)[sessionCookieName()];
+    const session = token ? await uiSessions.verify(token) : undefined;
+    if (!session) {
+      reply.code(401);
+      return { error: { code: "UNAUTHORIZED", message: "No active UI session" } };
+    }
+    const query = request.query as {
+      runId?: string;
+      conversationId?: string;
+      includeInternal?: string;
+    };
+    return streamActivityEvents(
+      request,
+      reply,
+      deps.db,
+      session.tenantId,
+      {
+        ...(query.runId ? { runId: query.runId } : {}),
+        ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+        includeInternal: session.role === "admin" && query.includeInternal === "true",
+      },
+      metrics,
+    );
+  });
+
   app.delete("/ui/session", async (request, reply) => {
     reply.header("cache-control", "no-store");
     const token = parseCookies(request.headers.cookie)[sessionCookieName()];
@@ -768,6 +861,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       knowledgeSearches,
       knowledgeNoEvidence,
       knowledgeLatency,
+      mcpConnections,
     ] = await Promise.all([
       deps.db.one<{ count: string }>(`select count(*)::text as count from outbox_jobs where tenant_id = $1 and status = 'pending'`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from conversations where tenant_id = $1`, [auth.tenantId]),
@@ -784,6 +878,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now())`, [auth.tenantId]),
       deps.db.one<{ count: string }>(`select count(*)::text as count from knowledge_retrieval_logs where tenant_id = $1 and created_at >= date_trunc('day', now()) and selected_chunk_ids = '[]'::jsonb`, [auth.tenantId]),
       deps.db.one<{ avg: string | null }>(`select avg(latency_ms)::text as avg from knowledge_retrieval_logs where tenant_id = $1 and created_at >= now() - interval '1 day'`, [auth.tenantId]),
+      deps.db.query<{ status: string; count: string }>(
+        `select status, count(*)::text as count from mcp_connections where tenant_id = $1 group by status`,
+        [auth.tenantId],
+      ),
     ]);
     const lines = [
       "# HELP kasitek_runs_total Runs by status",
@@ -830,6 +928,15 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `kasitek_knowledge_cache_entries ${knowledge.cacheStats().size}`,
       `kasitek_knowledge_cache_hits ${knowledge.cacheStats().hits}`,
       `kasitek_knowledge_cache_misses ${knowledge.cacheStats().misses}`,
+      ...mcpConnections.map((row) => `kasitek_mcp_connections{status="${row.status}"} ${row.count}`),
+      `kasitek_mcp_connections_total ${mcpConnections.reduce((sum, row) => sum + Number(row.count), 0)}`,
+      `kasitek_mcp_tool_calls_total ${mcpToolMetrics.calls}`,
+      `kasitek_mcp_tool_failures_total ${mcpToolMetrics.failures}`,
+      `kasitek_mcp_tool_latency_ms_avg ${
+        mcpToolMetrics.samples === 0
+          ? 0
+          : (mcpToolMetrics.latencyMs / mcpToolMetrics.samples).toFixed(2)
+      }`,
     ];
     reply.type("text/plain; version=0.0.4");
     return lines.join("\n") + "\n";
@@ -840,6 +947,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   });
 
   app.addHook("preHandler", async (request, reply) => {
+    if (request.url.startsWith("/v1/mcp/oauth/callback")) return;
     if (!request.url.startsWith("/v1/")) return;
     await requireAuth(request, reply);
     if (!request.auth) return;
@@ -873,6 +981,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (!parsed.success) {
       return { error: { code: "INVALID_AGENT", message: parsed.error.issues.map((issue) => issue.message).join("; ") } };
     }
+    const config = parsed.data as AgentVersionConfig;
     const agentId = randomUUID();
     const versionId = randomUUID();
     try {
@@ -884,9 +993,10 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         await client.query(
           `insert into agent_versions(id, agent_id, version, config, config_hash)
            values ($1, $2, 1, $3::jsonb, $4)`,
-          [versionId, agentId, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+          [versionId, agentId, JSON.stringify(config), hashConfig(config)],
         );
-        await bindToolsWithClient(client, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+        await bindToolsWithClient(client, auth.tenantId, versionId, config);
+        await bindInlineToolsWithClient(client, auth.tenantId, versionId, config);
       });
     } catch (error) {
       return { error: { code: "INVALID_TOOL_REFERENCE", message: error instanceof Error ? error.message : String(error) } };
@@ -901,6 +1011,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       `select a.id, a.name, a.created_at,
         v.version as latest_version, v.id as latest_version_id,
         v.config->'model'->>'model' as model,
+        v.config->'role'->>'description' as description,
         d.id as deployment_id
        from agents a
        left join lateral (
@@ -996,6 +1107,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "agent not found" } };
     }
+    const config = parsed.data as AgentVersionConfig;
     const expectedVersion = (request.body as { expectedVersion?: number })?.expectedVersion;
     let version = 0;
     const versionId = randomUUID();
@@ -1013,10 +1125,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         await client.query(
           `insert into agent_versions(id, agent_id, version, config, config_hash)
            values ($1, $2, $3, $4::jsonb, $5)`,
-          [versionId, id, version, JSON.stringify(parsed.data), hashConfig(parsed.data)],
+          [versionId, id, version, JSON.stringify(config), hashConfig(config)],
         );
-        const { bindToolsWithClient } = await import("../../../packages/core/src/app-bind.js");
-        await bindToolsWithClient(client, auth.tenantId, versionId, parsed.data as AgentVersionConfig);
+        const { bindInlineToolsWithClient, bindToolsWithClient } = await import("../../../packages/core/src/app-bind.js");
+        await bindToolsWithClient(client, auth.tenantId, versionId, config);
+        await bindInlineToolsWithClient(client, auth.tenantId, versionId, config);
       });
     } catch (error) {
       reply.code(409);
@@ -1147,6 +1260,221 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         config: JSON.parse(redactSecrets(JSON.stringify(version.config))),
       })),
     };
+  });
+
+  app.get("/v1/mcp/catalogue", async (request) => {
+    const auth = request.auth!;
+    return { entries: await mcp.catalogue(auth.tenantId) };
+  });
+
+  app.get("/v1/mcp/connections", async (request) => {
+    const auth = request.auth!;
+    return { connections: await mcp.list(auth.tenantId) };
+  });
+
+  app.post("/v1/mcp/connections", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const body = request.body as McpConnectionInput;
+    try {
+      const connection = await mcp.create(auth.tenantId, auth.principalId, body);
+      await audit(deps.db, auth, "mcp.connection.create", "mcp_connection", connection.id, {
+        name: connection.name,
+        catalogueId: connection.catalogue_id,
+        authType: connection.auth_type,
+      });
+      reply.code(201);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.get("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const connection = await mcp.get(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    return { connection };
+  });
+
+  app.patch("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const connection = await mcp.update(auth.tenantId, id, request.body as McpConnectionPatch);
+      if (!connection) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+      }
+      await audit(deps.db, auth, "mcp.connection.update", "mcp_connection", id);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.delete("/v1/mcp/connections/:id", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const result = await mcp.delete(auth.tenantId, id);
+      await audit(deps.db, auth, "mcp.connection.delete", "mcp_connection", id, result);
+      return result;
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.post("/v1/mcp/connections/:id/discover", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const connection = await mcp.discover(auth.tenantId, id);
+      await audit(deps.db, auth, "mcp.tools.discover", "mcp_connection", id, {
+        toolCount: connection.tool_count,
+      });
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.get("/v1/mcp/connections/:id/tools", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const connection = await mcp.get(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    return { tools: connection.tools ?? [] };
+  });
+
+  app.post("/v1/mcp/connections/:id/oauth/start", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    try {
+      const result = await mcp.startOAuth(auth.tenantId, auth.principalId, id);
+      await audit(deps.db, auth, "mcp.oauth.start", "mcp_connection", id, {
+        status: result.status,
+      });
+      return result;
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.patch("/v1/mcp/connections/:id/oauth/client", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const body = request.body as { clientId?: string; clientSecret?: string; scope?: string };
+    try {
+      const connection = await mcp.updateOAuthClient(auth.tenantId, id, body ?? {});
+      if (!connection) {
+        reply.code(404);
+        return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+      }
+      await audit(deps.db, auth, "mcp.oauth.client.update", "mcp_connection", id);
+      return { connection };
+    } catch (error) {
+      return mcpError(reply, error);
+    }
+  });
+
+  app.post("/v1/mcp/connections/:id/oauth/disconnect", async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.role !== "admin") {
+      reply.code(403);
+      return { error: { code: "FORBIDDEN", message: "admin role required" } };
+    }
+    const { id } = request.params as { id: string };
+    const connection = await mcp.disconnect(auth.tenantId, id);
+    if (!connection) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "MCP connection not found" } };
+    }
+    await audit(deps.db, auth, "mcp.oauth.disconnect", "mcp_connection", id);
+    return { connection };
+  });
+
+  app.get("/v1/mcp/health", async (request) => {
+    const auth = request.auth!;
+    return { health: await mcp.health(auth.tenantId) };
+  });
+
+  app.get("/v1/mcp/oauth/callback", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const query = request.query as {
+      code?: string;
+      state?: string;
+      error?: string;
+      error_description?: string;
+      iss?: string;
+    };
+    const baseUrl = (deps.config.publicBaseUrl ?? `http://localhost:${deps.config.port}`).replace(/\/$/, "");
+    if (query.error) {
+      const message = query.error_description ?? query.error;
+      return reply.redirect(`${baseUrl}/ui?mcp=error&message=${encodeURIComponent(message)}`);
+    }
+    if (!query.code || !query.state) {
+      reply.code(400);
+      return { error: { code: "MCP_OAUTH_CALLBACK", message: "code and state are required" } };
+    }
+    try {
+      const result = await mcp.finishOAuth(query.state, query.code, query.iss);
+      await audit(
+        deps.db,
+        { tenantId: result.tenantId, principalId: "mcp-oauth" },
+        "mcp.oauth.callback",
+        "mcp_connection",
+        result.connectionId,
+        { connectionName: result.connectionName },
+      );
+      return reply.redirect(
+        `${baseUrl}/ui?mcp=connected&connection=${encodeURIComponent(result.connectionId)}&name=${encodeURIComponent(result.connectionName)}`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.redirect(`${baseUrl}/ui?mcp=error&message=${encodeURIComponent(message)}`);
+    }
+  });
+
+  app.get("/oauth/client-metadata.json", async (_request, reply) => {
+    const document = mcp.clientMetadataDocument();
+    if (!document) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "CIMD is only available over HTTPS" } };
+    }
+    reply.header("cache-control", "public, max-age=3600");
+    reply.type("application/json");
+    return document;
   });
 
   app.post("/v1/api-keys", async (request, reply) => {
@@ -1505,6 +1833,24 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
     await loaded.handle.cancel(body.reason ?? "Cancelled by client");
     return { sessionId: id, status: "cancelled" };
+  });
+
+  app.get("/v1/models", async (request, reply) => {
+    const auth = request.auth!;
+    const credential = await getProviderCredential(deps.db, auth.tenantId, secretsKeyFor(deps.config));
+    if (!credential) return { provider: null, current: null, models: [] };
+    try {
+      const models = await listProviderModels(credential);
+      return { provider: credential.provider, current: credential.model, models };
+    } catch (error) {
+      reply.code(502);
+      return {
+        error: {
+          code: "MODEL_LIST_FAILED",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      };
+    }
   });
 
   app.get("/v1/providers", async (request, reply) => {
@@ -2041,10 +2387,14 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (error instanceof QuotaExceededError) return quotaRejected(reply, error);
       throw error;
     }
-    const body = request.body as { deploymentId?: string };
+    const body = request.body as { deploymentId?: string; model?: string };
     if (!body?.deploymentId) {
       reply.code(400);
       return { error: { code: "INVALID_CONVERSATION", message: "deploymentId is required" } };
+    }
+    if (body.model !== undefined && body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
     }
     const deployment = await deps.db.one<{ id: string; agent_id: string }>(
       `select id, agent_id from deployments where id = $1 and tenant_id = $2`,
@@ -2055,11 +2405,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       return { error: { code: "NOT_FOUND", message: "deployment not found" } };
     }
     const conversationId = randomUUID();
+    const model = normalizeModel(body.model);
     await deps.db.tx(async (client) => {
       await client.query(
-        `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-         values ($1, $2, $3, $4)`,
-        [conversationId, auth.tenantId, deployment.id, deployment.agent_id],
+        `insert into conversations(id, tenant_id, deployment_id, active_agent_id, model)
+         values ($1, $2, $3, $4, $5)`,
+        [conversationId, auth.tenantId, deployment.id, deployment.agent_id, model ?? null],
       );
       await client.query(
         `insert into conversation_routes(conversation_id, active_agent_id)
@@ -2067,29 +2418,68 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         [conversationId, deployment.agent_id],
       );
     });
-    return { id: conversationId, activeAgentId: deployment.agent_id, deploymentId: deployment.id };
+    return {
+      id: conversationId,
+      activeAgentId: deployment.agent_id,
+      deploymentId: deployment.id,
+      model: model ?? null,
+    };
+  });
+
+  app.patch("/v1/conversations/:id", async (request, reply) => {
+    const auth = request.auth!;
+    const { id } = request.params as { id: string };
+    const body = request.body as { model?: string | null };
+    if (body.model === undefined) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model is required" } };
+    }
+    if (body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
+    }
+    const model = normalizeModel(body.model);
+    const conversation = await deps.db.one<{ id: string; model: string | null }>(
+      `update conversations
+       set model = $2, updated_at = now()
+       where id = $1 and tenant_id = $3
+       returning id, model`,
+      [id, model ?? null, auth.tenantId],
+    );
+    if (!conversation) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "conversation not found" } };
+    }
+    return { conversation };
   });
 
   app.post("/v1/conversations/:id/messages", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
-    const body = request.body as { content?: string; idempotencyKey?: string };
+    const body = request.body as { content?: string; idempotencyKey?: string; model?: string };
     if (!body?.content?.trim()) {
       reply.code(400);
       return { error: { code: "INVALID_MESSAGE", message: "content is required" } };
+    }
+    if (body.model !== undefined && body.model !== null && !normalizeModel(body.model)) {
+      reply.code(400);
+      return { error: { code: "INVALID_MODEL", message: "model must be a non-empty string" } };
     }
     const conversation = await deps.db.one<{
       id: string;
       active_agent_id: string;
       deployment_id: string;
+      model: string | null;
     }>(
-      `select id, active_agent_id, deployment_id from conversations where id = $1 and tenant_id = $2`,
+      `select id, active_agent_id, deployment_id, model
+       from conversations where id = $1 and tenant_id = $2`,
       [id, auth.tenantId],
     );
     if (!conversation) {
       reply.code(404);
       return { error: { code: "NOT_FOUND", message: "conversation not found" } };
     }
+    const runModel = normalizeModel(body.model) ?? conversation.model ?? undefined;
 
     if (body.idempotencyKey) {
       const existing = await deps.db.one<{ run_id: string }>(
@@ -2117,6 +2507,12 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
 
     const runId = randomUUID();
     await deps.db.tx(async (client) => {
+      if (runModel && runModel !== conversation.model) {
+        await client.query(
+          `update conversations set model = $2, updated_at = now() where id = $1`,
+          [id, runModel],
+        );
+      }
       await client.query(
         `insert into messages(id, conversation_id, role, content, metadata)
          values ($1, $2, 'user', $3, $4::jsonb)
@@ -2135,6 +2531,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
           deployment.version_id,
           JSON.stringify({
             prompt: body.content!.trim(),
+            ...(runModel ? { model: runModel } : {}),
             ...(typeof request.headers.traceparent === "string"
               ? { traceparent: request.headers.traceparent }
               : {}),
@@ -2170,6 +2567,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       runId,
       status: deps.config.executionMode === "inline" ? run?.status ?? "accepted" : "accepted",
       runStatus: run?.status ?? "accepted",
+      model: runModel ?? null,
     };
   });
 
@@ -2178,7 +2576,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const query = request.query as { limit?: string; agentId?: string };
     const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 200);
     const conversations = await deps.db.query(
-      `select c.id, c.active_agent_id, c.deployment_id, c.created_at, c.updated_at,
+      `select c.id, c.active_agent_id, c.deployment_id, c.model, c.created_at, c.updated_at,
          a.name as agent_name,
          m.content as last_message, m.created_at as last_message_at,
          (select content from messages first_msg
@@ -2206,7 +2604,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
     const conversation = await deps.db.one(
-      `select c.id, c.active_agent_id, c.parent_agent_id, c.deployment_id, c.created_at, c.updated_at,
+      `select c.id, c.active_agent_id, c.parent_agent_id, c.deployment_id, c.model, c.created_at, c.updated_at,
          r.active_agent_id as route_active_agent_id
        from conversations c left join conversation_routes r on r.conversation_id = c.id
        where c.id = $1 and c.tenant_id = $2`,
@@ -2426,6 +2824,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       citationMode?: CitationMode;
       indexBackend?: "pgvector" | "qdrant";
       redactionConfig?: JsonObject;
+      isDefault?: boolean;
     };
     if (!body?.name?.trim()) {
       reply.code(400);
@@ -2444,6 +2843,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         ...(body.citationMode ? { citationMode: body.citationMode } : {}),
         ...(body.indexBackend ? { indexBackend: body.indexBackend } : {}),
         ...(body.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
+        ...(body.isDefault ? { isDefault: true } : {}),
       });
       await audit(deps.db, auth, "knowledge_base.create", "knowledge_base", knowledgeBase.id);
       reply.code(201);
@@ -2456,6 +2856,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   app.get("/v1/knowledge-bases", async (request) => {
     const auth = request.auth!;
     return { knowledgeBases: await knowledge.listKnowledgeBases(auth.tenantId) };
+  });
+
+  app.post("/v1/knowledge-bases/ensure-default", async (request, reply) => {
+    const auth = request.auth!;
+    try {
+      const knowledgeBase = await knowledge.ensureDefaultCollection(auth.tenantId);
+      return { knowledgeBase };
+    } catch (error) {
+      return knowledgeError(reply, error);
+    }
   });
 
   app.get("/v1/knowledge/health", async () => ({ health: await knowledge.health() }));
@@ -2577,6 +2987,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       chunkOverlap?: number;
       redactionConfig?: JsonObject;
       status?: string;
+      isDefault?: boolean;
     };
     try {
       const knowledgeBase = await knowledge.updateKnowledgeBase(auth.tenantId, id, {
@@ -2588,6 +2999,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         ...(body?.chunkOverlap !== undefined ? { chunkOverlap: body.chunkOverlap } : {}),
         ...(body?.redactionConfig ? { redactionConfig: body.redactionConfig } : {}),
         ...(body?.status ? { status: body.status } : {}),
+        ...(body?.isDefault !== undefined ? { isDefault: body.isDefault } : {}),
       });
       if (!knowledgeBase) {
         reply.code(404);
@@ -2600,9 +3012,23 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     }
   });
 
-  app.delete("/v1/knowledge-bases/:id", async (request) => {
+  app.delete("/v1/knowledge-bases/:id", async (request, reply) => {
     const auth = request.auth!;
     const { id } = request.params as { id: string };
+    const knowledgeBase = await knowledge.getKnowledgeBase(auth.tenantId, id);
+    if (!knowledgeBase) {
+      reply.code(404);
+      return { error: { code: "NOT_FOUND", message: "collection not found" } };
+    }
+    if (knowledgeBase.is_default) {
+      reply.code(409);
+      return {
+        error: {
+          code: "DEFAULT_COLLECTION",
+          message: "Set another collection as default before deleting this one",
+        },
+      };
+    }
     const deleted = await knowledge.deleteKnowledgeBase(auth.tenantId, id);
     if (deleted) await audit(deps.db, auth, "knowledge_base.delete", "knowledge_base", id);
     return { deleted };
@@ -3453,6 +3879,12 @@ function streamActivityEvents(
     if (closed) return;
     const events = await db.query<{
       id: string;
+      run_id: string | null;
+      parent_run_id: string | null;
+      conversation_id: string | null;
+      session_id: string | null;
+      agent_id: string | null;
+      attempt: number | null;
       kind: string;
       type: string;
       summary: string;
@@ -3460,7 +3892,9 @@ function streamActivityEvents(
       data: unknown;
       created_at: Date;
     }>(
-      `select id, kind, type, summary, visibility, data, created_at from activity_events
+      `select id, run_id, parent_run_id, conversation_id, session_id, agent_id, attempt,
+              kind, type, summary, visibility, data, created_at
+       from activity_events
        where tenant_id = $1 and id > $2
          and ($3::text is null or run_id = $3)
          and ($4::text is null or conversation_id = $4)
@@ -3477,7 +3911,21 @@ function streamActivityEvents(
     for (const event of events) {
       lastId = Number(event.id);
       reply.raw.write(
-        `id: ${event.id}\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`,
+        `id: ${event.id}\nevent: activity\ndata: ${JSON.stringify({
+          id: String(event.id),
+          ...(event.run_id ? { runId: event.run_id } : {}),
+          ...(event.parent_run_id ? { parentRunId: event.parent_run_id } : {}),
+          ...(event.conversation_id ? { conversationId: event.conversation_id } : {}),
+          ...(event.session_id ? { sessionId: event.session_id } : {}),
+          ...(event.agent_id ? { agentId: event.agent_id } : {}),
+          ...(event.attempt !== null ? { attempt: event.attempt } : {}),
+          kind: event.kind,
+          type: event.type,
+          summary: event.summary,
+          visibility: event.visibility,
+          data: event.data,
+          createdAt: event.created_at.toISOString(),
+        })}\n\n`,
       );
     }
   };

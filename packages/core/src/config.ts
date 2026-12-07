@@ -64,6 +64,15 @@ export interface KnowledgeConfig {
   qdrant?: { url: string; apiKey?: string; collectionPrefix: string };
 }
 
+export interface McpConfig {
+  enabled: boolean;
+  catalogueEnabled: boolean;
+  allowPrivateUrls: boolean;
+  requestTimeoutMs: number;
+  maxConnectionsPerTenant: number;
+  discoveryCacheTtlMs: number;
+}
+
 export interface ServerConfig {
   port: number;
   databaseUrl: string;
@@ -97,6 +106,7 @@ export interface ServerConfig {
   registrationMode: "setup" | "invite" | "open" | "closed";
   secretsKey?: string;
   knowledge?: KnowledgeConfig;
+  mcp?: McpConfig;
   publicBaseUrl?: string;
   bootstrapAdminEmail?: string;
   bootstrapAdminPassword?: string;
@@ -230,6 +240,12 @@ const envSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().url().optional(),
   ),
+  MCP_CONNECTIONS_ENABLED: z.enum(["true", "false"]).default("true"),
+  MCP_CATALOGUE_ENABLED: z.enum(["true", "false"]).default("true"),
+  MCP_ALLOW_PRIVATE_URLS: z.enum(["true", "false"]).default("false"),
+  MCP_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  MCP_MAX_CONNECTIONS_PER_TENANT: z.coerce.number().int().positive().default(50),
+  MCP_DISCOVERY_CACHE_TTL_MS: z.coerce.number().int().positive().default(300_000),
   BOOTSTRAP_ADMIN_EMAIL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().email().optional(),
@@ -271,7 +287,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     model: {
       apiKey: parsed.OPENAI_API_KEY ?? parsed.OPENROUTER_API_KEY ?? "",
       ...(baseUrl ? { baseUrl } : {}),
-      model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "openrouter/free",
+      model: parsed.OPENAI_MODEL ?? parsed.KASIAI_MODEL ?? "gpt-4.1-mini",
       timeoutMs: parsed.MODEL_TIMEOUT_MS,
       maxRetries: parsed.MODEL_MAX_RETRIES,
       ...(parsed.MODEL_FALLBACK ? { fallbackModel: parsed.MODEL_FALLBACK } : {}),
@@ -414,6 +430,14 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
           }
         : {}),
     },
+    mcp: {
+      enabled: parsed.MCP_CONNECTIONS_ENABLED === "true",
+      catalogueEnabled: parsed.MCP_CATALOGUE_ENABLED === "true",
+      allowPrivateUrls: parsed.MCP_ALLOW_PRIVATE_URLS === "true",
+      requestTimeoutMs: parsed.MCP_REQUEST_TIMEOUT_MS,
+      maxConnectionsPerTenant: parsed.MCP_MAX_CONNECTIONS_PER_TENANT,
+      discoveryCacheTtlMs: parsed.MCP_DISCOVERY_CACHE_TTL_MS,
+    },
     publicBaseUrl: parsed.PUBLIC_BASE_URL ?? `http://localhost:${parsed.PORT}`,
     ...(parsed.BOOTSTRAP_ADMIN_EMAIL
       ? { bootstrapAdminEmail: parsed.BOOTSTRAP_ADMIN_EMAIL }
@@ -425,6 +449,19 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
       ? { bootstrapAdminName: parsed.BOOTSTRAP_ADMIN_NAME }
       : {}),
   };
+}
+
+export const DEFAULT_MCP_CONFIG: McpConfig = {
+  enabled: true,
+  catalogueEnabled: true,
+  allowPrivateUrls: false,
+  requestTimeoutMs: 30_000,
+  maxConnectionsPerTenant: 50,
+  discoveryCacheTtlMs: 300_000,
+};
+
+export function resolveMcpConfig(config: ServerConfig): McpConfig {
+  return config.mcp ?? DEFAULT_MCP_CONFIG;
 }
 
 export function engineConnectionFor(
