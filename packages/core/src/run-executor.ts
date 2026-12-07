@@ -18,7 +18,7 @@ export interface RunExecutor {
     executionAdapter?: ExecutionAdapter,
     options?: ExecuteRunOptions,
   ): Promise<void>;
-  resumeRun(runId: string, decision: ApprovalDecision): Promise<void>;
+  resumeRun(runId: string, decision: ApprovalDecision | readonly ApprovalDecision[]): Promise<void>;
   cancelRun(runId: string, reason: string): Promise<void>;
 }
 

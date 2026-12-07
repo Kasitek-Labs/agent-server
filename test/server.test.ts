@@ -7,7 +7,7 @@ import {
   createScriptedModelAdapter,
   type ModelProviderPort,
 } from "kasitek-agent-runtime";
-import { buildApp } from "../apps/api/src/app.js";
+import { buildApp, type AppDependencies } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { hashApiKey, seedIdentity } from "../packages/core/src/auth.js";
 import { LocalWorker } from "../apps/worker/src/worker.js";
@@ -46,6 +46,7 @@ async function start(
   turns: Parameters<typeof createScriptedModelAdapter>[0],
   overrides: Partial<ServerConfig> = {},
   tracer?: ServerTracer,
+  extraDeps: Partial<Pick<AppDependencies, "approvalClassifier">> = {},
 ) {
   if (!sharedDb) {
     sharedDb = createDatabase(databaseUrl);
@@ -55,9 +56,17 @@ async function start(
   await resetDatabase(db);
   await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-a", apiKey: "test-key", grants: ["tools:echo"], role: "admin" });
   await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-no-grant", apiKey: "no-grant-key" });
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-member", apiKey: "member-key", grants: ["tools:echo"], role: "member" });
+  await seedIdentity(db, { tenantId: "tenant-a", principalId: "principal-second", apiKey: "second-key", grants: ["tools:echo"], role: "admin" });
   await seedIdentity(db, { tenantId: "tenant-b", principalId: "principal-b", apiKey: "test-key-b", role: "admin" });
   const model = createScriptedModelAdapter(turns);
-  app = buildApp({ db, config: config(overrides), modelFactory: modelFactory(model), ...(tracer ? { tracer } : {}) });
+  app = buildApp({
+    db,
+    config: config(overrides),
+    modelFactory: modelFactory(model),
+    ...(tracer ? { tracer } : {}),
+    ...extraDeps,
+  });
   await app.ready();
   return { model };
 }
@@ -75,6 +84,14 @@ async function request(
     headers: { authorization: `Bearer ${key}` },
   });
   return { status: response.statusCode, body: response.json() as Record<string, any> };
+}
+
+async function pollUntil(check: () => Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("condition was not met");
 }
 
 async function createAgent(
@@ -470,6 +487,103 @@ describe("agent server", () => {
       expect(response.body.status).toBe("completed");
       const conversation = await request("GET", `/v1/conversations/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("mcp finished");
+    } finally {
+      await new Promise<void>((resolve) => mcp.close(() => resolve()));
+    }
+  });
+
+  it("requires approval for an MCP delete tool and resumes it", async () => {
+    const calls: Array<{ name: string; arguments: unknown }> = [];
+    const mcp = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const rpc = JSON.parse(body) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: unknown };
+        };
+        res.setHeader("content-type", "application/json");
+        if (rpc.method === "tools/list") {
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              tools: [{
+                name: "delete_record",
+                description: "Delete a record",
+                inputSchema: { type: "object", properties: { id: { type: "string" } } },
+                annotations: { destructiveHint: true },
+              }],
+            },
+          }));
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          calls.push({ name: rpc.params?.name ?? "", arguments: rpc.params?.arguments });
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: { deleted: true } },
+          }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const address = mcp.address() as { port: number };
+    try {
+      await start([
+        {
+          toolCalls: [
+            { callId: "mcp-del", name: "mcp_delete_record", arguments: { id: "rec-1" } },
+          ],
+        },
+        { content: "mcp approval done" },
+      ]);
+      const { deploymentId } = await createAgent("mcp-approval-agent", {
+        instructions: "Use MCP.",
+        model: { model: "scripted" },
+        approvalPolicy: { mode: "ask" },
+        tools: [{
+          name: "mcp-placeholder",
+          description: "MCP server",
+          kind: "mcp",
+          inputSchema: { type: "object" },
+          mcp: { serverUrl: `http://127.0.0.1:${address.port}`, prefix: "mcp_" },
+        }],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "delete it",
+      });
+      expect(waiting.body.status).toBe("waiting");
+      const approval = await db.one<{
+        tool_name: string;
+        source: string;
+        risk: string;
+        status: string;
+      }>(
+        `select tool_name, source, risk, status from approval_requests where run_id = $1`,
+        [waiting.body.runId],
+      );
+      expect(approval).toMatchObject({
+        tool_name: "mcp_delete_record",
+        source: "mcp",
+        risk: "destructive",
+        status: "pending",
+      });
+      expect(calls).toHaveLength(0);
+      const decided = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+        approved: true,
+        scope: "once",
+      });
+      expect(decided.status).toBe(200);
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("mcp approval done");
+      expect(calls).toEqual([{ name: "delete_record", arguments: { id: "rec-1" } }]);
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
     }
@@ -906,14 +1020,14 @@ describe("agent server", () => {
     });
     expect(waiting.body.status).toBe("waiting");
     const before = await request("GET", `/v1/runs/${waiting.body.runId}`);
-    expect(before.body.run.pending_approval).toBeTruthy();
+    expect(before.body.run.pending_approvals).toHaveLength(1);
     const cancelled = await request("POST", `/v1/runs/${waiting.body.runId}/cancel`, {
       reason: "cancel waiting run",
     });
     expect(cancelled.body.status).toBe("cancelled");
     const after = await request("GET", `/v1/runs/${waiting.body.runId}`);
     expect(after.body.run.status).toBe("cancelled");
-    expect(after.body.run.pending_approval).toBeNull();
+    expect(after.body.run.pending_approvals).toEqual([]);
   });
 
   it("controls a persistent specialist session", async () => {
@@ -1135,7 +1249,8 @@ describe("agent server", () => {
       await page.fill("#runIdInput", first.body.runId);
       await page.click("#loadIds");
       await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("waiting"), null, { timeout: 15000 });
-      await page.click("#approve");
+      await page.waitForSelector(".approval-card", { timeout: 15000 });
+      await page.click('[data-action="allow-once"]');
       await page.waitForFunction(
         () => document.querySelector("#transcript")?.textContent?.includes("approved in ui"),
         null,
@@ -1758,9 +1873,15 @@ describe("agent server", () => {
         null,
         { timeout: 15000 },
       );
-      const agents = await request("GET", "/v1/agents");
-      const uiAgent = agents.body.agents.find((agent: { name: string }) => agent.name === "ui-agent");
-      const agentDetail = await request("GET", `/v1/agents/${uiAgent.id}`);
+      let uiAgent: { id: string } | undefined;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const agents = await request("GET", "/v1/agents");
+        uiAgent = agents.body.agents.find((agent: { name: string }) => agent.name === "ui-agent");
+        if (uiAgent) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(uiAgent).toBeTruthy();
+      const agentDetail = await request("GET", `/v1/agents/${uiAgent!.id}`);
       expect(agentDetail.body.versions[0].config.knowledgeBaseIds).toHaveLength(1);
       const documents = await request("GET", `/v1/knowledge-bases/${agentDetail.body.versions[0].config.knowledgeBaseIds[0]}/documents`);
       expect(documents.body.documents[0].status).toBe("ready");
@@ -1797,6 +1918,139 @@ describe("agent server", () => {
       await browser.close();
     }
   }, 45_000);
+
+  it("drives approval modes, inline cards, the inbox, and history in the UI", async () => {
+    await start([
+      { toolCalls: [{ callId: "u1", name: "write_thing", arguments: { value: "one" } }] },
+      { content: "approval ui done" },
+      { toolCalls: [{ callId: "u2", name: "write_thing", arguments: { value: "two" } }] },
+      { content: "inbox done" },
+      { toolCalls: [{ callId: "u3", name: "write_thing", arguments: { value: "three" } }] },
+      { content: "full access done" },
+      { toolCalls: [{ callId: "u4", name: "write_thing", arguments: { value: "four" } }] },
+      { content: "denied ui done" },
+      { toolCalls: [{ callId: "u5", name: "write_thing", arguments: { value: "five" } }] },
+      { toolCalls: [{ callId: "u6", name: "write_thing", arguments: { value: "six" } }] },
+      { content: "scope ui done" },
+    ]);
+    const { deploymentId } = await createAgent("approval-ui-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    await createConversation(deploymentId);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await signIn(page);
+      await page.waitForSelector(".agent-item", { timeout: 15000 });
+      await page.click(".agent-item");
+      await page.waitForFunction(
+        () => document.querySelector("#approvalModeLabel")?.textContent?.includes("Ask for approval"),
+        null,
+        { timeout: 15000 },
+      );
+
+      await page.click("#approvalModeButton");
+      await page.click('[data-approval-mode="full"]');
+      await page.waitForFunction(
+        () => document.querySelector("#approvalModeChip")?.textContent?.includes("Full access"),
+        null,
+        { timeout: 15000 },
+      );
+      const policies = await request("GET", "/v1/approval-policies?scopeType=conversation");
+      expect(policies.body.policies[0]?.mode).toBe("full");
+
+      await page.click("#approvalModeButton");
+      await page.click('[data-approval-mode="ask"]');
+      await page.waitForFunction(
+        () => document.querySelector("#approvalModeChip")?.textContent?.includes("Ask for approval"),
+        null,
+        { timeout: 15000 },
+      );
+
+      await page.fill("#message", "write it");
+      await page.click("#send");
+      await page.waitForSelector(".approval-card", { timeout: 20000 });
+      expect(await page.textContent(".approval-card .risk-write")).toContain("write");
+      expect(await page.textContent(".approval-card .approval-pill.source")).toContain("Custom");
+      await page.click('[data-action="allow-once"]');
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("approval ui done"),
+        null,
+        { timeout: 20000 },
+      );
+
+      await page.fill("#message", "write again");
+      await page.click("#send");
+      await page.waitForSelector(".approval-card", { timeout: 20000 });
+      await page.click("#openApprovals");
+      await page.waitForSelector("#approvalsList .approval-row", { timeout: 15000 });
+      await page.check("#approvalsSelectAll");
+      await page.click("#approvalsApproveSelected");
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("inbox done"),
+        null,
+        { timeout: 20000 },
+      );
+      await page.click("#approvalsTabHistory");
+      await page.waitForSelector("#approvalsList .approval-status-pill.approved", {
+        timeout: 15000,
+      });
+      await page.click("#approvalsDone");
+
+      await page.click("#approvalModeButton");
+      await page.click('[data-approval-mode="full"]');
+      await page.fill("#message", "write without asking");
+      await page.click("#send");
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("full access done"),
+        null,
+        { timeout: 20000 },
+      );
+
+      await page.click("#approvalModeButton");
+      await page.click('[data-approval-mode="ask"]');
+      await page.fill("#message", "deny it");
+      await page.click("#send");
+      await page.waitForSelector(".approval-card", { timeout: 20000 });
+      await page.click('[data-action="deny"]');
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("denied ui done"),
+        null,
+        { timeout: 20000 },
+      );
+
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.fill("#message", "scope it");
+      await page.click("#send");
+      await page.waitForSelector(".approval-card", { timeout: 20000 });
+      expect(await page.isVisible(".approval-card")).toBe(true);
+      await page.selectOption(".approval-scope", "conversation");
+      await page.click('[data-action="allow-scope"]');
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("scope ui done"),
+        null,
+        { timeout: 20000 },
+      );
+    } finally {
+      await browser.close();
+    }
+  }, 90_000);
 
   it("registers and signs in a user through the workspace UI", async () => {
     await start([], { registrationMode: "open" });
@@ -1884,14 +2138,1132 @@ describe("agent server", () => {
     expect([first.status, second.status].sort()).toEqual([200, 409]);
     const after = await request("GET", `/v1/runs/${waiting.body.runId}`);
     expect(after.body.run.status).toBe("completed");
-    const approvals = await db.query<{ status: string; decision: { approved: boolean } }>(
-      `select status, decision from run_approvals where run_id = $1`,
+    const approvals = await db.query<{ status: string }>(
+      `select status from approval_requests where run_id = $1`,
       [waiting.body.runId],
     );
     expect(approvals).toHaveLength(1);
     expect(approvals[0]?.status).toBe("approved");
     const transcript = await request("GET", `/v1/conversations/${conversationId}`);
     expect(transcript.body.messages.at(-1).content).toBe("approved once");
+  });
+
+  it("applies approval policy modes to any tool", async () => {
+    await start([
+      { toolCalls: [{ callId: "p1", name: "write_thing", arguments: { value: "x" } }] },
+      { content: "policy approved" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: { value: { type: "string" } } },
+    };
+    const { deploymentId } = await createAgent("policy-ask-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const pending = await db.one<{ risk: string; source: string; status: string }>(
+      `select risk, source, status from approval_requests where run_id = $1`,
+      [waiting.body.runId],
+    );
+    expect(pending).toMatchObject({ risk: "write", source: "custom", status: "pending" });
+    const approved = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(approved.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("policy approved");
+  });
+
+  it("validates and resolves approval policies with explicit precedence", async () => {
+    await start([{ content: "unused" }]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const { agentId } = await createAgent("policy-preview-agent", {
+      instructions: "Preview policy.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "full" },
+      tools: [writeTool],
+    });
+
+    const invalidMode = await request("PUT", "/v1/approval-policies", {
+      scopeType: "org",
+      scopeId: "tenant-a",
+      mode: "nonsense",
+    });
+    expect(invalidMode.status).toBe(400);
+    expect(invalidMode.body.error.code).toBe("INVALID_POLICY");
+
+    const invalidRule = await request("PUT", "/v1/approval-policies", {
+      scopeType: "org",
+      scopeId: "tenant-a",
+      mode: "ask",
+      rules: [{ id: "bad", match: {}, action: "maybe" }],
+    });
+    expect(invalidRule.status).toBe(400);
+
+    const org = await request("PUT", "/v1/approval-policies", {
+      scopeType: "org",
+      scopeId: "tenant-a",
+      mode: "ask",
+      rules: [{ id: "org-deny-destructive", match: { risk: "destructive" }, action: "deny" }],
+    });
+    expect(org.status).toBe(200);
+    expect(org.body.policy.mode).toBe("ask");
+
+    const orgPreview = await request("POST", "/v1/approvals/preview", {
+      agentId,
+      toolName: "write_thing",
+      arguments: {},
+    });
+    expect(orgPreview.status).toBe(200);
+    expect(orgPreview.body).toMatchObject({
+      source: "database",
+      policyMode: "ask",
+      evaluation: { action: "ask", risk: "write" },
+    });
+
+    const conversation = await request("PUT", "/v1/approval-policies", {
+      scopeType: "conversation",
+      scopeId: "conv-preview",
+      mode: "full",
+    });
+    expect(conversation.status).toBe(200);
+
+    const narrow = await request("POST", "/v1/approvals/preview", {
+      agentId,
+      conversationId: "conv-preview",
+      toolName: "write_thing",
+      arguments: {},
+    });
+    expect(narrow.body.policyMode).toBe("full");
+    expect(narrow.body.evaluation.action).toBe("allow");
+
+    const inline = await request("POST", "/v1/approvals/preview", {
+      toolName: "write_thing",
+      arguments: {},
+      policy: { mode: "ask", rules: [] },
+    });
+    expect(inline.body.source).toBe("inline");
+    expect(inline.body.evaluation.action).toBe("ask");
+
+    const hardDeny = await request("POST", "/v1/approvals/preview", {
+      toolName: "read_secret_value",
+      arguments: {},
+      policy: { mode: "full", rules: [] },
+    });
+    expect(hardDeny.body.evaluation).toMatchObject({
+      action: "deny",
+      hardDenied: true,
+    });
+
+    const agentFallback = await request("GET", "/v1/approval-policies");
+    expect(agentFallback.body.policies.length).toBe(2);
+  });
+
+  it("uses agent config policy when no database policy exists", async () => {
+    await start([{ content: "unused" }]);
+    const { agentId } = await createAgent("policy-config-only-agent", {
+      instructions: "Preview policy.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "full" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const preview = await request("POST", "/v1/approvals/preview", {
+      agentId,
+      toolName: "write_thing",
+      arguments: {},
+    });
+    expect(preview.body.source).toBe("database");
+    expect(preview.body.evaluation.action).toBe("allow");
+  });
+
+  it("auto-review allows low-risk writes and records an audit decision", async () => {
+    await start([
+      { toolCalls: [{ callId: "a1", name: "write_thing", arguments: { value: "z" } }] },
+      { content: "auto review done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-auto-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "auto" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(response.body.status).toBe("completed");
+    const decisions = await db.query<{
+      scope: string;
+      approved: boolean;
+      auto_reviewed: boolean;
+      reason: string | null;
+    }>(
+      `select scope, approved, auto_reviewed, reason from approval_decisions where run_id = $1`,
+      [response.body.runId],
+    );
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      scope: "once",
+      approved: true,
+      auto_reviewed: true,
+    });
+    expect(decisions[0]?.reason).toContain("auto-approved");
+  });
+
+  it("auto-review asks for risky writes and falls back on classifier failure", async () => {
+    await start(
+      [
+        { toolCalls: [{ callId: "r1", name: "delete_record", arguments: {} }] },
+        { content: "risky handled" },
+      ],
+      {},
+      undefined,
+      {
+        approvalClassifier: {
+          async classify() {
+            throw new Error("classifier down");
+          },
+        },
+      },
+    );
+    const { deploymentId } = await createAgent("policy-auto-risky-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: {
+        mode: "auto",
+        autoReview: { enabled: true, reviewer: "classifier" },
+      },
+      tools: [
+        {
+          name: "delete_record",
+          description: "Delete a record",
+          kind: "echo",
+          risk: "destructive",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "delete it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const pending = await db.one<{ risk: string }>(
+      `select risk from approval_requests where run_id = $1 and status = 'pending'`,
+      [waiting.body.runId],
+    );
+    expect(pending?.risk).toBe("destructive");
+    const denied = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: false,
+      reason: "not allowed",
+    });
+    expect(denied.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("risky handled");
+  });
+
+  it("locks managed org policy against narrower overrides", async () => {
+    await start([{ content: "unused" }]);
+    const locked = await request("PUT", "/v1/approval-policies", {
+      scopeType: "org",
+      scopeId: "tenant-a",
+      mode: "ask",
+      locked: true,
+      rules: [],
+    });
+    expect(locked.status).toBe(200);
+    expect(locked.body.policy.locked).toBe(true);
+    const override = await request("PUT", "/v1/approval-policies", {
+      scopeType: "conversation",
+      scopeId: "conv-locked",
+      mode: "full",
+    });
+    expect(override.status).toBe(403);
+    expect(override.body.error.code).toBe("POLICY_LOCKED");
+    const preview = await request("POST", "/v1/approvals/preview", {
+      conversationId: "conv-locked",
+      toolName: "write_thing",
+      arguments: {},
+    });
+    expect(preview.body.policyMode).toBe("ask");
+  });
+
+  it("notifies a webhook when an approval is requested", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const webhook = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => webhook.listen(0, "127.0.0.1", resolve));
+    const webhookPort = (webhook.address() as { port: number }).port;
+    try {
+      await start(
+        [{ toolCalls: [{ callId: "n1", name: "write_thing", arguments: {} }] }, { content: "ok" }],
+        { approvalWebhookUrl: `http://127.0.0.1:${webhookPort}/hook` },
+      );
+      const { deploymentId } = await createAgent("policy-webhook-agent", {
+        instructions: "Use the tool.",
+        model: { model: "scripted" },
+        approvalPolicy: { mode: "ask" },
+        tools: [
+          {
+            name: "write_thing",
+            description: "Write something",
+            kind: "echo",
+            risk: "write",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "write it",
+      });
+      expect(waiting.body.status).toBe("waiting");
+      for (let attempt = 0; attempt < 50 && received.length === 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({
+        event: "approval.requested",
+        runId: waiting.body.runId,
+        request: { toolName: "write_thing", risk: "write" },
+      });
+    } finally {
+      await new Promise<void>((resolve) => webhook.close(() => resolve()));
+    }
+  });
+
+  it("escalates overdue approvals and requires a second approver", async () => {
+    await start([
+      { toolCalls: [{ callId: "s1", name: "write_thing", arguments: {} }] },
+      { content: "second approver done" },
+    ]);
+    const policy = await request("PUT", "/v1/approval-policies", {
+      scopeType: "org",
+      scopeId: "tenant-a",
+      mode: "ask",
+      rules: [],
+      escalation: { afterSeconds: 1, role: "admin", requireSecondApprover: true },
+    });
+    expect(policy.status).toBe(200);
+    const { deploymentId } = await createAgent(
+      "policy-second-approver-agent",
+      {
+        instructions: "Use the tool.",
+        model: { model: "scripted" },
+        tools: [
+          {
+            name: "write_thing",
+            description: "Write something",
+            kind: "echo",
+            risk: "write",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      },
+      "member-key",
+    );
+    const conversationId = await createConversation(deploymentId, "member-key");
+    const waiting = await request(
+      "POST",
+      `/v1/conversations/${conversationId}/messages`,
+      { content: "write it" },
+      "member-key",
+    );
+    expect(waiting.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const approval = inbox.body.approvals[0];
+    expect(approval.approvals_required).toBe(2);
+    await db.query(
+      `update approval_requests set created_at = now() - interval '3 seconds' where id = $1`,
+      [approval.id],
+    );
+    const escalated = await request("GET", "/v1/approvals?status=pending");
+    expect(escalated.body.approvals[0].escalated).toBe(true);
+
+    const ownerAttempt = await request(
+      "POST",
+      `/v1/approvals/${approval.id}/decision`,
+      { approved: true },
+      "member-key",
+    );
+    expect(ownerAttempt.status).toBe(403);
+    expect(ownerAttempt.body.error.code).toBe("ESCALATION_ROLE_REQUIRED");
+
+    const first = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+      reason: "first signoff",
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.status).toContain("awaiting_second_approver");
+
+    const duplicate = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+    });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.code).toBe("ALREADY_SIGNED_OFF");
+
+    const second = await request(
+      "POST",
+      `/v1/approvals/${approval.id}/decision`,
+      { approved: true, reason: "second signoff" },
+      "second-key",
+    );
+    expect(second.status).toBe(200);
+    expect(second.body.status).toBe("approved");
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("second approver done");
+    const signoffs = await db.query(`select 1 from approval_signoffs where request_id = $1`, [
+      approval.request_id,
+    ]);
+    expect(signoffs).toHaveLength(2);
+  });
+
+  it("rate-limits decisions and caps pending approvals per tenant", async () => {
+    await start(
+      [
+        { toolCalls: [{ callId: "r1", name: "write_thing", arguments: {} }] },
+        { toolCalls: [{ callId: "r2", name: "write_thing", arguments: {} }] },
+        { content: "first done" },
+        { content: "second done" },
+      ],
+      { approvalDecisionsPerMinute: 1, maxPendingApprovalsPerTenant: 1 },
+    );
+    const { deploymentId } = await createAgent("policy-rate-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const secondConversation = await createConversation(deploymentId);
+    const capped = await request(
+      "POST",
+      `/v1/conversations/${secondConversation}/messages`,
+      { content: "write again" },
+    );
+    expect(capped.body.status).toBe("failed");
+    const cappedRun = await request("GET", `/v1/runs/${capped.body.runId}`);
+    expect(cappedRun.body.run.error.code).toBe("APPROVAL_RATE_LIMITED");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const approval = inbox.body.approvals[0];
+    const first = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+    });
+    expect(first.status).toBe(200);
+    const second = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+    });
+    expect(second.status).toBe(429);
+    expect(second.body.error.code).toBe("RATE_LIMITED");
+  });
+
+  it("revokes all pending approvals and exports the audit CSV", async () => {
+    await start([
+      { toolCalls: [{ callId: "v1", name: "write_thing", arguments: {} }] },
+      { content: "unused" },
+    ]);
+    const { deploymentId } = await createAgent("policy-revoke-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const revoked = await request("POST", "/v1/approvals/revoke-all", {});
+    expect(revoked.status).toBe(200);
+    expect(revoked.body.revoked).toBe(1);
+    const run = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(run.body.run.status).toBe("failed");
+    expect(run.body.run.error.code).toBe("APPROVAL_REVOKED");
+
+    const csv = await app.inject({
+      method: "GET",
+      url: "/v1/approvals/audit?format=csv",
+      headers: { authorization: "Bearer test-key" },
+    });
+    expect(csv.statusCode).toBe(200);
+    expect(csv.headers["content-type"]).toContain("text/csv");
+    expect(csv.body).toContain("request_id");
+  });
+
+  it("decides a single approval by row id and rejects replay or foreign reviewers", async () => {
+    await start([
+      { toolCalls: [{ callId: "s1", name: "write_thing", arguments: { value: "y" } }] },
+      { content: "single decision done" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: { value: { type: "string" } } },
+    };
+    const { deploymentId } = await createAgent("policy-single-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    expect(inbox.body.approvals).toHaveLength(1);
+    const approval = inbox.body.approvals[0];
+    expect(approval).toMatchObject({
+      run_id: waiting.body.runId,
+      tool_name: "write_thing",
+      risk: "write",
+      status: "pending",
+    });
+
+    const byRisk = await request("GET", "/v1/approvals?risk=destructive");
+    expect(byRisk.body.approvals).toHaveLength(0);
+    const bySource = await request("GET", "/v1/approvals?source=custom");
+    expect(bySource.body.approvals).toHaveLength(1);
+    const byRequester = await request("GET", "/v1/approvals?requester=principal-a");
+    expect(byRequester.body.approvals).toHaveLength(1);
+    const runRow = await db.one<{ agent_id: string }>(
+      `select agent_id from runs where id = $1`,
+      [waiting.body.runId],
+    );
+    const byAgent = await request("GET", `/v1/approvals?agentId=${runRow!.agent_id}`);
+    expect(byAgent.body.approvals).toHaveLength(1);
+
+    const foreign = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+    }, "no-grant-key");
+    expect(foreign.status).toBe(403);
+
+    const crossTenant = await request("GET", `/v1/approvals/${approval.id}`, undefined, "test-key-b");
+    expect(crossTenant.status).toBe(404);
+
+    const decided = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(decided.status).toBe(200);
+    expect(decided.body.status).toBe("approved");
+
+    const replay = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe("APPROVAL_NOT_PENDING");
+
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("single decision done");
+  });
+
+  it("re-applies a conversation-scoped approval without asking again", async () => {
+    await start([
+      { toolCalls: [{ callId: "c1", name: "write_thing", arguments: { value: "one" } }] },
+      { toolCalls: [{ callId: "c2", name: "write_thing", arguments: { value: "two" } }] },
+      { content: "conversation scope done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-conversation-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write twice",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const approval = inbox.body.approvals[0];
+    const decided = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+      scope: "conversation",
+    });
+    expect(decided.status).toBe(200);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("conversation scope done");
+    const requests = await db.query(`select id from approval_requests where run_id = $1`, [
+      waiting.body.runId,
+    ]);
+    expect(requests).toHaveLength(1);
+    const decision = await db.one<{ scope: string }>(
+      `select scope from approval_decisions where run_id = $1`,
+      [waiting.body.runId],
+    );
+    expect(decision?.scope).toBe("conversation");
+  });
+
+  it("applies edited arguments and rejects edits that fail schema validation", async () => {
+    await start([
+      { toolCalls: [{ callId: "ed1", name: "write_thing", arguments: { value: "original" } }] },
+      { content: "edit done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-edit-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: {
+            type: "object",
+            required: ["value"],
+            properties: { value: { type: "string" } },
+          },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const approval = inbox.body.approvals[0];
+    const invalid = await request("POST", `/v1/approvals/${approval.id}/decision`, {
+      approved: true,
+      editedArguments: { value: 42 },
+    });
+    expect(invalid.status).toBe(200);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("edit done");
+    const denied = await db.query<{ type: string; data: { reason?: string } }>(
+      `select type, data from run_events where run_id = $1 and type = 'tool.denied'`,
+      [waiting.body.runId],
+    );
+    expect(denied).toHaveLength(1);
+    expect(denied[0]?.data.reason).toContain("schema validation");
+
+    await start([
+      { toolCalls: [{ callId: "ed2", name: "write_thing", arguments: { value: "before" } }] },
+      { content: "edited" },
+    ]);
+    const second = await createAgent("policy-edit-agent-2", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: {
+            type: "object",
+            required: ["value"],
+            properties: { value: { type: "string" } },
+          },
+        },
+      ],
+    });
+    const secondConversation = await createConversation(second.deploymentId);
+    const secondWaiting = await request(
+      "POST",
+      `/v1/conversations/${secondConversation}/messages`,
+      { content: "write it" },
+    );
+    const secondInbox = await request("GET", "/v1/approvals?status=pending");
+    const secondApproval = secondInbox.body.approvals[0];
+    const edited = await request("POST", `/v1/approvals/${secondApproval.id}/decision`, {
+      approved: true,
+      scope: "once",
+      editedArguments: { value: "after" },
+    });
+    expect(edited.status).toBe(200);
+    const completed = await db.query<{ type: string; data: { result?: unknown } }>(
+      `select type, data from run_events where run_id = $1 and type = 'tool.completed'`,
+      [secondWaiting.body.runId],
+    );
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.data.result).toEqual({
+      result: { value: "after" },
+      editedArguments: { value: "after" },
+    });
+    const audit = await db.one<{
+      edited_arguments: { value: string };
+      fingerprint: string;
+    }>(
+      `select edited_arguments, fingerprint from approval_decisions where run_id = $1`,
+      [secondWaiting.body.runId],
+    );
+    expect(audit?.edited_arguments).toEqual({ value: "after" });
+    expect(audit?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("requires approval for an HTTP write tool", async () => {
+    let calls = 0;
+    const toolServer = createServer((_req, res) => {
+      calls += 1;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => toolServer.listen(0, "127.0.0.1", resolve));
+    const address = toolServer.address() as { port: number };
+    try {
+      await start([
+        { toolCalls: [{ callId: "h1", name: "http_write", arguments: {} }] },
+        { content: "http approval done" },
+      ]);
+      const { deploymentId } = await createAgent("http-approval-agent", {
+        instructions: "Use the tool.",
+        model: { model: "scripted" },
+        approvalPolicy: { mode: "ask" },
+        tools: [
+          {
+            name: "http_write",
+            description: "Write over HTTP",
+            kind: "http",
+            method: "POST",
+            url: `http://127.0.0.1:${address.port}/tool`,
+            allowedHosts: ["127.0.0.1"],
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      });
+      const conversationId = await createConversation(deploymentId);
+      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+        content: "write it",
+      });
+      expect(waiting.body.status).toBe("waiting");
+      const approval = await db.one<{ source: string; risk: string }>(
+        `select source, risk from approval_requests where run_id = $1`,
+        [waiting.body.runId],
+      );
+      expect(approval).toEqual({ source: "http", risk: "write" });
+      expect(calls).toBe(0);
+      await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+        approved: true,
+        scope: "once",
+      });
+      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      expect(conversation.body.messages.at(-1).content).toBe("http approval done");
+      expect(calls).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => toolServer.close(() => resolve()));
+    }
+  });
+
+  it("re-applies an always-scoped decision across conversations", async () => {
+    await start([
+      { toolCalls: [{ callId: "a1", name: "write_thing", arguments: {} }] },
+      { content: "always first" },
+      { toolCalls: [{ callId: "a2", name: "write_thing", arguments: {} }] },
+      { content: "always second" },
+    ]);
+    const { deploymentId } = await createAgent("policy-always-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const firstConversation = await createConversation(deploymentId);
+    const first = await request(
+      "POST",
+      `/v1/conversations/${firstConversation}/messages`,
+      { content: "first" },
+    );
+    expect(first.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    await request("POST", `/v1/approvals/${inbox.body.approvals[0].id}/decision`, {
+      approved: true,
+      scope: "always",
+    });
+    await pollUntil(async () => {
+      const conversation = await request("GET", `/v1/conversations/${firstConversation}`);
+      return conversation.body.messages.at(-1).content === "always first";
+    });
+
+    const secondConversation = await createConversation(deploymentId);
+    const second = await request(
+      "POST",
+      `/v1/conversations/${secondConversation}/messages`,
+      { content: "second" },
+    );
+    expect(second.body.status).toBe("completed");
+    const conversation = await request("GET", `/v1/conversations/${secondConversation}`);
+    expect(conversation.body.messages.at(-1).content).toBe("always second");
+    const requests = await db.query(`select id from approval_requests`);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("holds multiple approvals from one turn and resumes when all are decided", async () => {
+    await start([
+      {
+        toolCalls: [
+          { callId: "m1", name: "write_thing", arguments: { value: "one" } },
+          { callId: "m2", name: "write_thing", arguments: { value: "two" } },
+        ],
+      },
+      { content: "multi approval done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-multi-turn-agent", {
+      instructions: "Use the tool twice.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write twice",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    expect(inbox.body.approvals).toHaveLength(2);
+    const first = inbox.body.approvals[0];
+    const second = inbox.body.approvals[1];
+    const firstDecision = await request("POST", `/v1/approvals/${first.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(firstDecision.status).toBe(200);
+    const stillWaiting = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(stillWaiting.body.run.status).toBe("waiting");
+    expect(stillWaiting.body.run.pending_approvals).toHaveLength(1);
+
+    const secondDecision = await request("POST", `/v1/approvals/${second.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    expect(secondDecision.status).toBe(200);
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("multi approval done");
+    const completed = await db.query<{ type: string }>(
+      `select type from run_events where run_id = $1 and type = 'tool.completed'`,
+      [waiting.body.runId],
+    );
+    expect(completed).toHaveLength(2);
+  });
+
+  it("batch-decides approvals from multiple runs together", async () => {
+    await start([
+      { toolCalls: [{ callId: "m1", name: "write_thing", arguments: {} }] },
+      { toolCalls: [{ callId: "m2", name: "write_thing", arguments: {} }] },
+      { content: "first batch run" },
+      { content: "second batch run" },
+    ]);
+    const { deploymentId } = await createAgent("policy-batch-runs-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const firstConversation = await createConversation(deploymentId);
+    const firstRun = await request(
+      "POST",
+      `/v1/conversations/${firstConversation}/messages`,
+      { content: "first" },
+    );
+    const secondConversation = await createConversation(deploymentId);
+    const secondRun = await request(
+      "POST",
+      `/v1/conversations/${secondConversation}/messages`,
+      { content: "second" },
+    );
+    expect(firstRun.body.status).toBe("waiting");
+    expect(secondRun.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    expect(inbox.body.approvals).toHaveLength(2);
+    const batch = await request("POST", "/v1/approvals/decide", {
+      decisions: inbox.body.approvals.map((approval: { request_id: string }) => ({
+        requestId: approval.request_id,
+        approved: true,
+        scope: "once",
+      })),
+    });
+    expect(batch.status).toBe(200);
+    expect(batch.body.results).toHaveLength(2);
+    const first = await request("GET", `/v1/conversations/${firstConversation}`);
+    const second = await request("GET", `/v1/conversations/${secondConversation}`);
+    const contents = [first.body.messages.at(-1).content, second.body.messages.at(-1).content];
+    expect(contents.sort()).toEqual(["first batch run", "second batch run"]);
+  });
+
+  it("requires a fresh approval when arguments change", async () => {
+    await start([
+      { toolCalls: [{ callId: "f1", name: "write_thing", arguments: { value: "one" } }] },
+      { toolCalls: [{ callId: "f2", name: "write_thing", arguments: { value: "two" } }] },
+      { content: "arguments changed done" },
+    ]);
+    const { deploymentId } = await createAgent("policy-fingerprint-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "first",
+    });
+    expect(first.body.status).toBe("waiting");
+    const firstInbox = await request("GET", "/v1/approvals?status=pending");
+    const firstApproval = firstInbox.body.approvals[0];
+    await request("POST", `/v1/approvals/${firstApproval.id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    await pollUntil(async () => {
+      const inbox = await request("GET", "/v1/approvals?status=pending");
+      return inbox.body.approvals.length === 1;
+    });
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    expect(inbox.body.approvals).toHaveLength(1);
+    expect(inbox.body.approvals[0].fingerprint).not.toBe(firstApproval.fingerprint);
+    await request("POST", `/v1/approvals/${inbox.body.approvals[0].id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("arguments changed done");
+    const requests = await db.query<{ fingerprint: string }>(
+      `select fingerprint from approval_requests where run_id = $1 order by created_at`,
+      [first.body.runId],
+    );
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.fingerprint).not.toBe(requests[1]?.fingerprint);
+  });
+
+  it("emits approval events and expires stale requests", async () => {
+    await start([
+      { toolCalls: [{ callId: "e1", name: "write_thing", arguments: {} }] },
+      { content: "never reached" },
+    ]);
+    const { deploymentId } = await createAgent("policy-expiry-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const eventTypes = await db.query<{ type: string }>(
+      `select type from run_events where run_id = $1 order by id`,
+      [waiting.body.runId],
+    );
+    expect(eventTypes.some((event) => event.type === "approval.requested")).toBe(true);
+    expect(eventTypes.some((event) => event.type === "run.waiting")).toBe(true);
+
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const approval = inbox.body.approvals[0];
+    await db.query(
+      `update approval_requests set expires_at = now() - interval '1 minute' where id = $1`,
+      [approval.id],
+    );
+    const afterExpiry = await request("GET", "/v1/approvals?status=pending");
+    expect(afterExpiry.body.approvals).toHaveLength(0);
+    const expired = await request("GET", `/v1/approvals/${approval.id}`);
+    expect(expired.body.approval.status).toBe("expired");
+    const run = await request("GET", `/v1/runs/${waiting.body.runId}`);
+    expect(run.body.run.status).toBe("failed");
+    expect(run.body.run.error.code).toBe("APPROVAL_EXPIRED");
+    const expiredEvents = await db.query<{ type: string }>(
+      `select type from run_events where run_id = $1`,
+      [waiting.body.runId],
+    );
+    expect(expiredEvents.some((event) => event.type === "approval.expired")).toBe(true);
+    const late = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
+      approved: true,
+    });
+    expect(late.status).toBe(409);
+  });
+
+  it("decides approvals in a batch", async () => {
+    await start([
+      { toolCalls: [{ callId: "b1", name: "write_thing", arguments: {} }] },
+      { content: "batch approved" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const { deploymentId } = await createAgent("policy-batch-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(waiting.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    const requestId = inbox.body.approvals[0].request_id;
+    const batch = await request("POST", "/v1/approvals/decide", {
+      decisions: [{ requestId, approved: true, scope: "once" }],
+    });
+    expect(batch.status).toBe(200);
+    expect(batch.body.results[0]).toMatchObject({ requestId, status: "approved" });
+    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(conversation.body.messages.at(-1).content).toBe("batch approved");
+  });
+
+  it("honors full access and deny rules", async () => {
+    await start([
+      { toolCalls: [{ callId: "f1", name: "write_thing", arguments: {} }] },
+      { content: "full access done" },
+    ]);
+    const writeTool: ToolConfig = {
+      name: "write_thing",
+      description: "Write something",
+      kind: "echo",
+      risk: "write",
+      inputSchema: { type: "object", properties: {} },
+    };
+    const { deploymentId } = await createAgent("policy-full-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "full" },
+      tools: [writeTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      content: "write it",
+    });
+    expect(response.body.status).toBe("completed");
+
+    await start([
+      { toolCalls: [{ callId: "d1", name: "write_thing", arguments: {} }] },
+      { content: "denied handled" },
+    ]);
+    const denied = await createAgent("policy-deny-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: {
+        mode: "ask",
+        rules: [{ id: "deny-write", match: { tool: "write_thing" }, action: "deny" }],
+      },
+      tools: [writeTool],
+    });
+    const deniedConversation = await createConversation(denied.deploymentId);
+    const deniedResponse = await request("POST", `/v1/conversations/${deniedConversation}/messages`, {
+      content: "write it",
+    });
+    expect(deniedResponse.body.status).toBe("completed");
+    const events = await request("GET", `/v1/runs/${deniedResponse.body.runId}`);
+    expect(events.body.events.some((event: { type: string }) => event.type === "tool.denied")).toBe(true);
   });
 
   it("cancels descendant sessions when a parent run is cancelled", async () => {
@@ -2198,19 +3570,19 @@ describe("agent server", () => {
     const conversationId = await createConversation(deploymentId);
     const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
     const outbox = await db.one<{ id: string }>(
-      `insert into approval_outbox(tenant_id, run_id, op_id, decision, status, attempts, last_error)
+      `insert into approval_dispatch(tenant_id, run_id, request_id, decision, status, attempts, last_error)
        values ('tenant-a', $1, 'approval-op', $2::jsonb, 'failed', 4, 'engine down')
        returning id`,
       [run.body.runId, JSON.stringify({ approved: true })],
     );
-    const listed = await request("GET", "/v1/approval-outbox?status=failed");
+    const listed = await request("GET", "/v1/approval-dispatch?status=failed");
     expect(listed.status).toBe(200);
     expect(listed.body.entries.some((entry: { id: string }) => entry.id === outbox!.id)).toBe(true);
-    const replayed = await request("POST", `/v1/approval-outbox/${outbox!.id}/replay`, {});
+    const replayed = await request("POST", `/v1/approval-dispatch/${outbox!.id}/replay`, {});
     expect(replayed.status).toBe(200);
     expect(replayed.body.status).toBe("pending");
     const row = await db.one<{ status: string; attempts: number; last_error: string | null }>(
-      `select status, attempts, last_error from approval_outbox where id = $1`,
+      `select status, attempts, last_error from approval_dispatch where id = $1`,
       [outbox!.id],
     );
     expect(row).toMatchObject({ status: "pending", attempts: 0, last_error: null });

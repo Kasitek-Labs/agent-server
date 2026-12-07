@@ -1762,37 +1762,6 @@
         }
       }
     },
-    "/v1/approval-outbox": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "Approval outbox entries"
-          }
-        }
-      }
-    },
-    "/v1/approval-outbox/{id}/replay": {
-      "post": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Replayed"
-          },
-          "404": {
-            "description": "Not found"
-          }
-        }
-      }
-    },
     "/v1/quotas": {
       "get": {
         "responses": {
@@ -5892,6 +5861,193 @@
         "responses": {
           "200": {
             "description": "Tool-capable provider models and the current model"
+          }
+        }
+      }
+    },
+    "/v1/approvals": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval requests"
+          }
+        }
+      }
+    },
+    "/v1/approvals/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval request"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/approvals/decide": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decisions applied"
+          }
+        }
+      }
+    },
+    "/v1/approval-policies": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval policies"
+          }
+        }
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Policy saved"
+          }
+        }
+      }
+    },
+    "/v1/approval-dispatch": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval dispatch entries"
+          }
+        }
+      }
+    },
+    "/v1/approval-dispatch/{id}/replay": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Replayed"
+          }
+        }
+      }
+    },
+    "/v1/approvals/{id}/decision": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decision applied"
+          },
+          "400": {
+            "description": "Invalid decision"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Approval not pending"
+          }
+        }
+      }
+    },
+    "/v1/approvals/preview": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Policy evaluation"
+          },
+          "400": {
+            "description": "Invalid request or policy"
+          }
+        }
+      }
+    },
+    "/v1/approvals/revoke-all": {
+      "post": {
+        "responses": {
+          "200": {
+            "description": "Pending approvals revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/approvals/audit": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Approval audit rows or CSV"
+          },
+          "403": {
+            "description": "Forbidden"
           }
         }
       }

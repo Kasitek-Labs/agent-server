@@ -1,4 +1,4 @@
-import type { JsonObject, JsonSchema } from "kasitek-agent-runtime";
+import type { JsonObject, JsonSchema, ToolRisk } from "kasitek-agent-runtime";
 
 export type McpAuthType = "none" | "bearer" | "oauth";
 export type McpConnectionStatus = "pending" | "connected" | "needs_auth" | "error" | "disabled";
@@ -98,16 +98,18 @@ export interface McpConnectionInput {
   token?: string;
   clientId?: string;
   clientSecret?: string;
-  requiresApproval?: boolean;
   includeTools?: string[];
+  /** Default risk class for every discovered tool on this connection. */
+  risk?: ToolRisk;
 }
 
 export interface McpConnectionPatch {
   name?: string;
   description?: string;
   iconData?: string | null;
-  requiresApproval?: boolean;
   includeTools?: string[];
+  /** Default risk class for every discovered tool on this connection. */
+  risk?: ToolRisk;
 }
 
 export interface McpOAuthStartResult {

@@ -48,6 +48,14 @@ import type { CitationMode } from "./knowledge/contracts.js";
 import type { KnowledgeService, KnowledgeTarget } from "./knowledge/service.js";
 import type { McpConnectionService } from "./mcp/service.js";
 import { McpAuthRequired } from "./mcp/errors.js";
+import {
+  PgApprovalStore,
+  createApprovalReviewer,
+  notifyApprovalRequested,
+  resolveApprovalPolicy,
+  withApprovalPolicy,
+  type ApprovalClassifier,
+} from "./approvals/index.js";
 
 interface ExecutorOptions {
   db: Database;
@@ -58,6 +66,7 @@ interface ExecutorOptions {
   runSource?: RunSource;
   knowledge?: KnowledgeService;
   mcp?: McpConnectionService;
+  approvalClassifier?: ApprovalClassifier;
 }
 
 interface AgentKnowledgeResolution {
@@ -105,6 +114,7 @@ async function mcpTools(
   if (tool.kind !== "mcp") return { always: [tool], catalog: [] };
   const mcp = tool.mcp as {
     serverUrl?: string;
+    connectionId?: string;
     headers?: Record<string, string>;
     prefix?: string;
     includeTools?: string[];
@@ -139,6 +149,10 @@ async function mcpTools(
       description: withListHint(definition.description, definition.inputSchema),
       inputSchema: definition.inputSchema,
       kind: "custom" as const,
+      source: "mcp" as const,
+      displayName: definition.displayName ?? definition.name,
+      ...(mcp.connectionId ? { connectionId: mcp.connectionId } : {}),
+      ...(definition.annotations ? { annotations: definition.annotations } : {}),
       execute: definition.execute,
       ...(definition.requiredGrants ? { requiredGrants: definition.requiredGrants } : {}),
       ...(definition.requiresApproval !== undefined
@@ -180,6 +194,12 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
     idempotencyHeader?: string;
     allowedHosts?: string[];
     mcp?: ToolConfig["mcp"];
+    source?: ToolConfig["source"];
+    risk?: ToolConfig["risk"];
+    connectionId?: string;
+    target?: string;
+    displayName?: string;
+    annotations?: ToolConfig["annotations"];
   };
   const policy = (row.policy ?? {}) as { requiresApproval?: boolean; timeoutMs?: number };
   return {
@@ -187,6 +207,12 @@ async function toolFromRow(db: Database, tenantId: string, row: ToolRow): Promis
     description: extra.description ?? `Call the ${row.name} tool with the provided arguments.`,
     inputSchema: row.schema,
     kind: row.kind,
+    ...(extra.source ? { source: extra.source } : {}),
+    ...(extra.risk ? { risk: extra.risk } : {}),
+    ...(extra.connectionId ? { connectionId: extra.connectionId } : {}),
+    ...(extra.target ? { target: extra.target } : {}),
+    ...(extra.displayName ? { displayName: extra.displayName } : {}),
+    ...(extra.annotations ? { annotations: extra.annotations } : {}),
     ...(extra.url ? { url: extra.url } : {}),
     ...(extra.requiredGrants ?? row.grants ? { requiredGrants: extra.requiredGrants ?? row.grants ?? [] } : {}),
     ...(extra.requiresApproval !== undefined
@@ -544,9 +570,13 @@ export class LocalRunExecutor implements RunExecutor {
           target.versionId,
           target.config,
         );
+        const targetPolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+          agentId,
+          ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+        });
         targetDefinitions[agentId] = buildAgentDefinition(
           agentId,
-          target.config,
+          withApprovalPolicy(target.config, targetPolicy),
           targetTools.always,
           [],
           undefined,
@@ -677,9 +707,13 @@ export class LocalRunExecutor implements RunExecutor {
               ...(mainKnowledge.port ? { knowledge: mainKnowledge.port } : {}),
             });
 
+      const runPolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+        agentId: run.agent_id,
+        ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+      });
       const agent = buildAgentDefinition(
         run.agent_id,
-        version.config,
+        withApprovalPolicy(version.config, runPolicy),
         tools,
         version.config.delegates ?? [],
         sessionPort,
@@ -700,6 +734,13 @@ export class LocalRunExecutor implements RunExecutor {
       const runtime = createAgentRuntime({
         model,
         executionAdapter: executionAdapter ?? createLocalExecutionAdapter(),
+        approvalStore: new PgApprovalStore(db, run.tenant_id),
+        approvalReviewer: createApprovalReviewer({
+          ...(agent.approvalPolicy ? { policy: agent.approvalPolicy } : {}),
+          ...(this.options.approvalClassifier
+            ? { classifier: this.options.approvalClassifier }
+            : {}),
+        }),
         ...(this.options.runSource ? { source: this.options.runSource } : {}),
       });
       const sessionTurn = run.session_id
@@ -711,6 +752,7 @@ export class LocalRunExecutor implements RunExecutor {
           ...(run.input as RunInput),
           ...(sessionTurn ? { messages: sessionTurn.messages } : {}),
           runId: run.id,
+          threadId: run.conversation_id,
         },
         {
           identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants },
@@ -779,7 +821,10 @@ export class LocalRunExecutor implements RunExecutor {
     }
   }
 
-  async resumeRun(runId: string, decision: ApprovalDecision): Promise<void> {
+  async resumeRun(
+    runId: string,
+    decision: ApprovalDecision | readonly ApprovalDecision[],
+  ): Promise<void> {
     const { db } = this.options;
     const run = await db.one<RunRow>(`select * from runs where id = $1`, [runId]);
     if (!run?.state) throw new Error(`Run ${runId} has no resumable state`);
@@ -804,9 +849,13 @@ export class LocalRunExecutor implements RunExecutor {
         run.agent_version_id,
         version.config,
       );
+      const resumePolicy = await resolveApprovalPolicy(db, run.tenant_id, {
+        agentId: run.agent_id,
+        ...(run.conversation_id ? { conversationId: run.conversation_id } : {}),
+      });
       const agent = buildAgentDefinition(
         run.agent_id,
-        version.config,
+        withApprovalPolicy(version.config, resumePolicy),
         loadedTools.always,
         [],
         undefined,
@@ -821,16 +870,31 @@ export class LocalRunExecutor implements RunExecutor {
       const runtime = createAgentRuntime({
         model,
         executionAdapter: createLocalExecutionAdapter(),
+        approvalStore: new PgApprovalStore(db, run.tenant_id),
+        approvalReviewer: createApprovalReviewer({
+          ...(agent.approvalPolicy ? { policy: agent.approvalPolicy } : {}),
+          ...(this.options.approvalClassifier
+            ? { classifier: this.options.approvalClassifier }
+            : {}),
+        }),
         ...(this.options.runSource ? { source: this.options.runSource } : {}),
       });
-      const outcome = await runtime.resume(agent, run.state as unknown as RunState, {
+      const resumeState = run.state as unknown as RunState;
+      const outcome = await runtime.resume(
+        agent,
+        {
+          ...resumeState,
+          threadId: resumeState.threadId ?? run.conversation_id,
+        },
+        {
         identity: { tenantId: run.tenant_id, principalId: run.principal_id, grants: (await db.one<{ grants: string[] }>(`select grants from principals where id = $1`, [run.principal_id]))?.grants ?? [] },
         approvalDecision: decision,
         ...(resumeKnowledge.port ? { knowledge: resumeKnowledge.port } : {}),
         onEvent: (event) => {
           void this.appendEvent(run, event.type, event as unknown as Record<string, unknown>);
         },
-      });
+      },
+      );
       const sanitizedOutcome =
         outcome.status === "Completed" && outcome.citations && this.options.knowledge
           ? {
@@ -993,7 +1057,9 @@ export class LocalRunExecutor implements RunExecutor {
     const status = outcome.status.toLowerCase();
     const error = outcome.status === "Failed" ? outcome.error : null;
     const state = JSON.stringify(outcome.state);
-    const pending = outcome.status === "Waiting" ? JSON.stringify(outcome.pendingApproval) : null;
+    const pendingApprovals =
+      outcome.status === "Waiting" ? (outcome.pendingApprovals ?? []) : [];
+    const pending = JSON.stringify(pendingApprovals);
     const { state: _internalState, ...publicOutcome } = outcome as unknown as Record<string, unknown>;
     const committed = await db.tx(async (client) => {
       if (claim) {
@@ -1008,7 +1074,7 @@ export class LocalRunExecutor implements RunExecutor {
       }
       const updated = await client.query(
         `update runs set status = $2, output = $3::jsonb, error = $4::jsonb, state = $5::jsonb,
-         pending_approval = $6::jsonb, updated_at = now()
+         pending_approvals = $6::jsonb, updated_at = now()
          where id = $1 and status <> 'cancelled'
          returning id`,
         [
@@ -1042,21 +1108,114 @@ export class LocalRunExecutor implements RunExecutor {
             }),
           ],
         );
-      } else if (outcome.status === "Waiting") {
+      } else if (outcome.status === "Waiting" && pendingApprovals.length > 0) {
+        const pendingCount = await client.query<{ count: string }>(
+          `select count(*)::text as count from approval_requests
+           where tenant_id = $1 and status = 'pending'`,
+          [run.tenant_id],
+        );
+        const cap = this.options.config.maxPendingApprovalsPerTenant ?? 100;
+        if (Number(pendingCount.rows[0]?.count ?? 0) + pendingApprovals.length > cap) {
+          await client.query(
+            `update runs
+             set status = 'failed',
+                 error = jsonb_build_object(
+                   'code', 'APPROVAL_RATE_LIMITED',
+                   'message', 'Too many pending approvals for this tenant'
+                 ),
+                 pending_approvals = '[]'::jsonb,
+                 updated_at = now()
+             where id = $1`,
+            [run.id],
+          );
+          await client.query(
+            `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+             values ($1, $2, $3, 'run.failed', $4::jsonb)`,
+            [
+              run.tenant_id,
+              run.id,
+              run.conversation_id,
+              JSON.stringify({
+                code: "APPROVAL_RATE_LIMITED",
+                message: "Too many pending approvals for this tenant",
+              }),
+            ],
+          );
+          pendingApprovals.splice(0);
+          return true;
+        }
+        for (const pending of pendingApprovals) {
+          const requestId = pending.requestId ?? pending.opId;
+          await client.query(
+            `insert into approval_requests(
+               id, tenant_id, run_id, request_id, call_id, tool_name, display_name,
+               source, connection_id, target, risk, arguments, fingerprint, reason,
+               matched_rule_id, policy_mode, scopes, status, expires_at,
+               approvals_required, escalation_after_seconds, escalation_role,
+               require_second_approver
+             ) values (
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14,
+               $15, $16, $17::jsonb, 'pending', $18, $19, $20, $21, $22
+             )
+             on conflict (run_id, request_id) do update set
+               status = 'pending',
+               reason = excluded.reason,
+               arguments = excluded.arguments,
+               updated_at = now()`,
+            [
+              `approval:${run.id}:${requestId}`,
+              run.tenant_id,
+              run.id,
+              requestId,
+              pending.callId,
+              pending.toolName,
+              pending.displayName ?? null,
+              pending.source ?? "custom",
+              pending.connectionId ?? null,
+              pending.target ?? null,
+              pending.risk ?? "write",
+              JSON.stringify(pending.arguments),
+              pending.fingerprint ?? "",
+              pending.reason ?? "Tool requires approval.",
+              pending.matchedRuleId ?? null,
+              pending.policyMode ?? "custom",
+              JSON.stringify(pending.scopes ?? ["once"]),
+              pending.expiresAtMs
+                ? new Date(pending.expiresAtMs)
+                : new Date(Date.now() + 24 * 60 * 60 * 1000),
+              pending.approvalsRequired ?? 1,
+              pending.escalation?.afterSeconds ?? null,
+              pending.escalation?.role ?? null,
+              pending.escalation?.requireSecondApprover ?? false,
+            ],
+          );
+        }
+      } else {
         await client.query(
-          `insert into run_approvals(id, tenant_id, run_id, status, request)
-           values ($1, $2, $3, 'pending', $4::jsonb)
-           on conflict (id) do nothing`,
-          [
-            `approval:${run.id}:${outcome.pendingApproval?.opId ?? "pending"}`,
-            run.tenant_id,
-            run.id,
-            JSON.stringify(outcome.pendingApproval),
-          ],
+          `update approval_requests
+           set status = 'cancelled', updated_at = now()
+           where run_id = $1 and status = 'pending'`,
+          [run.id],
         );
       }
       return true;
     });
+    if (committed && outcome.status === "Waiting") {
+      for (const request of pendingApprovals) {
+        void notifyApprovalRequested(this.options.config, {
+          tenantId: run.tenant_id,
+          runId: run.id,
+          agentId: run.agent_id,
+          conversationId: run.conversation_id,
+          request,
+        }).catch((error) => {
+          this.options.logger?.info(
+            { runId: run.id, error: error instanceof Error ? error.message : String(error) },
+            "approval.notification_failed",
+          );
+        });
+      }
+    }
     if (committed && outcome.status === "Handoff") {
       const router = new ConversationRouter({
         store: new PgConversationStore(db, run.tenant_id, run.conversation_id),

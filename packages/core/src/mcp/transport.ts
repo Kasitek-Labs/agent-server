@@ -80,6 +80,7 @@ export class McpSdkTransport implements McpClientTransport {
     name: string,
     args: JsonObject,
     signal?: AbortSignal,
+    meta?: JsonObject,
   ): Promise<McpCallToolResult> {
     const client = await this.connect(signal);
     const started = Date.now();
@@ -89,7 +90,7 @@ export class McpSdkTransport implements McpClientTransport {
     });
     try {
       const result = await client.callTool(
-        { name, arguments: args },
+        { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
         undefined,
         {
           ...(signal ? { signal } : {}),

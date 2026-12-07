@@ -1,4 +1,5 @@
 import type {
+  ApprovalPolicy,
   ContextFork,
   HandoffTarget,
   JsonObject,
@@ -6,6 +7,9 @@ import type {
   RetrievalConfig,
   RunIdentity,
   ToolDefinition,
+  ToolAnnotations,
+  ToolRisk,
+  ToolSource,
 } from "kasitek-agent-runtime";
 import type { CitationMode } from "../../core/src/knowledge/contracts.js";
 
@@ -15,8 +19,14 @@ export interface ToolConfig {
   inputSchema: JsonSchema;
   kind: "echo" | "http" | "mcp" | "custom";
   execute?: ToolDefinition["execute"];
+  source?: ToolSource;
+  risk?: ToolRisk;
+  connectionId?: string;
+  target?: string;
+  displayName?: string;
+  annotations?: ToolAnnotations;
   url?: string;
-  method?: "POST" | "GET";
+  method?: "POST" | "GET" | "PUT" | "PATCH" | "DELETE";
   allowedHosts?: readonly string[];
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
@@ -49,6 +59,8 @@ export interface AgentVersionConfig {
   toolIds?: readonly string[];
   /** How MCP tool catalogs are exposed. Defaults to auto. */
   toolMode?: "auto" | "direct" | "search";
+  /** Approval policy for every tool call. */
+  approvalPolicy?: ApprovalPolicy;
   /** Maximum catalog tools that can be loaded in one run. Defaults to 20. */
   maxLoadedTools?: number;
   /** Tool names or globs that should always be loaded directly. */
@@ -108,7 +120,7 @@ export interface RunRow {
   output: Record<string, unknown> | null;
   error: Record<string, unknown> | null;
   state: Record<string, unknown> | null;
-  pending_approval: Record<string, unknown> | null;
+  pending_approvals: Record<string, unknown>[];
   idempotency_key: string | null;
   parent_run_id?: string | null;
   root_run_id?: string | null;

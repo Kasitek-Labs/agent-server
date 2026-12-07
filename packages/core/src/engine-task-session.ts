@@ -225,8 +225,8 @@ class EngineTaskSessionHandle implements AgentSessionHandle {
     const run = await this.db.one<RunProjection>(`select * from runs where id = $1`, [
       this.sessionId,
     ]);
-    const pending = run?.output as { pendingApproval?: { opId?: string } } | null;
-    const opId = pending?.pendingApproval?.opId;
+    const pending = run?.output as { pendingApprovals?: Array<{ opId?: string }> } | null;
+    const opId = pending?.pendingApprovals?.[0]?.opId;
     if (!opId) throw new Error(`Run ${this.sessionId} has no pending approval`);
     const execution = await this.client.get(this.sessionId);
     await this.client.resolveWait(this.sessionId, execution.wait?.id ?? opId, {

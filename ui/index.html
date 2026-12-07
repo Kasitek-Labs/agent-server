@@ -121,6 +121,12 @@
           </div>
         </div>
         <div class="header-actions">
+          <button id="approvalModeChip" class="run-chip approval-mode-chip" type="button" title="Approval mode">Ask for approval</button>
+          <button id="openApprovals" class="header-action approvals-button" type="button" title="Approval inbox">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6z"></path><path d="M9 8h6M9 12h6M9 16h4"></path></svg>
+            Approvals
+            <span id="approvalsBadge" class="approvals-badge" hidden>0</span>
+          </button>
           <button id="runChip" class="run-chip" type="button" hidden>queued</button>
           <button id="configureAgent" class="header-action" type="button" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
@@ -139,6 +145,7 @@
           <p>Create an agent or choose one from the sidebar, then send a message.</p>
         </div>
         <div id="transcript" class="transcript" aria-live="polite"></div>
+        <div id="inlineApprovals" class="inline-approvals" hidden></div>
         <section id="liveActivity" class="live-activity" hidden aria-live="polite">
           <div class="live-activity-head">
             <span class="live-activity-dot" aria-hidden="true"></span>
@@ -174,7 +181,40 @@
           </button>
         </div>
         <div class="composer-meta">
-          <span id="composerHint">Enter to send</span>
+          <div class="composer-meta-left">
+            <div class="approval-mode-picker">
+              <button id="approvalModeButton" class="approval-mode-button" type="button" aria-haspopup="menu" aria-expanded="false">
+                <span id="approvalModeDot" class="approval-mode-dot" data-mode="ask"></span>
+                <span id="approvalModeLabel">Ask for approval</span>
+                <span class="approval-mode-chevron" aria-hidden="true">⌄</span>
+              </button>
+              <div id="approvalModeMenu" class="approval-mode-menu" hidden role="menu">
+                <div class="approval-mode-menu-title">How should actions be approved?</div>
+                <button class="approval-mode-option" type="button" data-approval-mode="ask" role="menuitem">
+                  <span class="approval-mode-dot" data-mode="ask"></span>
+                  <span><strong>Ask for approval</strong><small>Always ask for writes, deletes, external calls, and financial actions.</small></span>
+                </button>
+                <button class="approval-mode-option" type="button" data-approval-mode="auto" role="menuitem">
+                  <span class="approval-mode-dot" data-mode="auto"></span>
+                  <span><strong>Approve for me</strong><small>Auto-approve low-risk actions; ask when risk or policy requires it.</small></span>
+                </button>
+                <button class="approval-mode-option" type="button" data-approval-mode="full" role="menuitem">
+                  <span class="approval-mode-dot" data-mode="full"></span>
+                  <span><strong>Full access</strong><small>Run allowed tools without prompts. Hard deny rules still apply.</small></span>
+                </button>
+                <button class="approval-mode-option" type="button" data-approval-mode="custom" role="menuitem">
+                  <span class="approval-mode-dot" data-mode="custom"></span>
+                  <span><strong>Custom</strong><small>Per-connection and per-tool rules.</small></span>
+                </button>
+                <label class="check-row approval-mode-default">
+                  <input id="approvalModeDefault" type="checkbox" />
+                  <span>Save as default for this agent</span>
+                </label>
+                <p id="approvalModeLocked" class="dialog-note" hidden>Managed by your organization. Narrower scopes cannot override it.</p>
+              </div>
+            </div>
+            <span id="composerHint">Enter to send</span>
+          </div>
         </div>
       </div>
     </main>
@@ -786,7 +826,6 @@
           <label class="field"><span>Headers</span><textarea id="mcpHeaders" rows="3" placeholder="X-API-Key: value"></textarea></label>
           <p class="field-hint">One header per line. Authorization is managed automatically for OAuth.</p>
         </details>
-        <label class="check-row"><input id="mcpRequiresApproval" type="checkbox" /> Require approval before calling tools</label>
         <label class="check-row"><input id="mcpRisk" type="checkbox" /> I understand custom MCP servers can access or change data and should only be connected from trusted sources.</label>
         <div id="mcpConnectionStatus" class="invite-status" role="status" aria-live="polite"></div>
       </div>
@@ -820,6 +859,68 @@
         <button id="mcpDetailDelete" class="btn danger" type="button">Delete</button>
       </div>
       <div id="mcpDetailStatusMessage" class="invite-status" role="status" aria-live="polite"></div>
+    </div>
+  </dialog>
+
+  <dialog id="approvalsDialog" class="dialog approvals-dialog">
+    <div class="dialog-head">
+      <h2>Approvals</h2>
+      <button id="approvalsClose" class="icon-button" type="button" aria-label="Close approvals">×</button>
+    </div>
+    <div class="approvals-tabs">
+      <button id="approvalsTabPending" class="approvals-tab active" type="button" data-approvals-tab="pending">Pending</button>
+      <button id="approvalsTabHistory" class="approvals-tab" type="button" data-approvals-tab="history">History</button>
+    </div>
+    <div class="dialog-body">
+      <div id="approvalsToolbar" class="approvals-toolbar">
+        <label class="check-row"><input id="approvalsSelectAll" type="checkbox" /> <span>Select all</span></label>
+        <div class="approvals-filters">
+          <select id="approvalsRiskFilter" aria-label="Filter by risk">
+            <option value="">All risk</option>
+            <option value="read">Read</option>
+            <option value="write">Write</option>
+            <option value="destructive">Destructive</option>
+            <option value="external">External</option>
+            <option value="financial">Financial</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button id="approvalsExport" class="btn secondary" type="button">Export CSV</button>
+          <button id="approvalsRevokeAll" class="btn danger" type="button">Revoke all</button>
+        </div>
+        <div class="dialog-actions">
+          <button id="approvalsApproveSelected" class="btn primary" type="button" disabled>Approve selected</button>
+          <button id="approvalsDenySelected" class="btn secondary" type="button" disabled>Deny selected</button>
+        </div>
+      </div>
+      <div id="approvalsList" class="approvals-list"></div>
+    </div>
+    <div class="dialog-foot">
+      <p id="approvalsStatus" class="dialog-note"></p>
+      <div class="dialog-actions">
+        <button id="approvalsDone" class="btn secondary" type="button">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="customPolicyDialog" class="dialog small-dialog">
+    <div class="dialog-head">
+      <h2>Custom approval rules</h2>
+      <button id="customPolicyClose" class="icon-button" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="dialog-body">
+      <p class="dialog-note">Rules use the shape <code>{"id":"...","match":{"tool":"mcp_linear__delete_*"},"action":"ask"}</code>. Deny always wins.</p>
+      <label class="field">
+        <span>Rules (JSON array)</span>
+        <textarea id="customPolicyRules" rows="8" spellcheck="false"></textarea>
+      </label>
+      <p id="customPolicyStatus" class="form-error"></p>
+    </div>
+    <div class="dialog-foot">
+      <p class="dialog-note">Applies to this conversation. Save as default to reuse it for the agent.</p>
+      <div class="dialog-actions">
+        <button id="customPolicyCancel" class="btn secondary" type="button">Cancel</button>
+        <button id="customPolicySave" class="btn primary" type="button">Save custom mode</button>
+      </div>
     </div>
   </dialog>
 

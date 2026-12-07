@@ -182,7 +182,7 @@ describe("engine task session port", () => {
         JSON.stringify({
           status: "Waiting",
           runId: "child-run-1",
-          pendingApproval: { opId: "approval-1" },
+          pendingApprovals: [{ opId: "approval-1" }],
           counters: {
             turns: 1,
             toolCalls: 0,

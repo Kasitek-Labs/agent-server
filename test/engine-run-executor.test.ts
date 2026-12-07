@@ -11,7 +11,7 @@ describe("EngineRunExecutor", () => {
       async resolveWait(...args: unknown[]) { calls.push({ op: "resolveWait", args }); return {}; },
     };
     const db = {
-      async one() { return { pending_approval: { opId: "approval-op-1" } }; },
+      async one() { return { pending_approvals: [{ opId: "approval-op-1" }] }; },
     };
     const executor = new EngineRunExecutor(client, db);
     await executor.executeRun("run-1");
@@ -31,7 +31,7 @@ describe("EngineRunExecutor", () => {
       async cancel() { return {}; },
       async resolveWait() { return {}; },
     };
-    const db = { async one() { return { pending_approval: null }; } };
+    const db = { async one() { return { pending_approvals: [] }; } };
     const executor = new EngineRunExecutor(client, db);
     await expect(executor.resumeRun("run-1", { approved: true })).rejects.toThrow(/no pending approval/);
   });

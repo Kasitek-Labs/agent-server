@@ -216,8 +216,8 @@ export class McpConnectionService {
       ...(scope ? { scope } : {}),
       ...(input.clientId ? { clientId: input.clientId.trim() } : {}),
       ...(entry ? { registration: entry.registration } : {}),
-      ...(input.requiresApproval ? { requiresApproval: true } : {}),
       ...(input.includeTools?.length ? { includeTools: input.includeTools } : {}),
+      ...(input.risk ? { risk: input.risk } : {}),
       ...(Object.keys(headers).length > 0 ? { headerNames: Object.keys(headers) } : {}),
     };
     const id = randomUUID();
@@ -261,13 +261,13 @@ export class McpConnectionService {
       if (existing) throw new McpError("MCP_NAME_TAKEN", "A connection with that name already exists", 409);
     }
     const authConfig = asAuthConfig(row.auth_config);
-    if (patch.requiresApproval !== undefined) {
-      if (patch.requiresApproval) authConfig.requiresApproval = true;
-      else delete authConfig.requiresApproval;
-    }
     if (patch.includeTools !== undefined) {
       if (patch.includeTools.length > 0) authConfig.includeTools = patch.includeTools;
       else delete authConfig.includeTools;
+    }
+    if (patch.risk !== undefined) {
+      if (patch.risk) authConfig.risk = patch.risk;
+      else delete authConfig.risk;
     }
     await this.db.query(
       `update mcp_connections
@@ -692,20 +692,20 @@ export class McpConnectionService {
     const includeTools = Array.isArray(authConfig.includeTools)
       ? authConfig.includeTools.filter((item): item is string => typeof item === "string")
       : undefined;
-    const requiresApproval = authConfig.requiresApproval === true;
+    const risk = typeof authConfig.risk === "string" ? authConfig.risk : undefined;
     const slug = connectionSlug(connection.name);
     const toolName = await this.uniqueToolName(tenantId, `mcp_${slug}`, connection.id);
     const prefix = `${toolName}__`;
     const toolConfig: JsonObject = {
       description: connection.description ?? connection.name,
       displayName: connection.name,
+      ...(risk ? { risk } : {}),
       mcp: {
         connectionId: connection.id,
         serverUrl: connection.server_url,
         transport: connection.transport,
         prefix,
         ...(includeTools?.length ? { includeTools } : {}),
-        ...(requiresApproval ? { requiresApproval: true } : {}),
       },
     };
     const configHash = hashToolConfig(EMPTY_SCHEMA, toolConfig);

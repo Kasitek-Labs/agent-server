@@ -31,9 +31,9 @@ export class ApprovalDispatcher {
 
   async reclaimStale(): Promise<number> {
     const rows = await this.db.query<{ id: string }>(
-      `update approval_outbox
+      `update approval_dispatch
        set status = 'pending', updated_at = now(), available_at = now()
-       where status = 'running' and updated_at < now() - interval '5 minutes'
+       where status = 'dispatching' and updated_at < now() - interval '5 minutes'
        returning id`,
     );
     return rows.length;
@@ -46,22 +46,22 @@ export class ApprovalDispatcher {
       id: string;
       tenant_id: string;
       run_id: string;
-      op_id: string;
+      request_id: string;
       decision: { approved?: boolean; reason?: string };
       attempts: number;
     }>(
       `with ready as (
-         select id from approval_outbox
+         select id from approval_dispatch
          where status = 'pending' and available_at <= now()
          order by id asc
          for update skip locked
          limit 1
        )
-       update approval_outbox a
-       set status = 'running', attempts = a.attempts + 1, updated_at = now()
+       update approval_dispatch a
+       set status = 'dispatching', attempts = a.attempts + 1, updated_at = now()
        from ready
        where a.id = ready.id
-       returning a.id, a.tenant_id, a.run_id, a.op_id, a.decision, a.attempts`,
+       returning a.id, a.tenant_id, a.run_id, a.request_id, a.decision, a.attempts`,
     );
     if (!row) return false;
 
@@ -92,16 +92,16 @@ export class ApprovalDispatcher {
          select tenant_id, id, conversation_id, 'run.approval_resolved',
                 jsonb_build_object('opId', $2::text, 'approved', $3::boolean)
          from runs where id = $1`,
-        [row.run_id, row.op_id, Boolean(row.decision.approved)],
+        [row.run_id, row.request_id, Boolean(row.decision.approved)],
       );
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (row.attempts >= this.maxAttempts) {
         await this.db.query(
-          `update approval_outbox
+          `update approval_dispatch
            set status = 'failed', last_error = $2, updated_at = now()
-           where id = $1 and status = 'running'`,
+           where id = $1 and status = 'dispatching'`,
           [row.id, message],
         );
         await this.db.query(
@@ -115,11 +115,11 @@ export class ApprovalDispatcher {
         );
       } else {
         await this.db.query(
-          `update approval_outbox
+          `update approval_dispatch
            set status = 'pending', last_error = $2,
                available_at = now() + ($3::text || ' seconds')::interval,
                updated_at = now()
-           where id = $1 and status = 'running'`,
+           where id = $1 and status = 'dispatching'`,
           [row.id, message, Math.min(row.attempts, 30)],
         );
       }
@@ -129,8 +129,8 @@ export class ApprovalDispatcher {
 
   private async markDone(id: string, note?: string): Promise<void> {
     await this.db.query(
-      `update approval_outbox
-       set status = 'done', last_error = $2, updated_at = now()
+      `update approval_dispatch
+       set status = 'delivered', last_error = $2, updated_at = now()
        where id = $1`,
       [id, note ?? null],
     );

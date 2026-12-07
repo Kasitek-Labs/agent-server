@@ -46,7 +46,6 @@ function migrateToolConfig(
     transport,
     ...(typeof mcp.prefix === "string" ? { prefix: mcp.prefix } : {}),
     ...(Array.isArray(mcp.includeTools) ? { includeTools: mcp.includeTools } : {}),
-    ...(typeof mcp.requiresApproval === "boolean" ? { requiresApproval: mcp.requiresApproval } : {}),
   };
   return {
     ...toolConfig,
@@ -91,7 +90,6 @@ export async function backfillLegacyMcpTools(
     const authConfig: JsonObject = {
       ...(typeof mcp.scope === "string" ? { scope: mcp.scope } : {}),
       ...(Array.isArray(mcp.includeTools) ? { includeTools: mcp.includeTools } : {}),
-      ...(mcp.requiresApproval === true ? { requiresApproval: true } : {}),
       ...(headerEntries.length > 0 ? { headerNames: headerEntries.map(([key]) => key) } : {}),
       ...(typeof mcp.prefix === "string" ? { prefix: mcp.prefix } : {}),
     };

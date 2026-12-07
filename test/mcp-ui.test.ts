@@ -239,13 +239,18 @@ describe("MCP tools UI", () => {
         [connection!.id, "tenant-a"],
       );
       expect(tool).toBeTruthy();
-      const agent = await db.one<{ config: { toolIds?: string[] } }>(
-        `select av.config from agent_versions av
-         join agents a on a.id = av.agent_id
-         where a.tenant_id = $1 and a.name = 'ui-mcp-agent'
-         order by av.version desc limit 1`,
-        ["tenant-a"],
-      );
+      let agent: { config: { toolIds?: string[] } } | undefined;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        agent = await db.one<{ config: { toolIds?: string[] } }>(
+          `select av.config from agent_versions av
+           join agents a on a.id = av.agent_id
+           where a.tenant_id = $1 and a.name = 'ui-mcp-agent'
+           order by av.version desc limit 1`,
+          ["tenant-a"],
+        );
+        if (agent?.config.toolIds?.length) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       expect(agent?.config.toolIds).toEqual([tool!.id]);
 
       const blocked = await app.inject({

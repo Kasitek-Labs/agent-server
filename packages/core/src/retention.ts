@@ -50,9 +50,9 @@ async function applyRetention(q: Queryable, days: number): Promise<RetentionCoun
     [interval],
   );
   const approvals = await q.query<{ id: string }>(
-    `delete from run_approvals x
+    `delete from approval_requests x
      where created_at < now() - $1::interval
-       and status in ('approved', 'denied', 'cancelled')
+       and status in ('approved', 'denied', 'cancelled', 'expired')
        and ${notHeld}
      returning id`,
     [interval],
@@ -164,7 +164,15 @@ export async function retentionForTenant(
       [tenantId, ids],
     );
     await tx.query(
-      `delete from run_approvals where tenant_id = $1 and run_id = any($2::text[])`,
+      `delete from approval_requests where tenant_id = $1 and run_id = any($2::text[])`,
+      [tenantId, ids],
+    );
+    await tx.query(
+      `delete from approval_decisions where tenant_id = $1 and run_id = any($2::text[])`,
+      [tenantId, ids],
+    );
+    await tx.query(
+      `delete from approval_dispatch where tenant_id = $1 and run_id = any($2::text[])`,
       [tenantId, ids],
     );
     await tx.query(

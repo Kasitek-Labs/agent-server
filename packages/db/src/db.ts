@@ -62,7 +62,7 @@ export async function resetDatabase(db: Database): Promise<void> {
       knowledge_upload_parts, knowledge_upload_sessions, knowledge_chunks,
       knowledge_document_versions, knowledge_documents, agent_knowledge_bases, knowledge_bases,
       rate_limit_windows, tenant_quotas, ui_sessions, tool_effects, run_idempotency, outbox_jobs, session_state, session_messages, sessions,
-      approval_outbox, run_approvals, engine_run_events, run_events, runs, conversation_routes, messages,
+      approval_dispatch, approval_decisions, approval_requests, approval_policies, engine_run_events, run_events, runs, conversation_routes, messages,
       conversations, agent_version_tools, tool_versions, tools, deployments,
       agent_versions, agents, api_keys, principals, tenants
     restart identity cascade
