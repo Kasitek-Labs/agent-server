@@ -611,6 +611,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   };
 
   // First-party OAuth bridge for local evaluation clients.
+  const oauthTokenScopes = new Map<string, Set<string>>();
+  const requiredOAuthScope = (method: string, rawUrl: string): string | undefined => {
+    const path = new URL(rawUrl, "http://local").pathname;
+    if (path === "/v1/auth/me") return undefined;
+    if (path.startsWith("/v1/agents")) return method === "GET" ? "agents:read" : "agents:write";
+    if (path.startsWith("/v1/tools")) return method === "GET" ? "tools:read" : "tools:write";
+    if (path.startsWith("/v1/knowledge")) return method === "GET" ? "knowledge:read" : "knowledge:write";
+    if (path.startsWith("/v1/mcp")) return method === "GET" ? "tools:read" : "tools:write";
+    if (path.startsWith("/v1/sessions") || path.startsWith("/v1/runs")) return method === "GET" ? "runs:read" : "sessions:write";
+    if (path.startsWith("/v1/approvals")) return "approvals:write";
+    return undefined;
+  };
   const oauthCodes = new Map<string, {
     tenantId: string;
     principalId: string;
@@ -652,16 +664,16 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
   })();`;
   const oauthStyles = `body{font:15px/1.45 Inter,Arial,sans-serif;color:#172b39;background:#f4f6f7;margin:0}main{max-width:560px;margin:8vh auto;background:#fff;border:1px solid #d9e1e5;border-radius:10px;padding:28px}h1{font-size:24px;margin:0 0 6px}p{color:#536773}label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#536773;margin-top:16px}input{width:100%;box-sizing:border-box;margin-top:5px;padding:9px 10px;border:1px solid #c4d0d7;border-radius:5px;font:inherit}button{margin-top:20px;padding:10px 14px;border:0;border-radius:5px;background:#245f88;color:#fff;font:inherit;cursor:pointer}.secondary{background:transparent;color:#245f88;border:1px solid #c4d0d7;margin-left:8px}.error{color:#a12b1c}.scope{font-family:monospace;font-size:12px;background:#f4f6f7;padding:2px 5px;border-radius:4px}.note{font-size:12px;color:#536773}`;
 
-  app.get("/oauth/styles.css", async (_request, reply) => {
+  app.get("/ui/oauth/styles.css", async (_request, reply) => {
     reply.type("text/css; charset=utf-8");
     return oauthStyles;
   });
-  app.get("/oauth/login.js", async (_request, reply) => {
+  app.get("/ui/oauth/login.js", async (_request, reply) => {
     reply.type("application/javascript; charset=utf-8");
     return oauthLoginScript;
   });
 
-  app.get("/oauth/authorize", async (request, reply) => {
+  app.get("/ui/oauth/authorize", async (request, reply) => {
     applyUiSecurityHeaders(reply);
     const query = request.query as Record<string, string | undefined>;
     const redirectUri = query.redirect_uri ?? "";
@@ -679,13 +691,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const session = token ? await uiSessions.verify(token) : undefined;
     if (!session) {
       reply.type("text/html; charset=utf-8");
-      return `<!doctype html><html><head><meta charset="utf-8"><title>Authorize KasiTek Evals</title><link rel="stylesheet" href="/oauth/styles.css"></head><body><main><h1>Connect KasiTek Evals</h1><p>Sign in to authorize KasiTek Evals to create and run eval agents in this workspace.</p><form id="oauth-login-form"><label>Email<input id="oauth-email" type="email" autocomplete="username"></label><label>Password<input id="oauth-password" type="password" autocomplete="current-password"></label><button type="submit">Sign in</button><p class="error" id="oauth-login-error"></p><p class="note">Or use an API key</p><label>API key<input id="oauth-api-key" type="password"></label></form><script src="/oauth/login.js" defer></script></main></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"><title>Authorize KasiTek Evals</title><link rel="stylesheet" href="/ui/oauth/styles.css"></head><body><main><h1>Connect KasiTek Evals</h1><p>Sign in to authorize KasiTek Evals to create and run eval agents in this workspace.</p><form id="oauth-login-form"><label>Email<input id="oauth-email" type="email" autocomplete="username"></label><label>Password<input id="oauth-password" type="password" autocomplete="current-password"></label><button type="submit">Sign in</button><p class="error" id="oauth-login-error"></p><p class="note">Or use an API key</p><label>API key<input id="oauth-api-key" type="password"></label></form><script src="/ui/oauth/login.js" defer></script></main></body></html>`;
     }
     if (query.consent !== "1") {
       reply.type("text/html; charset=utf-8");
       const scopes = String(query.scope ?? "").split(/\s+/).filter(Boolean);
       const params = new URLSearchParams({ ...query, consent: "1" } as Record<string, string>);
-      return `<!doctype html><html><head><meta charset="utf-8"><title>Authorize KasiTek Evals</title><link rel="stylesheet" href="/oauth/styles.css"></head><body><main><h1>Authorize KasiTek Evals</h1><p>Signed in as <strong>${String(session.principalId).replace(/</g, "&lt;")}</strong> in tenant <strong>${String(session.tenantId).replace(/</g, "&lt;")}</strong>.</p><p>This will allow the evaluation harness to:</p><p>${scopes.map((scope) => `<span class="scope">${scope.replace(/</g, "&lt;")}</span>`).join(" ")}</p><p class="note">The harness will create eval agents, tools, and knowledge bases in this tenant.</p><a href="/oauth/authorize?${params.toString()}"><button>Authorize</button></a><a class="secondary" href="/ui"><button class="secondary">Cancel</button></a></main></body></html>`;
+      return `<!doctype html><html><head><meta charset="utf-8"><title>Authorize KasiTek Evals</title><link rel="stylesheet" href="/ui/oauth/styles.css"></head><body><main><h1>Authorize KasiTek Evals</h1><p>Signed in as <strong>${String(session.principalId).replace(/</g, "&lt;")}</strong> in tenant <strong>${String(session.tenantId).replace(/</g, "&lt;")}</strong>.</p><p>This will allow the evaluation harness to:</p><p>${scopes.map((scope) => `<span class="scope">${scope.replace(/</g, "&lt;")}</span>`).join(" ")}</p><p class="note">The harness will create eval agents, tools, and knowledge bases in this tenant.</p><a href="/ui/oauth/authorize?${params.toString()}"><button>Authorize</button></a><a class="secondary" href="/ui"><button class="secondary">Cancel</button></a></main></body></html>`;
     }
     const code = randomUUID().replace(/-/g, "");
     const scopes = String(query.scope ?? "").split(/\s+/).filter((scope) => oauthScopes.has(scope));
@@ -720,11 +732,13 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (challenge !== grant.challenge) return reply.code(400).send({ error: "invalid_grant" });
     oauthCodes.delete(code);
     const raw = `sk_eval_${randomUUID().replace(/-/g, "")}${randomUUID().replace(/-/g, "")}`;
+    const tokenHash = hashApiKey(raw);
+    oauthTokenScopes.set(tokenHash, new Set(grant.scopes));
     const expiresAt = new Date(Date.now() + 30 * 24 * 3600_000);
     await deps.db.query(
       `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
        values ($1, $2, $3, $4, $5)`,
-      [hashApiKey(raw), grant.tenantId, grant.principalId, "oauth:kasitek-evals", expiresAt],
+      [tokenHash, grant.tenantId, grant.principalId, "oauth:kasitek-evals", expiresAt],
     );
     reply.header("cache-control", "no-store");
     return {
@@ -740,7 +754,9 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     if (header?.startsWith("Bearer ")) {
       const key = header.slice("Bearer ".length).trim();
       if (key) {
-        await deps.db.query(`update api_keys set revoked_at = now() where key_hash = $1 and label = 'oauth:kasitek-evals'`, [hashApiKey(key)]);
+        const keyHash = hashApiKey(key);
+        oauthTokenScopes.delete(keyHash);
+        await deps.db.query(`update api_keys set revoked_at = now() where key_hash = $1 and label = 'oauth:kasitek-evals'`, [keyHash]);
       }
     }
     return { revoked: true };
