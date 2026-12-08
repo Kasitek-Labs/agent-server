@@ -12,7 +12,7 @@ Server-owned Postgres stores implement `AgentSessionStore` and `ConversationStor
 
 - `inline`: API accepts the run and executes it in the API process.
 - `queue`: API writes a run and outbox job; `worker-main.ts` claims jobs with `FOR UPDATE SKIP LOCKED`.
-- `engine`: API submits the run to `kasitek-execution-engine`; an engine worker leases it and journals steps through `EngineRunSession`.
+- `engine`: API submits the run to `execution-engine`; an engine worker leases it and journals steps through `EngineRunSession`.
 
 ## Run states
 

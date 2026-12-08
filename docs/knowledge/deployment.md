@@ -84,7 +84,7 @@ spec:
     spec:
       containers:
         - name: knowledge-worker
-          image: ghcr.io/example/kasitek-agent-server:latest
+          image: ghcr.io/example/agent-server:latest
           command: ["node", "dist/apps/worker/src/knowledge-worker-main.js"]
           envFrom:
             - secretRef: { name: kasitek-secrets }
@@ -113,7 +113,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: ghcr.io/example/kasitek-agent-server:latest
+          image: ghcr.io/example/agent-server:latest
           command: ["node", "dist/apps/api/src/api-main.js"]
           ports: [{ containerPort: 3100 }]
           envFrom:

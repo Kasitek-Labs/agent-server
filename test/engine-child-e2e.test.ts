@@ -19,7 +19,7 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required for engine child e2e
 const engineBinary = join(
   process.cwd(),
   "..",
-  "kasitek-execution-engine",
+  "execution-engine",
   "target",
   "debug",
   "kasitek-engine-server",

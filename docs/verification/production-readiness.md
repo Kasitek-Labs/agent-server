@@ -26,7 +26,7 @@
 
 ```bash
 pnpm lint && pnpm typecheck && pnpm build && pnpm test
-(cd ../kasitek-execution-engine && cargo test -p engine-server)
+(cd ../execution-engine && cargo test -p engine-server)
 EXECUTION_MODE=engine ./scripts/compose-smoke.sh
 pnpm smoke:load
 DATABASE_URL=... PG_DUMP=/usr/lib/postgresql/17/bin/pg_dump pnpm backup:check

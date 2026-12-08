@@ -1,7 +1,7 @@
 FROM rust:1.91-bookworm AS build
 WORKDIR /src
-COPY kasitek-execution-engine/Cargo.toml kasitek-execution-engine/Cargo.lock ./
-COPY kasitek-execution-engine/crates ./crates
+COPY execution-engine/Cargo.toml execution-engine/Cargo.lock ./
+COPY execution-engine/crates ./crates
 RUN cargo build --release -p engine-server
 
 FROM debian:bookworm-slim
