@@ -88,8 +88,8 @@ export class ApprovalDispatcher {
       await client.resolveWait(row.run_id, waitId, resolution as unknown as JsonValue);
       await this.markDone(row.id);
       await this.db.query(
-        `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-         select tenant_id, id, conversation_id, 'run.approval_resolved',
+        `insert into run_events(tenant_id, run_id, session_id, type, data)
+         select tenant_id, id, session_id, 'run.approval_resolved',
                 jsonb_build_object('opId', $2::text, 'approved', $3::boolean)
          from runs where id = $1`,
         [row.run_id, row.request_id, Boolean(row.decision.approved)],

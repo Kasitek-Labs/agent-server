@@ -94,7 +94,7 @@ All routes require `Authorization: Bearer <api-key>`.
 | POST | `/v1/agents/{id}/knowledge-bases` | Attach a knowledge base |
 | DELETE | `/v1/agents/{id}/knowledge-bases/{kbId}` | Detach a knowledge base |
 | GET | `/v1/runs/{id}/activity` | Activity for a run |
-| GET | `/v1/conversations/{id}/activity` | Activity for a conversation |
+| GET | `/v1/sessions/{id}/activity` | Activity for a session tree |
 | GET | `/v1/activity` | Cross-run activity query |
 | GET | `/v1/activity/stream` | Unified activity SSE stream |
 | POST | `/v1/knowledge/webhooks` | Create a durable webhook |

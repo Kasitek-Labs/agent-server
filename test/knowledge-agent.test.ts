@@ -123,11 +123,11 @@ describe("agent knowledge integration", () => {
     expect(agent.status).toBe(200);
     const deployment = await request("POST", `/v1/agents/${agent.body.id}/deploy`, {});
     expect(deployment.status).toBe(200);
-    const conversation = await request("POST", "/v1/conversations", {
+    const conversation = await request("POST", "/v1/sessions", {
       deploymentId: deployment.body.id,
     });
     expect(conversation.status).toBe(200);
-    const sent = await request("POST", `/v1/conversations/${conversation.body.id}/messages`, {
+    const sent = await request("POST", `/v1/sessions/${conversation.body.id}/messages`, {
       content: "How long do I have to request a refund?",
     });
     expect(sent.status).toBe(200);
@@ -197,10 +197,10 @@ describe("agent knowledge integration", () => {
     });
     expect(agent.status).toBe(200);
     const deployment = await request("POST", `/v1/agents/${agent.body.id}/deploy`, {});
-    const conversation = await request("POST", "/v1/conversations", {
+    const conversation = await request("POST", "/v1/sessions", {
       deploymentId: deployment.body.id,
     });
-    const sent = await request("POST", `/v1/conversations/${conversation.body.id}/messages`, {
+    const sent = await request("POST", `/v1/sessions/${conversation.body.id}/messages`, {
       content: "How long do refunds take?",
     });
     expect(sent.status).toBe(200);

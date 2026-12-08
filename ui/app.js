@@ -4,6 +4,7 @@ const state = {
   session: null,
   agents: [],
   conversations: [],
+  agentChatSearch: "",
   tools: [],
   agent: null,
   agentDetail: null,
@@ -12,6 +13,10 @@ const state = {
   messages: [],
   run: null,
   runId: null,
+  contextUsage: null,
+  lastCompaction: null,
+  assistantDraft: null,
+  runStream: null,
   activity: null,
   oldestSequence: null,
   pollTimer: null,
@@ -43,6 +48,7 @@ const state = {
   mcpTab: "catalogue",
   mcpSearch: "",
   mcpDetailId: null,
+  mcpDetailConnection: null,
   mcpDialogCatalogueId: null,
   mcpDialogConnectionId: null,
   mcpIconData: null,
@@ -54,6 +60,9 @@ const state = {
   approvalsCache: [],
   approvalsSelected: new Set(),
   approvalsRisk: "",
+  webSearchView: null,
+  webSearchConnectProvider: null,
+  webSearchConnectContext: "tools",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -169,6 +178,8 @@ function signOutLocally() {
   state.csrfToken = "";
   state.session = null;
   stopPolling();
+  stopRunStream();
+  state.assistantDraft = null;
   $("auth").hidden = false;
   $("app").hidden = true;
 }
@@ -333,12 +344,12 @@ async function logout() {
 }
 
 async function bootWorkspace() {
-  await Promise.all([loadAgents(), loadTools(), loadConversations()]);
+  await Promise.all([loadAgents(), loadTools()]);
   await loadMcp().catch(() => undefined);
   await loadProvider().catch(() => undefined);
   await loadModels().catch(() => undefined);
   const params = new URLSearchParams(location.search);
-  const requestedConversation = params.get("conversation");
+  const requestedConversation = params.get("session") ?? params.get("conversation");
   if (requestedConversation) {
     try {
       await selectConversation(requestedConversation);
@@ -347,11 +358,13 @@ async function bootWorkspace() {
       // fall through to the normal selection
     }
   }
+  const requestedAgent = params.get("agent");
+  if (requestedAgent && state.agents.some((agent) => agent.id === requestedAgent)) {
+    await selectAgent(requestedAgent);
+    return;
+  }
   if (state.agents.length > 0) {
-    const active = state.conversation?.active_agent_id
-      ? state.agents.find((agent) => agent.id === state.conversation.active_agent_id)
-      : state.agents[0];
-    await selectAgent(active.id, { loadRecent: true });
+    await selectAgent(state.agents[0].id);
   } else {
     openAgentDialog("create");
   }
@@ -368,10 +381,58 @@ async function loadTools() {
   state.tools = payload.tools || [];
 }
 
-async function loadConversations() {
-  const payload = await api("GET", "/v1/conversations?limit=50");
-  state.conversations = payload.conversations || [];
+async function loadConversations(agentId = state.agent?.id) {
+  if (!agentId) {
+    state.conversations = [];
+    renderConversations();
+    return;
+  }
+  const payload = await api(
+    "GET",
+    `/v1/sessions?limit=100&agentId=${encodeURIComponent(agentId)}`,
+  );
+  state.conversations = payload.sessions || [];
+  if (state.conversation) {
+    const current = state.conversations.find((item) => item.id === state.conversation.id);
+    if (current?.title && state.conversation.title !== current.title) {
+      state.conversation.title = current.title;
+      renderHeaderTitle();
+    }
+  }
   renderConversations();
+}
+
+function chatTitle(conversation) {
+  return initial(
+    conversation?.title || conversation?.first_message || conversation?.last_message,
+    "New chat",
+  ).slice(0, 80);
+}
+
+function chatPreview(conversation) {
+  const text = String(conversation?.last_message || "").replace(/\s+/g, " ").trim();
+  if (!text) return "No messages yet";
+  return text.length > 110 ? `${text.slice(0, 107)}...` : text;
+}
+
+function chatGroupLabel(value) {
+  const timestamp = new Date(value || 0).getTime();
+  if (Number.isNaN(timestamp)) return "Older";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  if (timestamp >= startOfToday) return "Today";
+  if (timestamp >= startOfYesterday) return "Yesterday";
+  return "Older";
+}
+
+function chatStatus(conversation) {
+  const status = conversation?.latest_run_status;
+  if (!status) return null;
+  if (ACTIVE_RUN.includes(status)) return { label: "Working", className: "working" };
+  if (WAITING_RUN.includes(status)) return { label: "Waiting", className: "waiting" };
+  if (status === "failed") return { label: "Failed", className: "failed" };
+  return null;
 }
 
 function renderAgents() {
@@ -385,6 +446,8 @@ function renderAgents() {
     return;
   }
   for (const agent of state.agents) {
+    const group = document.createElement("div");
+    group.className = "agent-group";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-item" + (state.agent?.id === agent.id ? " active" : "");
@@ -401,40 +464,147 @@ function renderAgents() {
       button.appendChild(meta);
     }
     button.addEventListener("click", () => {
-      selectAgent(agent.id, { loadRecent: true }).catch((error) => toast(error.message));
+      selectAgent(agent.id).catch((error) => toast(error.message));
     });
-    list.appendChild(button);
+    group.appendChild(button);
+
+    if (state.agent?.id === agent.id) {
+      const nested = document.createElement("div");
+      nested.className = "agent-chats";
+      if (state.conversations.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "agent-chat-empty";
+        empty.textContent = "No chats yet";
+        nested.appendChild(empty);
+      } else {
+        for (const conversation of state.conversations.slice(0, 6)) {
+          const chat = document.createElement("button");
+          chat.type = "button";
+          chat.className =
+            "agent-chat-item" +
+            (state.conversation?.id === conversation.id ? " active" : "");
+          chat.dataset.conversationId = conversation.id;
+          chat.title = `${chatTitle(conversation)} · ${relativeTime(conversation.last_message_at || conversation.updated_at)}`;
+          chat.textContent = chatTitle(conversation);
+          chat.addEventListener("click", () => {
+            selectConversation(conversation.id).catch((error) => toast(error.message));
+          });
+          nested.appendChild(chat);
+        }
+        if (state.conversations.length > 6) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.className = "agent-chat-more";
+          more.textContent = `View all ${state.conversations.length} chats`;
+          more.addEventListener("click", () => showAgentHome());
+          nested.appendChild(more);
+        }
+      }
+      group.appendChild(nested);
+    }
+    list.appendChild(group);
+  }
+}
+
+function renderAgentHome() {
+  const host = $("agentHomeList");
+  if (!host) return;
+  host.innerHTML = "";
+  const agent = state.agent;
+  $("agentHomeSub").textContent = agent
+    ? `Chats with ${agent.name}${agent.model ? ` · ${agent.model}` : ""}`
+    : "";
+  if (!agent) return;
+  const query = state.agentChatSearch.trim().toLowerCase();
+  const conversations = state.conversations.filter((conversation) => {
+    if (!query) return true;
+    return `${chatTitle(conversation)} ${chatPreview(conversation)}`
+      .toLowerCase()
+      .includes(query);
+  });
+  if (conversations.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "agent-home-empty";
+    const strong = document.createElement("strong");
+    strong.textContent = query ? "No matching chats" : `No chats with ${agent.name} yet`;
+    const text = document.createElement("span");
+    text.textContent = query
+      ? "Try a different search."
+      : "Start one and it will appear here.";
+    empty.appendChild(strong);
+    empty.appendChild(text);
+    host.appendChild(empty);
+    return;
+  }
+  const groups = new Map();
+  for (const conversation of conversations) {
+    const label = chatGroupLabel(
+      conversation.last_message_at || conversation.updated_at || conversation.created_at,
+    );
+    const items = groups.get(label) || [];
+    items.push(conversation);
+    groups.set(label, items);
+  }
+  for (const label of ["Today", "Yesterday", "Older"]) {
+    const items = groups.get(label);
+    if (!items || items.length === 0) continue;
+    const section = document.createElement("div");
+    section.className = "agent-chat-group";
+    const heading = document.createElement("div");
+    heading.className = "agent-chat-group-label";
+    heading.textContent = label;
+    section.appendChild(heading);
+    for (const conversation of items) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className =
+        "agent-chat-row" + (state.conversation?.id === conversation.id ? " active" : "");
+      row.dataset.conversationId = conversation.id;
+      const main = document.createElement("div");
+      main.style.minWidth = "0";
+      const title = document.createElement("div");
+      title.className = "agent-chat-title";
+      title.textContent = chatTitle(conversation);
+      const preview = document.createElement("div");
+      preview.className = "agent-chat-preview";
+      preview.textContent = chatPreview(conversation);
+      main.appendChild(title);
+      main.appendChild(preview);
+      const meta = document.createElement("div");
+      meta.className = "agent-chat-meta";
+      meta.textContent = relativeTime(conversation.last_message_at || conversation.updated_at);
+      const status = chatStatus(conversation);
+      if (status) {
+        const badge = document.createElement("div");
+        badge.className = `chat-status ${status.className}`;
+        badge.textContent = status.label;
+        meta.appendChild(badge);
+      }
+      row.appendChild(main);
+      row.appendChild(meta);
+      row.addEventListener("click", () => {
+        selectConversation(conversation.id).catch((error) => toast(error.message));
+      });
+      section.appendChild(row);
+    }
+    host.appendChild(section);
   }
 }
 
 function renderConversations() {
-  const list = $("conversationsList");
-  list.innerHTML = "";
-  if (state.conversations.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-list";
-    empty.textContent = "No chats yet.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const conversation of state.conversations) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "chat-item" + (state.conversation?.id === conversation.id ? " active" : "");
-    button.dataset.conversationId = conversation.id;
-    button.title = `${conversation.first_message || conversation.last_message || "New conversation"} · ${relativeTime(conversation.last_message_at || conversation.updated_at)}`;
-    const title = document.createElement("span");
-    title.className = "item-title";
-    title.textContent = initial(
-      conversation.first_message || conversation.last_message,
-      "New conversation",
-    ).slice(0, 64);
-    button.appendChild(title);
-    button.addEventListener("click", () => {
-      selectConversation(conversation.id).catch((error) => toast(error.message));
-    });
-    list.appendChild(button);
-  }
+  renderAgents();
+  renderAgentHome();
+}
+
+function renderHeaderTitle() {
+  const title = state.conversation
+    ? chatTitle(state.conversation)
+    : state.agent?.name || "No agent";
+  $("agentTitle").textContent = title;
+  $("agentTitle").title = state.agent
+    ? `${state.agent.name}${state.conversation ? ` · ${title}` : ""}`
+    : "";
+  $("backToChats").hidden = !state.conversation;
 }
 
 async function loadAgentDetail(agentId) {
@@ -442,10 +612,10 @@ async function loadAgentDetail(agentId) {
   state.agent = detail.agent;
   state.agentDetail = detail;
   state.deploymentId = detail.deployments?.[0]?.id ?? null;
-  $("agentTitle").textContent = state.agent.name;
   if (!state.conversation || state.conversation.active_agent_id !== agentId) {
     state.chatModel = agentDefaultModel();
   }
+  renderHeaderTitle();
   renderChatModel();
   $("message").placeholder = `Message ${state.agent.name}...`;
   $("configureAgent").disabled = false;
@@ -454,52 +624,89 @@ async function loadAgentDetail(agentId) {
   return detail;
 }
 
-async function selectAgent(agentId, { loadRecent = false } = {}) {
-  await loadAgentDetail(agentId);
-  if (!loadRecent) return;
-  const conversation = state.conversations.find((item) => item.active_agent_id === agentId);
-  if (conversation) {
-    await selectConversation(conversation.id);
-  } else {
-    clearConversation();
-  }
-}
-
-function clearConversation() {
+function showAgentHome({ updateLocation = true } = {}) {
   state.conversation = null;
   state.messages = [];
   state.run = null;
   state.runId = null;
+  state.contextUsage = null;
+  state.lastCompaction = null;
+  state.assistantDraft = null;
   state.oldestSequence = null;
   state.chatModel = agentDefaultModel();
-  renderChatModel();
   stopPolling();
+  stopRunStream();
+  resetActivity();
+  renderChatModel();
+  $("agentHome").hidden = false;
+  $("chatScroll").hidden = true;
+  $("composerWrap").hidden = true;
+  $("inlineApprovals").hidden = true;
+  $("message").value = "";
+  autosize();
+  renderHeaderTitle();
   renderMessages();
   renderRun();
   renderConversations();
-  updateUrl(null);
+  if (updateLocation) updateUrl(null);
+}
+
+async function selectAgent(agentId) {
+  if (state.agent?.id !== agentId) state.conversations = [];
+  if (state.conversation && state.conversation.active_agent_id !== agentId) {
+    state.conversation = null;
+    state.messages = [];
+    state.run = null;
+    state.runId = null;
+    state.oldestSequence = null;
+    stopPolling();
+  }
+  await loadAgentDetail(agentId);
+  state.agentChatSearch = "";
+  if ($("agentChatSearch")) $("agentChatSearch").value = "";
+  await loadConversations(agentId);
+  // A chat may have been selected while the agent's chats were loading.
+  if (!state.conversation || state.conversation.active_agent_id !== agentId) {
+    showAgentHome();
+  }
 }
 
 async function selectConversation(conversationId, { updateLocation = true } = {}) {
-  const payload = await api("GET", `/v1/conversations/${conversationId}?limit=100`);
-  const activeAgentId = payload.conversation.active_agent_id;
-  if (!state.agent || state.agent.id !== activeAgentId) {
+  const payload = await api("GET", `/v1/sessions/${conversationId}?limit=100`);
+  const activeAgentId = payload.session.active_agent_id;
+  const agentChanged = !state.agent || state.agent.id !== activeAgentId;
+  if (agentChanged) {
+    state.conversation = null;
+    state.messages = [];
+    state.conversations = [];
     await loadAgentDetail(activeAgentId);
+    await loadConversations(activeAgentId);
+  } else if (state.conversations.length === 0) {
+    await loadConversations(activeAgentId);
   }
-  state.conversation = payload.conversation;
-  state.chatModel = payload.conversation.model || agentDefaultModel();
+  $("agentHome").hidden = true;
+  $("chatScroll").hidden = false;
+  $("composerWrap").hidden = false;
+  state.conversation = payload.session;
+  state.chatModel = payload.session.model || agentDefaultModel();
   renderChatModel();
   state.messages = payload.messages || [];
   state.oldestSequence = state.messages[0]?.sequence ?? null;
+  state.contextUsage = null;
+  state.lastCompaction = null;
+  state.assistantDraft = null;
   state.run = payload.latestRun ?? null;
   state.runId = state.run?.id ?? null;
+  renderHeaderTitle();
   renderMessages();
   renderRun();
   renderConversations();
   if (updateLocation) updateUrl(conversationId);
   if (state.run && !TERMINAL_RUN.includes(state.run.status)) {
+    startRunStream(state.runId);
     startPolling();
   } else {
+    stopRunStream();
     stopPolling();
   }
   if (state.runId) void startActivityStream(conversationId, state.runId);
@@ -524,6 +731,12 @@ function wrapUpLabel(reason) {
 function renderMessages({ scroll = false } = {}) {
   const transcript = $("transcript");
   transcript.innerHTML = "";
+  if (
+    state.assistantDraft?.messageId &&
+    state.messages.some((message) => message.id === state.assistantDraft.messageId)
+  ) {
+    state.assistantDraft = null;
+  }
   const messages = state.messages.filter((message) => {
     if (message.role === "assistant" && !String(message.content || "").trim()) return false;
     return true;
@@ -547,6 +760,35 @@ function renderMessages({ scroll = false } = {}) {
       body.textContent = String(message.content ?? "");
     }
     article.appendChild(body);
+    if (
+      message.role === "assistant" &&
+      Array.isArray(message.metadata?.sources) &&
+      message.metadata.sources.length > 0
+    ) {
+      const sources = document.createElement("div");
+      sources.className = "message-sources";
+      const label = document.createElement("div");
+      label.className = "message-sources-label";
+      label.textContent = "Sources";
+      sources.appendChild(label);
+      const list = document.createElement("ul");
+      const seen = new Set();
+      for (const source of message.metadata.sources) {
+        const url = typeof source?.url === "string" ? source.url : "";
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = typeof source?.title === "string" && source.title ? source.title : url;
+        item.appendChild(link);
+        list.appendChild(item);
+      }
+      sources.appendChild(list);
+      article.appendChild(sources);
+    }
     if (message.role === "assistant" && message.metadata?.wrapUpReason) {
       const note = document.createElement("div");
       note.className = "message-note";
@@ -560,7 +802,161 @@ function renderMessages({ scroll = false } = {}) {
     }
     transcript.appendChild(article);
   }
+  renderDraft();
   if (scroll) scrollToBottom();
+}
+
+function renderDraft() {
+  const transcript = $("transcript");
+  let article = transcript.querySelector("#assistantDraft");
+  const draft = state.assistantDraft;
+  if (!draft || !draft.text) {
+    article?.remove();
+    return;
+  }
+  if (!article) {
+    article = document.createElement("article");
+    article.id = "assistantDraft";
+    article.className = "message assistant message-draft";
+    const role = document.createElement("div");
+    role.className = "message-role";
+    role.textContent = state.agent?.name || "Assistant";
+    const body = document.createElement("div");
+    body.className = "message-body";
+    article.append(role, body);
+    transcript.appendChild(article);
+  }
+  const body = article.querySelector(".message-body");
+  if (body) body.textContent = draft.text;
+}
+
+function isNearChatBottom() {
+  const container = $("chatScroll");
+  return container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+}
+
+function stopRunStream() {
+  if (state.runStream) {
+    state.runStream.close();
+    state.runStream = null;
+  }
+}
+
+function startRunStream(runId) {
+  stopRunStream();
+  if (!runId) return;
+  const source = new window.EventSource(
+    `/ui/run-events/stream?runId=${encodeURIComponent(runId)}`,
+  );
+  state.runStream = source;
+  const parse = (message) => {
+    try {
+      const frame = JSON.parse(message.data);
+      return frame?.data && typeof frame.data === "object" ? frame.data : frame;
+    } catch {
+      return null;
+    }
+  };
+  source.addEventListener("message.started", (message) => {
+    const data = parse(message);
+    if (!data || data.runId !== runId) return;
+    state.assistantDraft = {
+      runId,
+      messageId: data.messageId,
+      text: "",
+    };
+    renderDraft();
+  });
+  source.addEventListener("text.delta", (message) => {
+    const data = parse(message);
+    if (!data || data.runId !== runId || typeof data.delta !== "string") return;
+    const follow = isNearChatBottom();
+    const messageId = data.messageId || state.assistantDraft?.messageId;
+    if (!state.assistantDraft || state.assistantDraft.messageId !== messageId) {
+      state.assistantDraft = { runId, messageId, text: "" };
+    }
+    state.assistantDraft.text += data.delta;
+    renderDraft();
+    if (follow) scrollToBottom();
+  });
+  source.addEventListener("message.completed", (message) => {
+    const data = parse(message);
+    if (!data || data.runId !== runId) return;
+    if (state.messages.some((entry) => entry.id === data.messageId)) {
+      state.assistantDraft = null;
+      renderDraft();
+    }
+  });
+}
+
+function formatTokenCount(value) {
+  const tokens = Number(value) || 0;
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+  }
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+  return tokens.toLocaleString();
+}
+
+function renderContextMeter() {
+  const meter = $("contextMeter");
+  if (!meter) return;
+  const usage = state.contextUsage;
+  if (!usage || !Number.isFinite(Number(usage.usageRatio))) {
+    meter.hidden = true;
+    setContextPopover(false);
+    return;
+  }
+  const ratio = Math.max(0, Math.min(1, Number(usage.usageRatio)));
+  const percent = Math.round(ratio * 100);
+  const label = ratio > 0 && ratio < 0.01 ? "<1%" : `${percent}%`;
+  const windowTokens = Number(usage.effectiveContextWindow ?? usage.contextWindow ?? 0);
+  const modelWindow = Number(usage.contextWindow ?? windowTokens);
+  const usableTokens = Number(usage.usableTokens || windowTokens);
+  const usedTokens = Number(usage.estimatedInputTokens ?? 0);
+  const reserveTokens = Math.max(0, windowTokens - usableTokens);
+  const policy = state.agentDetail?.versions?.[0]?.config?.contextPolicy || {};
+  const compactRatio = Number(policy.compactAtRatio) || 0.8;
+  const compactAt = Math.max(1, Math.floor(usableTokens * compactRatio));
+  const trigger =
+    usage.trigger && usage.trigger !== "none"
+      ? usage.trigger.replace(/_/g, " ")
+      : `Compacts at ${formatTokenCount(compactAt)} tokens (${Math.round(compactRatio * 100)}%)`;
+  meter.hidden = false;
+  meter.dataset.level =
+    percent >= 95 ? "critical" : percent >= 80 ? "high" : percent >= 50 ? "medium" : "low";
+  meter.style.setProperty("--usage", String(ratio * 100));
+  meter.title = `Context ${ratio > 0 && ratio < 0.01 ? "<1" : percent}% used\n${usedTokens.toLocaleString()} / ${windowTokens.toLocaleString()} tokens`;
+  $("contextMeterLabel").textContent = label;
+  if ($("contextUsed")) {
+    $("contextUsed").textContent = `${usedTokens.toLocaleString()} (${label})`;
+  }
+  if ($("contextWindow")) {
+    $("contextWindow").textContent =
+      windowTokens === modelWindow
+        ? windowTokens.toLocaleString()
+        : `${windowTokens.toLocaleString()} of ${modelWindow.toLocaleString()}`;
+  }
+  if ($("contextReserve")) {
+    $("contextReserve").textContent = reserveTokens.toLocaleString();
+  }
+  if ($("contextTrigger")) {
+    $("contextTrigger").textContent = trigger;
+  }
+  if ($("contextCompaction")) {
+    const last = state.lastCompaction;
+    $("contextCompaction").textContent = last
+      ? `Last compaction: ${formatTokenCount(last.tokensBefore)} → ${formatTokenCount(last.tokensAfter)} tokens.`
+      : "No compaction in this chat.";
+  }
+}
+
+function setContextPopover(open) {
+  const popover = $("contextPopover");
+  const meter = $("contextMeter");
+  if (!popover || !meter) return;
+  popover.hidden = !open;
+  meter.setAttribute("aria-expanded", String(open));
 }
 
 function renderRun() {
@@ -569,7 +965,8 @@ function renderRun() {
   chip.hidden = !run;
   if (run) {
     chip.textContent = run.status;
-    chip.title = run.id;
+    chip.dataset.status = run.status;
+    chip.title = `${run.status} · open activity`;
   }
   const active = run && ACTIVE_RUN.includes(run.status);
   const waiting = run && WAITING_RUN.includes(run.status);
@@ -579,23 +976,12 @@ function renderRun() {
   $("send").title = canCancel ? "Cancel run" : "Send";
   $("send").disabled = false;
   $("composerHint").textContent = canCancel ? "Stop to cancel" : "Enter to send";
-  const pendingCount = waiting ? run.pending_approvals?.length || 0 : 0;
-  $("approval").hidden = !waiting || pendingCount > 0;
-  if (!$("approval").hidden) {
-    const pending = run?.pending_approvals?.[0];
-    if (pending) {
-      const args = pending.arguments ? JSON.stringify(pending.arguments) : "";
-      const connection = mcpConnectionForToolName(pending.toolName);
-      $("approvalDetail").textContent = `${connection ? `${connection.name} · ` : ""}${pending.toolName || "Tool"} ${args}`.trim();
-    } else {
-      $("approvalDetail").textContent = "This run is waiting for a decision.";
-    }
-  }
   renderApprovalCards();
   if (run) {
     setStatus(`run ${shortId(run.id)}: ${run.status}`);
   }
   void refreshApprovalsBadge();
+  renderContextMeter();
   renderActivity();
 }
 
@@ -605,7 +991,7 @@ function isRunActive(run = state.run) {
 
 function emptyActivityState() {
   return {
-    conversationId: null,
+    sessionId: null,
     rootRunId: null,
     events: [],
     lanes: new Map(),
@@ -622,6 +1008,7 @@ function emptyActivityState() {
     terminal: false,
     reconnect: false,
     closeTimer: null,
+    tickTimer: null,
   };
 }
 
@@ -635,6 +1022,10 @@ function stopActivityStream() {
   if (activity.closeTimer) {
     clearTimeout(activity.closeTimer);
     activity.closeTimer = null;
+  }
+  if (activity.tickTimer) {
+    clearInterval(activity.tickTimer);
+    activity.tickTimer = null;
   }
 }
 
@@ -654,7 +1045,7 @@ async function startActivityStream(conversationId, rootRunId) {
   }
   stopActivityStream();
   state.activity = emptyActivityState();
-  state.activity.conversationId = conversationId;
+  state.activity.sessionId = conversationId;
   state.activity.rootRunId = rootRunId;
   state.activity.runIds.add(rootRunId);
   $("liveActivity").hidden = false;
@@ -664,7 +1055,7 @@ async function startActivityStream(conversationId, rootRunId) {
   try {
     const history = await api(
       "GET",
-      `/v1/conversations/${encodeURIComponent(conversationId)}/activity?limit=500`,
+      `/v1/sessions/${encodeURIComponent(conversationId)}/activity?limit=500`,
     );
     const events = history.events || [];
     for (const event of events) {
@@ -680,7 +1071,7 @@ async function startActivityStream(conversationId, rootRunId) {
       renderActivity();
     }
     const source = new window.EventSource(
-      `/ui/activity/stream?conversationId=${encodeURIComponent(conversationId)}&after=${state.activity.cursor}`,
+      `/ui/activity/stream?sessionId=${encodeURIComponent(conversationId)}&after=${state.activity.cursor}`,
     );
     state.activity.source = source;
     source.addEventListener("activity", (message) => {
@@ -763,7 +1154,8 @@ function ingestActivity(event) {
   const id = String(event.id ?? "");
   if (!id || activity.seen.has(id)) return;
   activity.seen.add(id);
-  if (event.conversationId && event.conversationId !== activity.conversationId) return;
+  // The server already scopes the stream to the selected session tree.
+
   const data = event.data || {};
   let belongs = Boolean(event.runId && activity.runIds.has(event.runId));
   if (!event.runId) belongs = true;
@@ -873,6 +1265,15 @@ function addActivityStep(lane, step) {
 
 function applyActivityEvent(event) {
   const data = event.data || {};
+  if (event.type === "context.usage") {
+    state.contextUsage = { ...data };
+    renderContextMeter();
+    return;
+  }
+  if (event.type === "context.compacted") {
+    state.lastCompaction = { ...data, at: event.createdAt };
+    renderContextMeter();
+  }
   const laneKey = activityLaneKey(event);
   const parentKey = activityParentKey(event);
   const agentId = event.agentId || data.childAgentId || data.agentId;
@@ -932,6 +1333,29 @@ function applyActivityEvent(event) {
     return;
   }
   switch (event.type) {
+    case "context.maintained":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "model",
+        type: event.type,
+        summary:
+          Number(data.prunedToolOutputs) > 0
+            ? `Pruned ${data.prunedToolOutputs} old tool output${Number(data.prunedToolOutputs) === 1 ? "" : "s"}`
+            : "Context maintenance completed",
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
+    case "context.compacted":
+      addActivityStep(lane, {
+        key: event.id,
+        kind: "model",
+        type: event.type,
+        summary: `Context compacted: ${Number(data.tokensBefore || 0).toLocaleString()} → ${Number(data.tokensAfter || 0).toLocaleString()} tokens`,
+        status: "completed",
+        startedAt: event.createdAt,
+      });
+      break;
     case "tool.requested": {
       const callId = data.callId || event.id;
       addActivityStep(lane, {
@@ -1248,6 +1672,8 @@ function activityAgentName(agentId) {
 
 function activityToolName(raw) {
   const value = String(raw || "tool");
+  if (value === "web_search") return "Searching the web";
+  if (value === "web_fetch") return "Reading a web page";
   const connection = mcpConnectionForToolName(value);
   if (!connection) return value;
   return `${connection.name} · ${value.replace(/^mcp_[a-f0-9]{8}__/i, "")}`;
@@ -1259,6 +1685,12 @@ function activityDuration(ms) {
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function activitySeconds(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : activityDuration(ms);
 }
 
 function activityStepIcon(step) {
@@ -1386,7 +1818,7 @@ function renderActivity() {
   const runningLanes = lanes.filter(
     (lane) => lane.status === "running" || lane.status === "waiting",
   );
-  const active = runningLanes.length > 0;
+  const active = !activity.terminal && runningLanes.length > 0;
   const firstEventAt = activity.events[0]?.createdAt;
   const lastEventAt = activity.events.at(-1)?.createdAt;
   if (firstEventAt) {
@@ -1409,10 +1841,14 @@ function renderActivity() {
   const started = root.startedAt ? new Date(root.startedAt).getTime() : 0;
   const ended = root.endedAt ? new Date(root.endedAt).getTime() : active ? Date.now() : 0;
   const duration = started && ended ? activityDuration(ended - started) : "";
+  const workingSeconds =
+    active && !runningLanes.some((lane) => lane.status === "waiting") && started
+      ? activitySeconds(Date.now() - started)
+      : "";
   const title = active
     ? runningLanes.some((lane) => lane.status === "waiting")
-      ? "Waiting for approval"
-      : "Working"
+      ? `Waiting for approval${workingSeconds ? ` · ${workingSeconds}` : ""}`
+      : `Working${workingSeconds ? ` · ${workingSeconds}` : ""}`
     : failed
       ? "Run failed"
       : cancelled
@@ -1460,23 +1896,33 @@ function scrollToBottom() {
 
 function updateUrl(conversationId) {
   const url = new URL(location.href);
-  if (conversationId) url.searchParams.set("conversation", conversationId);
-  else url.searchParams.delete("conversation");
+  const agentId = state.agent?.id;
+  if (agentId) url.searchParams.set("agent", agentId);
+  else url.searchParams.delete("agent");
+  if (conversationId) url.searchParams.set("session", conversationId);
+  else url.searchParams.delete("session");
   history.replaceState({}, "", url);
 }
 
 async function refreshConversation({ scroll = false } = {}) {
   if (!state.conversation) return;
-  const payload = await api("GET", `/v1/conversations/${state.conversation.id}?limit=100`);
-  state.conversation = payload.conversation;
-  state.chatModel = payload.conversation.model || agentDefaultModel();
+  const payload = await api("GET", `/v1/sessions/${state.conversation.id}?limit=100`);
+  state.conversation = payload.session;
+  state.chatModel = payload.session.model || agentDefaultModel();
   renderChatModel();
   state.messages = payload.messages || [];
   state.oldestSequence = state.messages[0]?.sequence ?? null;
+  if (
+    state.assistantDraft?.messageId &&
+    state.messages.some((message) => message.id === state.assistantDraft.messageId)
+  ) {
+    state.assistantDraft = null;
+  }
   if (!state.run && payload.latestRun) {
     state.run = payload.latestRun;
     state.runId = state.run.id;
   }
+  renderHeaderTitle();
   renderMessages({ scroll });
   renderConversations();
 }
@@ -1493,6 +1939,24 @@ function startPolling() {
 function stopPolling() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = null;
+}
+
+function settleActivityFromRun(run) {
+  const activity = state.activity;
+  if (!activity || !run) return;
+  const status =
+    run.status === "failed" ? "failed" : run.status === "cancelled" ? "cancelled" : "completed";
+  const endedAt = run.updated_at || new Date().toISOString();
+  activity.terminal = true;
+  for (const lane of activity.lanes.values()) {
+    if (lane.status === "running" || lane.status === "waiting") lane.status = status;
+    if (!lane.endedAt) lane.endedAt = endedAt;
+  }
+  const root = activity.rootRunId ? activity.lanes.get(`run:${activity.rootRunId}`) : null;
+  if (root) {
+    root.status = status;
+    root.endedAt = endedAt;
+  }
 }
 
 async function pollRunOnce() {
@@ -1515,15 +1979,26 @@ async function pollRunOnce() {
   if (state.activityOpen) await loadActivity({ quiet: true });
   if (TERMINAL_RUN.includes(payload.run.status)) {
     stopPolling();
+    stopRunStream();
+    if (payload.run.status === "failed" || payload.run.status === "cancelled") {
+      state.assistantDraft = null;
+      renderMessages();
+    }
     if (state.activity) {
-      state.activity.terminal = true;
+      settleActivityFromRun(payload.run);
       state.activity.collapsed = !state.activity.expandedRoot;
       renderActivity();
       if (state.activity.source) {
         state.activity.closeTimer = setTimeout(() => stopActivityStream(), 1500);
       }
     }
-    await loadConversations();
+    await loadConversations(state.agent?.id);
+    const agentId = state.agent?.id;
+    if (agentId) {
+      setTimeout(() => {
+        if (state.agent?.id === agentId) void loadConversations(agentId);
+      }, 1200);
+    }
   }
 }
 
@@ -1533,28 +2008,14 @@ async function newConversation() {
     toast("Choose an agent first.");
     return null;
   }
-  if (!state.deploymentId) {
-    const deployed = await api("POST", `/v1/agents/${state.agent.id}/deploy`, {});
-    state.deploymentId = deployed.id;
-    await loadAgentDetail(state.agent.id);
-  }
-  const created = await api("POST", "/v1/conversations", {
-    deploymentId: state.deploymentId,
+  const created = await api("POST", "/v1/sessions", {
+    agentId: state.agent.id,
     ...(state.chatModel ? { model: state.chatModel } : {}),
   });
-  state.conversations.unshift({
-    id: created.id,
-    active_agent_id: created.activeAgentId,
-    agent_name: state.agent.name,
-    deployment_id: state.deploymentId,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    first_message: null,
-    last_message: null,
-    message_count: 0,
-  });
+  state.deploymentId = created.deploymentId || state.deploymentId;
+  await loadConversations(state.agent.id);
   await selectConversation(created.id);
-  setStatus(`conversation ${shortId(created.id)} ready`);
+  setStatus(`chat ${shortId(created.id)} ready`);
   $("message").focus();
   return created.id;
 }
@@ -1575,20 +2036,29 @@ async function sendMessage() {
   $("message").value = "";
   autosize();
   try {
-    const result = await api("POST", `/v1/conversations/${state.conversation.id}/messages`, {
+    const result = await api("POST", `/v1/sessions/${state.conversation.id}/messages`, {
       content,
       ...(state.chatModel ? { model: state.chatModel } : {}),
     });
     state.runId = result.runId;
     state.run = { id: result.runId, status: result.runStatus || "accepted", pending_approvals: [] };
+    state.assistantDraft = null;
     renderRun();
     setStatus(`run ${shortId(result.runId)}: ${state.run.status}`);
     await refreshConversation({ scroll: true });
     void startActivityStream(state.conversation.id, result.runId);
     if (TERMINAL_RUN.includes(state.run.status)) {
+      stopRunStream();
       await loadActivity({ quiet: true });
-      await loadConversations();
+      await loadConversations(state.agent?.id);
+      const agentId = state.agent?.id;
+      if (agentId) {
+        setTimeout(() => {
+          if (state.agent?.id === agentId) void loadConversations(agentId);
+        }, 1200);
+      }
     } else {
+      startRunStream(result.runId);
       startPolling();
     }
   } catch (error) {
@@ -1621,11 +2091,9 @@ function renderApprovalMode() {
   const mode = state.approvalMode || "ask";
   const label = approvalModeLabel(mode);
   $("approvalModeLabel").textContent = label;
-  $("approvalModeChip").textContent = label;
   $("approvalModeDot").dataset.mode = mode;
   const locked = Boolean(state.approvalLocked);
   $("approvalModeButton").disabled = locked;
-  $("approvalModeChip").disabled = locked;
   $("approvalModeButton").title = locked
     ? "Approval mode is locked by your organization."
     : "Approval mode";
@@ -1645,7 +2113,7 @@ async function loadApprovalPolicy() {
     const conversationId = state.conversation?.id;
     const agentId = state.agent?.id;
     const row =
-      rows.find((item) => item.scope_type === "conversation" && item.scope_id === conversationId) ||
+      rows.find((item) => item.scope_type === "session" && item.scope_id === conversationId) ||
       rows.find((item) => item.scope_type === "agent" && item.scope_id === agentId) ||
       rows.find((item) => item.scope_type === "org") ||
       null;
@@ -1694,7 +2162,7 @@ async function applyApprovalMode(mode, rules) {
     return;
   }
   const scope = state.conversation
-    ? { type: "conversation", id: state.conversation.id }
+    ? { type: "session", id: state.conversation.id }
     : state.agent
       ? { type: "agent", id: state.agent.id }
       : null;
@@ -1705,7 +2173,7 @@ async function applyApprovalMode(mode, rules) {
   const effectiveRules = rules ?? state.approvalPolicy?.rules ?? [];
   const autoReview = state.approvalPolicy?.auto_review ?? undefined;
   await persistApprovalPolicy(scope.type, scope.id, mode, effectiveRules, autoReview);
-  if ($("approvalModeDefault").checked && scope.type === "conversation" && state.agent) {
+  if ($("approvalModeDefault").checked && scope.type === "session" && state.agent) {
     await persistApprovalPolicy("agent", state.agent.id, mode, effectiveRules, autoReview);
   }
   state.approvalMode = mode;
@@ -2120,7 +2588,7 @@ function renderApprovals() {
     meta.className = "approval-row-meta";
     const parts = [
       approval.agent_name || "Agent",
-      approval.conversation_id ? `chat ${shortId(approval.conversation_id)}` : "",
+      approval.session_id ? `chat ${shortId(approval.session_id)}` : "",
       approval.run_id ? `run ${shortId(approval.run_id)}` : "",
       approval.created_at ? relativeTime(approval.created_at) : "",
     ].filter(Boolean);
@@ -2164,7 +2632,7 @@ function renderApprovals() {
     open.textContent = "Open";
     open.addEventListener("click", () => {
       $("approvalsDialog").close();
-      if (approval.conversation_id) void selectConversation(approval.conversation_id);
+      if (approval.session_id) void selectConversation(approval.session_id);
     });
     actions.appendChild(open);
     row.append(head, meta, actions);
@@ -2211,12 +2679,6 @@ async function decideSelectedApprovals(approved) {
   await decideInboxApproval(requestIds, approved);
 }
 
-async function decide(approved) {
-  const pending = state.run?.pending_approvals?.[0];
-  const requestId = pending?.requestId || pending?.opId;
-  await decideApproval(requestId, approved, "once");
-}
-
 async function cancelRun() {
   if (!state.runId) return;
   try {
@@ -2238,7 +2700,7 @@ async function loadOlder() {
   if (!state.conversation || !state.oldestSequence) return;
   const payload = await api(
     "GET",
-    `/v1/conversations/${state.conversation.id}?limit=100&before=${state.oldestSequence}`,
+    `/v1/sessions/${state.conversation.id}?limit=100&before=${state.oldestSequence}`,
   );
   const older = payload.messages || [];
   if (older.length === 0) {
@@ -2397,6 +2859,12 @@ function createModelMenu({ button, menu, search, options, label, allowCustom = f
     name.className = "provider-option-name";
     name.textContent = modelLabel(model);
     row.appendChild(name);
+    if (model.contextLength) {
+      const context = document.createElement("small");
+      context.className = "provider-option-context";
+      context.textContent = `${formatTokenCount(model.contextLength)} ctx`;
+      row.appendChild(context);
+    }
     if (current || model.free) {
       const tag = document.createElement("small");
       tag.textContent = current ? "current" : "free";
@@ -2453,7 +2921,7 @@ async function selectChatModel(model) {
   if (!state.conversation) return;
   const conversationId = state.conversation.id;
   try {
-    await api("PATCH", `/v1/conversations/${conversationId}`, { model: value });
+    await api("PATCH", `/v1/sessions/${conversationId}`, { model: value });
     if (state.conversation?.id === conversationId) state.conversation.model = value;
   } catch (error) {
     toast(error.message);
@@ -2549,6 +3017,28 @@ function openAgentDialog(mode) {
   $("maxTotalTokens").value = config.limits?.maxTotalTokens ?? "";
   $("toolMode").value = config.toolMode || "auto";
   $("maxLoadedTools").value = config.maxLoadedTools ?? "";
+  const contextPolicy = config.contextPolicy || {};
+  $("agentContextWindow").value = contextPolicy.contextWindow ?? "";
+  $("agentCostWindowRatio").value =
+    contextPolicy.costWindowRatio !== undefined
+      ? Math.round(contextPolicy.costWindowRatio * 100)
+      : "";
+  $("agentCompactAt").value =
+    contextPolicy.compactAtRatio !== undefined
+      ? Math.round(contextPolicy.compactAtRatio * 100)
+      : "";
+  $("agentKeepRecentTokens").value = contextPolicy.keepRecentTokens ?? "";
+  $("agentSummaryMaxTokens").value = contextPolicy.summaryMaxTokens ?? "";
+  $("agentMaxToolResultTokens").value = contextPolicy.maxToolResultTokens ?? "";
+  $("agentWebAccess").checked = Boolean(
+    Array.isArray(config.builtinTools) &&
+      config.builtinTools.includes("web_search"),
+  );
+  loadWebSearch()
+    .then(() => renderAgentWebSearchCards())
+    .catch((error) => {
+      if ($("agentWebSearchStatus")) $("agentWebSearchStatus").textContent = error.message;
+    });
   $("createAgent").textContent = editing ? "Save changes" : "Create agent";
   $("agentDialogNote").textContent = editing
     ? "Saved changes apply to new chats."
@@ -2716,7 +3206,26 @@ function renderMcpCatalogue() {
   if (entries.length === 0) {
     const empty = document.createElement("div");
     empty.className = "mcp-empty";
-    empty.innerHTML = "<h3>No tools match that search</h3><p>Try a different name or add a custom MCP server.</p>";
+    const title = document.createElement("h3");
+    const body = document.createElement("p");
+    if (search) {
+      title.textContent = "No tools match that search";
+      body.textContent = "Try a different name or add a custom MCP server.";
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "btn secondary";
+      clear.textContent = "Clear search";
+      clear.addEventListener("click", () => {
+        resetMcpSearch();
+        renderMcpCatalogue();
+        $("mcpSearch").focus();
+      });
+      empty.append(title, body, clear);
+    } else {
+      title.textContent = "No tools in the catalogue yet";
+      body.textContent = "Add a custom MCP server to get started.";
+      empty.append(title, body);
+    }
     container.append(empty);
     return;
   }
@@ -2831,7 +3340,11 @@ async function connectCatalogueEntry(entry) {
       await loadMcp();
       const connection = state.mcpConnections.find((item) => item.catalogue_id === entry.id);
       openMcpConnectionDialog(entry, connection);
-      $("mcpConnectionStatus").textContent = error.message;
+      const callback = error.details?.callbackUrl;
+      if (callback) $("mcpOAuthCallback").textContent = callback;
+      $("mcpConnectionStatus").textContent = callback
+        ? `${error.message} Callback URL: ${callback}`
+        : error.message;
       return;
     }
     setMcpStatus(error.message);
@@ -2854,7 +3367,11 @@ async function startMcpOAuth(id) {
       await loadMcp();
       const connection = state.mcpConnections.find((item) => item.id === id);
       openMcpConnectionDialog(mcpEntryFor(connection), connection);
-      $("mcpConnectionStatus").textContent = error.message;
+      const callback = error.details?.callbackUrl;
+      if (callback) $("mcpOAuthCallback").textContent = callback;
+      $("mcpConnectionStatus").textContent = callback
+        ? `${error.message} Callback URL: ${callback}`
+        : error.message;
       return;
     }
     setMcpStatus(error.message);
@@ -2937,6 +3454,11 @@ function openMcpConnectionDialog(entry, connection) {
   $("mcpBearerToken").value = "";
   $("mcpHeaders").value = "";
   $("mcpOAuthSetupNote").textContent = entry?.setupNote ?? "";
+  const callbackUrl = connection?.oauth_callback_url;
+  $("mcpOAuthCallback").textContent = callbackUrl || "Shown after the connection is created";
+  $("mcpOAuthAdvanced").open = Boolean(
+    connection?.auth_type === "oauth" || entry?.registration === "pre_registered",
+  );
   $("mcpRisk").checked = false;
   $("mcpConnectionStatus").textContent = "";
   $("mcpConnectionSubmit").textContent = connection ? "Save and authorize" : "Create connection";
@@ -3077,14 +3599,21 @@ async function openMcpDetail(id) {
   }
   if (!connection) return;
   state.mcpDetailId = connection.id;
+  state.mcpDetailConnection = connection;
   $("mcpDetailTitle").textContent = connection.name;
   $("mcpDetailUrl").textContent = connection.server_url;
   $("mcpDetailAuth").textContent = mcpAuthLabel(connection.auth_type);
   $("mcpDetailStatus").replaceChildren(mcpStatusBadge(connection.status));
+  const oauth = connection.auth_type === "oauth";
+  $("mcpDetailCallbackRow").hidden = !oauth;
+  $("mcpDetailCallback").textContent = oauth
+    ? connection.oauth_callback_url || "Unavailable"
+    : "";
   $("mcpDetailError").textContent = connection.last_error || "";
   $("mcpDetailStatusMessage").textContent = "";
   renderMcpDetailTools(connection.tools || []);
-  $("mcpDetailReconnect").hidden = connection.auth_type !== "oauth";
+  $("mcpDetailConfigure").hidden = !oauth;
+  $("mcpDetailReconnect").hidden = !oauth;
   $("mcpDetailDisconnect").hidden = connection.auth_type === "none";
   openDialog("mcpDetailDialog");
 }
@@ -3132,8 +3661,15 @@ async function deleteMcp(id) {
   }
 }
 
+function resetMcpSearch() {
+  state.mcpSearch = "";
+  const input = $("mcpSearch");
+  if (input) input.value = "";
+}
+
 async function openToolsSettings() {
   if (!state.authenticated) return;
+  resetMcpSearch();
   openSystem("tools");
   await loadMcp();
 }
@@ -3936,14 +4472,26 @@ async function saveAgent(event) {
   const editing = state.dialogMode === "edit" && state.agent;
   try {
     const base = editing ? structuredClone(state.agentDetail.versions?.[0]?.config || {}) : {};
+    const selectedModel = state.models.find((entry) => entry.id === model);
+    const modelChanged = Boolean(model && base.model?.model && model !== base.model.model);
     const config = {
       ...base,
       instructions,
       model: {
         ...(base.model || {}),
         ...(model ? { model } : {}),
+        ...(selectedModel?.contextLength
+          ? { contextWindow: selectedModel.contextLength }
+          : {}),
+        ...(selectedModel?.maxOutputTokens
+          ? { maxOutputTokens: selectedModel.maxOutputTokens }
+          : {}),
       },
     };
+    if (modelChanged && !selectedModel?.contextLength) {
+      delete config.model.contextWindow;
+      delete config.model.maxOutputTokens;
+    }
     delete config.role;
     if (tuning) config.tuning = tuning;
     else delete config.tuning;
@@ -3986,11 +4534,54 @@ async function saveAgent(event) {
     const maxLoadedTools = Number($("maxLoadedTools").value);
     if (maxLoadedTools > 0) config.maxLoadedTools = maxLoadedTools;
     else delete config.maxLoadedTools;
+    const policy = { ...(base.contextPolicy || {}) };
+    const contextWindowOverride = Number($("agentContextWindow").value);
+    if (contextWindowOverride > 0) policy.contextWindow = Math.floor(contextWindowOverride);
+    else delete policy.contextWindow;
+    const costWindowPercent = Number($("agentCostWindowRatio").value);
+    if (costWindowPercent > 0 && costWindowPercent < 100) {
+      policy.costWindowRatio = costWindowPercent / 100;
+    } else {
+      delete policy.costWindowRatio;
+    }
+    const compactAtPercent = Number($("agentCompactAt").value);
+    if (compactAtPercent > 0) policy.compactAtRatio = compactAtPercent / 100;
+    else delete policy.compactAtRatio;
+    const keepRecentTokens = Number($("agentKeepRecentTokens").value);
+    if (keepRecentTokens > 0) policy.keepRecentTokens = Math.floor(keepRecentTokens);
+    else delete policy.keepRecentTokens;
+    const summaryMaxTokens = Number($("agentSummaryMaxTokens").value);
+    if (summaryMaxTokens > 0) policy.summaryMaxTokens = Math.floor(summaryMaxTokens);
+    else delete policy.summaryMaxTokens;
+    const maxToolResultTokens = Number($("agentMaxToolResultTokens").value);
+    if (maxToolResultTokens > 0) {
+      policy.maxToolResultTokens = Math.floor(maxToolResultTokens);
+    } else {
+      delete policy.maxToolResultTokens;
+    }
+    if (Object.keys(policy).length > 0) config.contextPolicy = policy;
+    else delete config.contextPolicy;
+    const builtinTools = new Set(
+      Array.isArray(base.builtinTools) ? base.builtinTools : [],
+    );
+    if ($("agentWebAccess").checked) {
+      builtinTools.add("web_search");
+      builtinTools.add("web_fetch");
+      const provider =
+        state.dialogConfig.webSearchProvider || state.webSearchView?.provider;
+      if (provider) config.webSearchProvider = provider;
+    } else {
+      builtinTools.delete("web_search");
+      builtinTools.delete("web_fetch");
+      delete config.webSearchProvider;
+    }
+    if (builtinTools.size > 0) config.builtinTools = [...builtinTools];
+    else delete config.builtinTools;
 
     if (!editing) {
       const created = await api("POST", "/v1/agents", { name, config });
       const deployed = await api("POST", `/v1/agents/${created.id}/deploy`, {});
-      const conversation = await api("POST", "/v1/conversations", { deploymentId: deployed.id });
+      const conversation = await api("POST", "/v1/sessions", { deploymentId: deployed.id });
       closeAgentDialog();
       await Promise.all([loadAgents(), loadConversations()]);
       await selectConversation(conversation.id);
@@ -4081,7 +4672,7 @@ async function loadActivity({ quiet = false } = {}) {
     }
   }
   if (state.conversation) {
-    const tree = await api("GET", `/v1/conversations/${state.conversation.id}/tree`);
+    const tree = await api("GET", `/v1/sessions/${state.conversation.id}/tree`);
     const sessions = tree.sessions || [];
     const list = $("tree");
     list.innerHTML = "";
@@ -4145,7 +4736,12 @@ async function loadIds(event) {
       state.runId = runId;
       renderRun();
       if (state.conversation) await refreshConversation();
-      if (!TERMINAL_RUN.includes(payload.run.status)) startPolling();
+      if (!TERMINAL_RUN.includes(payload.run.status)) {
+        startRunStream(runId);
+        startPolling();
+      } else {
+        stopRunStream();
+      }
       setStatus(`run ${shortId(runId)}: ${payload.run.status}`);
     }
     if (conversationId) await loadActivity({ quiet: true });
@@ -4992,6 +5588,349 @@ async function toggleKnowledgeLegalHold() {
   }
 }
 
+const WEB_SEARCH_ICONS = {
+  tavily: '<svg role="img" viewBox="0 0 44 44" xmlns="http://www.w3.org/2000/svg"><title>Tavily</title><rect x=".5" y=".5" width="43" height="43" rx="9.5" fill="#fff" stroke="#D9D8D5"></rect><g transform="translate(10 10)"><path d="M9.1.503l2.824 4.47a1.078 1.078 0 01-.911 1.655H9.858v6.692h-1.67V0c.35 0 .7.168.912.503z" fill="#8FBCFA"></path><path d="M4.453 4.974L7.277.503A1.07 1.07 0 018.189 0v13.32a2.633 2.633 0 00-1.67.48V6.628H5.364c-.85 0-1.366-.936-.912-1.654z" fill="#468BFF"></path><path d="M17.041 17.74h-7.028c.423-.457.67-1.049.7-1.67h12.956c0 .35-.168.7-.502.912l-4.472 2.823a1.078 1.078 0 01-1.654-.911v-1.155z" fill="#FDBB11"></path><path d="M18.695 12.334l4.47 2.824c.336.212.503.562.503.912H10.713a2.65 2.65 0 00-.493-1.67h6.822v-1.154c0-.85.935-1.366 1.653-.912z" fill="#F6D785"></path><path d="M4.394 19.605L.316 23.683a1.07 1.07 0 001 .29l5.158-1.165A1.078 1.078 0 007 20.994l-.816-.816 3.073-3.074a1.61 1.61 0 000-2.276l-.042-.043-4.82 4.82z" fill="#FF9A9D"></path><path d="M3.822 17.817l3.073-3.074a1.61 1.61 0 012.277 0l.042.043-4.818 4.819-4.08 4.079a1.07 1.07 0 01-.289-1l1.165-5.158A1.078 1.078 0 013.006 17l.816.817z" fill="#FE363B"></path></g></svg>',
+  brave: '<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Brave</title><path fill="#FB542B" d="M15.68 0l2.096 2.38s1.84-.512 2.709.358c.868.87 1.584 1.638 1.584 1.638l-.562 1.381.715 2.047s-2.104 7.98-2.35 8.955c-.486 1.919-.818 2.66-2.198 3.633-1.38.972-3.884 2.66-4.293 2.916-.409.256-.92.692-1.38.692-.46 0-.97-.436-1.38-.692a185.796 185.796 0 01-4.293-2.916c-1.38-.973-1.712-1.714-2.197-3.633-.247-.975-2.351-8.955-2.351-8.955l.715-2.047-.562-1.381s.716-.768 1.585-1.638c.868-.87 2.708-.358 2.708-.358L8.321 0h7.36zm-3.679 14.936c-.14 0-1.038.317-1.758.69-.72.373-1.242.637-1.409.742-.167.104-.065.301.087.409.152.107 2.194 1.69 2.393 1.866.198.175.489.464.687.464.198 0 .49-.29.688-.464.198-.175 2.24-1.759 2.392-1.866.152-.108.254-.305.087-.41-.167-.104-.689-.368-1.41-.741-.72-.373-1.617-.69-1.757-.69zm0-11.278s-.409.001-1.022.206-1.278.46-1.584.46c-.307 0-2.581-.434-2.581-.434S4.119 7.152 4.119 7.849c0 .697.339.881.68 1.243l2.02 2.149c.192.203.59.511.356 1.066-.235.555-.58 1.26-.196 1.977.384.716 1.042 1.194 1.464 1.115.421-.08 1.412-.598 1.776-.834.364-.237 1.518-1.19 1.518-1.554 0-.365-1.193-1.02-1.413-1.168-.22-.15-1.226-.725-1.247-.95-.02-.227-.012-.293.284-.851.297-.559.831-1.304.742-1.8-.089-.495-.95-.753-1.565-.986-.615-.232-1.799-.671-1.947-.74-.148-.068-.11-.133.339-.175.448-.043 1.719-.212 2.292-.052.573.16 1.552.403 1.632.532.079.13.149.134.067.579-.081.445-.5 2.581-.541 2.96-.04.38-.12.63.288.724.409.094 1.097.256 1.333.256s.924-.162 1.333-.256c.408-.093.329-.344.288-.723-.04-.38-.46-2.516-.541-2.961-.082-.445-.012-.45.067-.579.08-.129 1.059-.372 1.632-.532.573-.16 1.845.009 2.292.052.449.042.487.107.339.175-.148.069-1.332.508-1.947.74-.615.233-1.476.49-1.565.986-.09.496.445 1.241.742 1.8.297.558.304.624.284.85-.02.226-1.026.802-1.247.95-.22.15-1.413.804-1.413 1.169 0 .364 1.154 1.317 1.518 1.554.364.236 1.355.755 1.776.834.422.079 1.08-.4 1.464-1.115.384-.716.039-1.422-.195-1.977-.235-.555.163-.863.355-1.066l2.02-2.149c.341-.362.68-.546.68-1.243 0-.697-2.695-3.96-2.695-3.96s-2.274.436-2.58.436c-.307 0-.972-.256-1.585-.461-.613-.205-1.022-.206-1.022-.206z"></path></svg>',
+  exa: '<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Exa</title><path fill="#1F40ED" fill-rule="evenodd" clip-rule="evenodd" d="M3 0h19v1.791L13.892 12 22 22.209V24H3V0zm9.62 10.348l6.589-8.557H6.03l6.59 8.557zM5.138 3.935v7.17h5.52l-5.52-7.17zm5.52 8.96h-5.52v7.17l5.52-7.17zM6.03 22.21l6.59-8.557 6.589 8.557H6.03z"></path></svg>',
+};
+
+const WEB_SEARCH_DESCRIPTIONS = {
+  tavily: "Agent-optimized search with clean snippets and citations.",
+  brave: "Independent web index with broad coverage and privacy.",
+  exa: "Semantic search for research, discovery, and rich excerpts.",
+};
+
+function renderWebSearchTools(view = state.webSearchView) {
+  const host = $("webSearchProviderCards");
+  if (!host || !view) return;
+  host.replaceChildren();
+  const providers = view.providers || [];
+  for (const provider of providers) {
+    const active = view.provider === provider.id;
+    const card = document.createElement("div");
+    card.className = `web-search-provider-card${active ? " active" : ""}`;
+    card.dataset.provider = provider.id;
+    const icon = document.createElement("div");
+    icon.className = "web-search-provider-icon";
+    icon.innerHTML = WEB_SEARCH_ICONS[provider.id] || "";
+    const body = document.createElement("div");
+    body.className = "web-search-provider-body";
+    const title = document.createElement("div");
+    title.className = "web-search-provider-title";
+    title.append(provider.name);
+    const status = document.createElement("span");
+    status.className = `web-search-provider-status ${active ? "connected" : provider.hasApiKey ? "saved" : ""}`;
+    status.textContent = active ? "Connected" : provider.hasApiKey ? "Saved" : "Not connected";
+    title.appendChild(status);
+    const description = document.createElement("p");
+    description.className = "web-search-provider-desc";
+    description.textContent = WEB_SEARCH_DESCRIPTIONS[provider.id] || "";
+    const actions = document.createElement("div");
+    actions.className = "web-search-provider-actions";
+    if (active) {
+      const manage = document.createElement("button");
+      manage.type = "button";
+      manage.className = "btn secondary";
+      manage.textContent = "Manage";
+      manage.addEventListener("click", () => openWebSearchConnect(provider.id));
+      const disconnect = document.createElement("button");
+      disconnect.type = "button";
+      disconnect.className = "btn secondary";
+      disconnect.textContent = "Disconnect";
+      disconnect.addEventListener("click", () => void disconnectWebSearchProvider(provider.id));
+      actions.append(manage, disconnect);
+    } else if (provider.hasApiKey) {
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "btn primary";
+      use.textContent = "Use";
+      use.addEventListener("click", () => void useWebSearchProvider(provider.id));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "btn secondary";
+      remove.textContent = "Remove";
+      remove.addEventListener("click", () => void disconnectWebSearchProvider(provider.id));
+      actions.append(use, remove);
+    } else {
+      const connect = document.createElement("button");
+      connect.type = "button";
+      connect.className = "btn primary";
+      connect.textContent = "Connect";
+      connect.addEventListener("click", () => openWebSearchConnect(provider.id));
+      actions.appendChild(connect);
+    }
+    body.append(title, description, actions);
+    card.append(icon, body);
+    host.appendChild(card);
+  }
+  $("webSearchToolsStatus").textContent = view.enabled
+    ? `Connected to ${(providers.find((provider) => provider.id === view.provider) || {}).name || view.provider}.`
+    : "No web search provider is connected.";
+}
+
+function renderAgentWebSearchCards() {
+  const host = $("agentWebSearchCards");
+  if (!host) return;
+  const view = state.webSearchView;
+  if (!view) return;
+  const enabled = $("agentWebAccess")?.checked ?? false;
+  const selected = state.dialogConfig?.webSearchProvider || view.provider;
+  host.replaceChildren();
+  for (const provider of view.providers || []) {
+    const active = selected === provider.id;
+    const card = document.createElement("div");
+    card.className = `web-search-provider-card${active ? " active" : ""}`;
+    card.dataset.provider = provider.id;
+    const icon = document.createElement("div");
+    icon.className = "web-search-provider-icon";
+    icon.innerHTML = WEB_SEARCH_ICONS[provider.id] || "";
+    const body = document.createElement("div");
+    body.className = "web-search-provider-body";
+    const title = document.createElement("div");
+    title.className = "web-search-provider-title";
+    title.append(provider.name);
+    const status = document.createElement("span");
+    status.className = `web-search-provider-status ${active ? "connected" : provider.hasApiKey ? "saved" : ""}`;
+    status.textContent = active ? "Selected" : provider.hasApiKey ? "Key saved" : "Key required";
+    title.appendChild(status);
+    const description = document.createElement("p");
+    description.className = "web-search-provider-desc";
+    description.textContent = WEB_SEARCH_DESCRIPTIONS[provider.id] || "";
+    const actions = document.createElement("div");
+    actions.className = "web-search-provider-actions";
+    if (active) {
+      const manage = document.createElement("button");
+      manage.type = "button";
+      manage.className = "btn secondary";
+      manage.textContent = provider.hasApiKey ? "Manage key" : "Connect";
+      manage.addEventListener("click", () => openWebSearchConnect(provider.id, "agent"));
+      actions.appendChild(manage);
+    } else {
+      const use = document.createElement("button");
+      use.type = "button";
+      use.className = "btn primary";
+      use.textContent = "Use for this agent";
+      use.disabled = !enabled;
+      use.addEventListener("click", () => {
+        state.dialogConfig.webSearchProvider = provider.id;
+        renderAgentWebSearchCards();
+        $("agentWebSearchStatus").textContent = `${provider.name} selected for this agent.`;
+      });
+      actions.appendChild(use);
+      if (!provider.hasApiKey) {
+        const connect = document.createElement("button");
+        connect.type = "button";
+        connect.className = "btn secondary";
+        connect.textContent = "Connect";
+        connect.addEventListener("click", () => openWebSearchConnect(provider.id, "agent"));
+        actions.appendChild(connect);
+      }
+    }
+    body.append(title, description, actions);
+    card.append(icon, body);
+    host.appendChild(card);
+  }
+  if (!enabled) {
+    $("agentWebSearchStatus").textContent = "Turn on Web access to use a provider.";
+  } else if (!view.providers.some((provider) => provider.id === selected && provider.hasApiKey)) {
+    $("agentWebSearchStatus").textContent = "The selected provider has no key. Connect it first.";
+  } else {
+    $("agentWebSearchStatus").textContent = "";
+  }
+}
+
+function openWebSearchConnect(providerId, context = "tools") {
+  state.webSearchConnectContext = context;
+  const info = webSearchProviderInfo(providerId);
+  if (!info) return;
+  state.webSearchConnectProvider = providerId;
+  $("webSearchConnectTitle").textContent = `${info.hasApiKey ? "Manage" : "Connect"} ${info.name}`;
+  $("webSearchConnectHint").textContent = WEB_SEARCH_DESCRIPTIONS[providerId] || "";
+  $("webSearchConnectIcon").innerHTML = WEB_SEARCH_ICONS[providerId] || "";
+  $("webSearchConnectKey").value = "";
+  $("webSearchConnectKey").type = "password";
+  $("webSearchConnectShow").textContent = "Show";
+  $("webSearchConnectBaseUrl").value = info.baseUrl || "";
+  $("webSearchConnectStatus").textContent = info.hasApiKey ? "A key is already saved. Enter a new one to replace it." : "";
+  if (!$("webSearchConnectDialog").open) $("webSearchConnectDialog").showModal();
+  setTimeout(() => $("webSearchConnectKey").focus(), 0);
+}
+
+async function connectWebSearch(event) {
+  event?.preventDefault();
+  const providerId = state.webSearchConnectProvider;
+  const info = webSearchProviderInfo(providerId);
+  if (!providerId || !info) return;
+  const apiKey = $("webSearchConnectKey").value.trim();
+  const baseUrl = $("webSearchConnectBaseUrl").value.trim();
+  if (!apiKey && !info.hasApiKey) {
+    $("webSearchConnectStatus").textContent = "Enter an API key.";
+    return;
+  }
+  $("webSearchConnectStatus").textContent = "Testing…";
+  try {
+    await api("POST", "/v1/web-search/test", {
+      provider: providerId,
+      ...(apiKey ? { apiKey } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    });
+    const view = await api("PUT", "/v1/web-search", {
+      provider: providerId,
+      enabled: true,
+      ...(apiKey ? { apiKey } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    });
+    state.webSearchView = view;
+    populateWebSearch(view);
+    $("webSearchConnectDialog").close();
+    if (state.webSearchConnectContext === "agent") {
+      state.dialogConfig.webSearchProvider = providerId;
+      $("agentWebAccess").checked = true;
+      renderAgentWebSearchCards();
+      $("agentWebSearchStatus").textContent = `${info.name} connected and selected for this agent.`;
+    } else {
+      $("webSearchToolsStatus").textContent = `Connected to ${info.name}.`;
+    }
+  } catch (error) {
+    $("webSearchConnectStatus").textContent = error.message;
+  }
+}
+
+async function useWebSearchProvider(providerId) {
+  try {
+    const view = await api("PUT", "/v1/web-search", { provider: providerId, enabled: true });
+    state.webSearchView = view;
+    populateWebSearch(view);
+  } catch (error) {
+    $("webSearchToolsStatus").textContent = error.message;
+  }
+}
+
+async function disconnectWebSearchProvider(providerId) {
+  const info = webSearchProviderInfo(providerId);
+  if (!window.confirm(`Disconnect ${info?.name || providerId}?`)) return;
+  try {
+    const view = await api("DELETE", `/v1/web-search/credentials/${encodeURIComponent(providerId)}`);
+    state.webSearchView = view;
+    populateWebSearch(view);
+  } catch (error) {
+    $("webSearchToolsStatus").textContent = error.message;
+  }
+}
+
+async function loadWebSearch() {
+  const view = await api("GET", "/v1/web-search");
+  state.webSearchView = view;
+  populateWebSearch(view);
+}
+
+function webSearchProviderInfo(provider) {
+  return (state.webSearchView?.providers || []).find((item) => item.id === provider);
+}
+
+function updateWebSearchProviderStatus() {
+  const provider = $("webSearchProvider").value;
+  const info = webSearchProviderInfo(provider);
+  if (!info) {
+    $("webSearchProviderStatus").textContent = "";
+    $("webSearchRemoveKey").disabled = true;
+    return;
+  }
+  $("webSearchProviderStatus").textContent = `${info.name} · ${info.hasApiKey ? "Key saved" : "Key required"} · ${info.defaultBaseUrl}`;
+  $("webSearchRemoveKey").disabled = !info.hasApiKey;
+  $("webSearchBaseUrl").value = info.baseUrl || "";
+}
+
+function populateWebSearch(view) {
+  $("webSearchEnabled").checked = Boolean(view.enabled);
+  $("webSearchProvider").value = view.provider || "tavily";
+  $("webSearchApiKey").value = "";
+  $("webSearchDefaultLimit").value = view.defaultLimit ?? 5;
+  $("webSearchMaxLimit").value = view.maxLimit ?? 10;
+  $("webSearchContextTokens").value = view.searchContextTokens ?? 4096;
+  $("webSearchMaxSnippetChars").value = view.maxSnippetChars ?? 800;
+  $("webSearchDailySearchQuota").value = view.dailySearchQuota ?? 500;
+  $("webSearchDailyFetchQuota").value = view.dailyFetchQuota ?? 200;
+  $("webSearchCacheTtl").value = view.cacheTtlSeconds ?? 900;
+  $("webSearchFetchCacheTtl").value = view.fetchCacheTtlSeconds ?? 86400;
+  $("webSearchSafeSearch").checked = Boolean(view.safeSearch);
+  $("webSearchAllowedDomains").value = (view.allowedDomains || []).join(", ");
+  $("webSearchBlockedDomains").value = (view.blockedDomains || []).join(", ");
+  updateWebSearchProviderStatus();
+  const usage = view.usage || {};
+  $("webSearchUsage").textContent = `Today: ${usage.searches || 0} searches, ${usage.fetches || 0} fetches, ${usage.bytesFetched || 0} bytes fetched.`;
+  renderWebSearchTools(view);
+  if ($("agentDialog")?.open) renderAgentWebSearchCards();
+}
+
+function parseDomainList(value) {
+  return String(value || "")
+    .split(/[,\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+async function saveWebSearch() {
+  const provider = $("webSearchProvider").value;
+  const apiKey = $("webSearchApiKey").value.trim();
+  const baseUrl = $("webSearchBaseUrl").value.trim();
+  const body = {
+    provider,
+    enabled: $("webSearchEnabled").checked,
+    defaultLimit: Number($("webSearchDefaultLimit").value),
+    maxLimit: Number($("webSearchMaxLimit").value),
+    searchContextTokens: Number($("webSearchContextTokens").value),
+    maxSnippetChars: Number($("webSearchMaxSnippetChars").value),
+    dailySearchQuota: Number($("webSearchDailySearchQuota").value),
+    dailyFetchQuota: Number($("webSearchDailyFetchQuota").value),
+    cacheTtlSeconds: Number($("webSearchCacheTtl").value),
+    fetchCacheTtlSeconds: Number($("webSearchFetchCacheTtl").value),
+    safeSearch: $("webSearchSafeSearch").checked,
+    allowedDomains: parseDomainList($("webSearchAllowedDomains").value),
+    blockedDomains: parseDomainList($("webSearchBlockedDomains").value),
+    ...(apiKey ? { apiKey } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+  };
+  try {
+    const view = await api("PUT", "/v1/web-search", body);
+    state.webSearchView = view;
+    populateWebSearch(view);
+    $("webSearchStatus").textContent = "Saved.";
+  } catch (error) {
+    $("webSearchStatus").textContent = error.message;
+  }
+}
+
+async function testWebSearch() {
+  const provider = $("webSearchProvider").value;
+  const apiKey = $("webSearchApiKey").value.trim();
+  const baseUrl = $("webSearchBaseUrl").value.trim();
+  $("webSearchStatus").textContent = "Testing…";
+  try {
+    const result = await api("POST", "/v1/web-search/test", {
+      provider,
+      ...(apiKey ? { apiKey } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    });
+    $("webSearchStatus").textContent = `OK · ${result.resultCount} result${result.resultCount === 1 ? "" : "s"} · ${result.latencyMs}ms`;
+  } catch (error) {
+    $("webSearchStatus").textContent = error.message;
+  }
+}
+
+async function removeWebSearchKey() {
+  const provider = $("webSearchProvider").value;
+  if (!window.confirm(`Remove the saved ${provider} key?`)) return;
+  try {
+    const view = await api("DELETE", `/v1/web-search/credentials/${encodeURIComponent(provider)}`);
+    state.webSearchView = view;
+    populateWebSearch(view);
+    $("webSearchStatus").textContent = "Key removed.";
+  } catch (error) {
+    $("webSearchStatus").textContent = error.message;
+  }
+}
+
 function showSettingsTab(tab) {
   for (const button of document.querySelectorAll(".settings-tab")) {
     button.classList.toggle("active", button.dataset.settingsTab === tab);
@@ -5007,7 +5946,7 @@ function openSystem(tab) {
     ? `${state.session.email || state.session.principalId} · ${state.session.role} · ${state.session.tenantId}`
     : "";
   const admin = state.session?.role === "admin";
-  for (const id of ["tabProvider", "tabApiKeys", "tabTools", "tabTeam", "tabSystem"]) {
+  for (const id of ["tabProvider", "tabApiKeys", "tabTools", "tabWebSearch", "tabTeam", "tabSystem"]) {
     $(id).hidden = !admin;
   }
   showSettingsTab(tab ?? (admin ? "provider" : "advanced"));
@@ -5017,6 +5956,7 @@ function openSystem(tab) {
     loadApiKeys().catch(() => undefined);
     loadCredentials().catch(() => undefined);
     loadSystem().catch(() => undefined);
+    loadWebSearch().catch(() => undefined);
     if (tab === "tools") loadMcp().catch(() => undefined);
   }
   if (!$("systemDialog").open) $("systemDialog").showModal();
@@ -5050,6 +5990,25 @@ function bindEvents() {
   $("inviteForm").addEventListener("submit", createInvite);
   $("openIdForm").addEventListener("submit", loadIds);
   $("configureProvider").addEventListener("click", openProviderDialog);
+  $("webSearchProvider").addEventListener("change", updateWebSearchProviderStatus);
+  $("webSearchSave").addEventListener("click", () => void saveWebSearch());
+  $("webSearchTest").addEventListener("click", () => void testWebSearch());
+  $("webSearchRemoveKey").addEventListener("click", () => void removeWebSearchKey());
+  $("webSearchAdvanced").addEventListener("click", () => {
+    showSettingsTab("web-search");
+    loadWebSearch().catch((error) => {
+      $("webSearchToolsStatus").textContent = error.message;
+    });
+  });
+  $("webSearchConnectForm").addEventListener("submit", connectWebSearch);
+  $("webSearchConnectClose").addEventListener("click", () => $("webSearchConnectDialog").close());
+  $("webSearchConnectCancel").addEventListener("click", () => $("webSearchConnectDialog").close());
+  $("webSearchConnectShow").addEventListener("click", () => {
+    const input = $("webSearchConnectKey");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    $("webSearchConnectShow").textContent = show ? "Hide" : "Show";
+  });
   $("createApiKeyButton").addEventListener("click", () => openDialog("apiKeyDialog"));
   $("addCredentialButton").addEventListener("click", () => openDialog("credentialDialog"));
   $("inviteButton").addEventListener("click", openInviteDialog);
@@ -5142,6 +6101,7 @@ function bindEvents() {
         loadKnowledge().catch((error) => setKnowledgeStatus(error.message));
       }
       if (tab.dataset.settingsTab === "tools") {
+        resetMcpSearch();
         loadMcp().catch((error) => setMcpStatus(error.message));
       }
     });
@@ -5158,11 +6118,24 @@ function bindEvents() {
     if (!event.target.closest(".model-picker")) agentModelMenu?.close();
     if (!event.target.closest(".chat-model-picker")) chatModelMenu?.close();
     if (!event.target.closest(".approval-mode-picker")) closeApprovalModeMenu();
+    if (!event.target.closest(".composer-context")) setContextPopover(false);
   });
   $("logout").addEventListener("click", logout);
   $("newAgent").addEventListener("click", () => openAgentDialog("create"));
+  $("agentWebAccess").addEventListener("change", () => {
+    if ($("agentWebAccess").checked && !state.dialogConfig.webSearchProvider) {
+      state.dialogConfig.webSearchProvider = state.webSearchView?.provider;
+    }
+    renderAgentWebSearchCards();
+  });
   $("configureAgent").addEventListener("click", () => openAgentDialog("edit"));
   $("newConversation").addEventListener("click", () => newConversation().catch((error) => toast(error.message)));
+  $("agentHomeNewChat").addEventListener("click", () => newConversation().catch((error) => toast(error.message)));
+  $("backToChats").addEventListener("click", () => showAgentHome());
+  $("agentChatSearch").addEventListener("input", (event) => {
+    state.agentChatSearch = event.target.value;
+    renderAgentHome();
+  });
   $("agentMenu").addEventListener("click", () => {
     if (window.innerWidth <= 980) document.body.classList.toggle("sidebar-open");
   });
@@ -5178,13 +6151,10 @@ function bindEvents() {
     }
   });
   $("loadOlder").addEventListener("click", () => loadOlder().catch((error) => toast(error.message)));
-  $("approve").addEventListener("click", () => decide(true));
-  $("deny").addEventListener("click", () => decide(false));
   $("approvalModeButton").addEventListener("click", (event) => {
     event.stopPropagation();
     toggleApprovalModeMenu();
   });
-  $("approvalModeChip").addEventListener("click", () => toggleApprovalModeMenu());
   for (const option of document.querySelectorAll("[data-approval-mode]")) {
     option.addEventListener("click", () => void selectApprovalMode(option.dataset.approvalMode));
   }
@@ -5235,6 +6205,10 @@ function bindEvents() {
   });
   $("refresh").addEventListener("click", refresh);
   $("runChip").addEventListener("click", openActivity);
+  $("contextMeter").addEventListener("click", (event) => {
+    event.stopPropagation();
+    setContextPopover($("contextPopover").hidden);
+  });
   $("activityClose").addEventListener("click", closeActivity);
   $("liveActivityDetails").addEventListener("click", () => void openActivity());
   $("liveActivityToggle").addEventListener("click", () => {
@@ -5296,6 +6270,12 @@ function bindEvents() {
     renderMcpIconPreview();
   });
   $("mcpDetailClose").addEventListener("click", () => closeDialog("mcpDetailDialog"));
+  $("mcpDetailConfigure").addEventListener("click", () => {
+    const connection = state.mcpDetailConnection;
+    if (!connection) return;
+    closeDialog("mcpDetailDialog");
+    openMcpConnectionDialog(mcpEntryFor(connection), connection);
+  });
   $("mcpDetailReconnect").addEventListener("click", () => {
     if (state.mcpDetailId) void startMcpOAuth(state.mcpDetailId);
   });

@@ -6,7 +6,7 @@
 | Agent registry/deployments | `test/server.test.ts` create/deploy/pin/concurrency tests |
 | Tools | inline, HTTP, MCP, versions, grants, schema rejection, retry, idempotency tests |
 | MCP connectors | `test/mcp.test.ts`, `test/mcp-oauth.test.ts`, `test/mcp-ui.test.ts`; catalogue, custom MCP, bearer/OAuth, CIMD metadata, issuer validation, refresh, legacy backfill/rollback, SSRF, UI attach/delete guard |
-| Live activity | `test/activity-ui.test.ts`, `test/server.test.ts`; conversation SSE, recursive subagent lanes, collapse/expand, stop-button cancellation, child-run attribution |
+| Live activity | `test/activity-ui.test.ts`, `test/server.test.ts`; session SSE, recursive subagent lanes, collapse/expand, stop-button cancellation, child-run attribution |
 | Tool-effect lifecycle | `test/tool-effects.test.ts` replay, stale reclaim, concurrent duplicates, provider-success crash |
 | Conversations/messages | transcript, pagination, restart, idempotency tests |
 | Runs | inline, queue, engine, approval, denial, cancel, late-event, metrics tests |

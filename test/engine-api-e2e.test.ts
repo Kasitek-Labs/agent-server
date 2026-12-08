@@ -91,7 +91,7 @@ async function createAgent(name: string, agentConfig: AgentVersionConfig) {
 }
 
 async function createConversation(deploymentId: string): Promise<string> {
-  const created = await request("POST", "/v1/conversations", { deploymentId });
+  const created = await request("POST", "/v1/sessions", { deploymentId });
   expect(created.status).toBe(200);
   return created.body.id as string;
 }
@@ -198,7 +198,7 @@ suite("public API engine mode", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "run through engine",
     });
     expect(submitted.status).toBe(200);
@@ -252,7 +252,7 @@ suite("public API engine mode", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "charge",
     });
     await dispatchAndWork();
@@ -293,7 +293,7 @@ suite("public API engine mode", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "crash then recover",
     });
     const dispatcher = new EngineDispatcher(
@@ -363,7 +363,7 @@ suite("public API engine mode", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "charge",
     });
     await dispatchAndWork();
@@ -404,7 +404,7 @@ suite("public API engine mode", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "race",
     });
     await dispatchAndWork();
@@ -434,7 +434,7 @@ suite("public API engine mode", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const submitted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const submitted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "cancel me",
     });
     const dispatcher = new EngineDispatcher(

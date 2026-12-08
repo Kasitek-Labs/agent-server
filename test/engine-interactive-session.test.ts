@@ -101,12 +101,12 @@ async function seedAgents(): Promise<Seed> {
     [deploymentId, parentAgentId, parentVersionId],
   );
   await db.query(
-    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-     values ($1, 'tenant-a', $2, $3)`,
+    `insert into sessions(session_id, tenant_id, kind, visibility, root_session_id, deployment_id, active_agent_id, descriptor)
+     values ($1, 'tenant-a', 'root', 'user', $1, $2, $3, jsonb_build_object('sessionId', $1::text, 'agentId', $3::text, 'status', 'idle'))`,
     [conversationId, deploymentId, parentAgentId],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, root_run_id, depth)
+    `insert into runs(id, tenant_id, principal_id, session_id, agent_id, agent_version_id, status, input, root_run_id, depth)
      values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'queued', $5::jsonb, $1, 0)`,
     [
       parentRunId,
@@ -233,7 +233,7 @@ describe("engine interactive sessions", () => {
       await engine.client.submit(seed.parentRunId, seed.parentRunId);
       const port = new EngineSessionPort(db, engine.client, {
         tenantId: "tenant-a",
-        conversationId: seed.conversationId,
+        rootSessionId: seed.conversationId,
         principalId: "principal-a",
       });
       const handle = await port.spawn({
@@ -335,7 +335,7 @@ describe("engine interactive sessions", () => {
       )!.agent_id;
       const port = new EngineSessionPort(db, engine.client, {
         tenantId: "tenant-a",
-        conversationId: seed.conversationId,
+        rootSessionId: seed.conversationId,
         principalId: "principal-a",
       });
       const handle = await port.spawn({
@@ -460,7 +460,8 @@ describe("engine interactive sessions", () => {
           [seed.parentRunId],
         );
         const session = await db.one<{ id: string }>(
-          `select id from runs where session_id is not null and status = 'completed'`,
+          `select id from runs
+           where session_id is not null and parent_run_id is not null and status = 'completed'`,
         );
         return parent?.status === "completed" && Boolean(session);
       }, 30_000);
@@ -477,7 +478,10 @@ describe("engine interactive sessions", () => {
         session_id: string;
         session_turn: number;
         status: string;
-      }>(`select id, session_id, session_turn, status from runs where session_id is not null`);
+      }>(
+        `select id, session_id, session_turn, status from runs
+         where session_id is not null and parent_run_id is not null`,
+      );
       expect(sessionRuns).toHaveLength(1);
       expect(sessionRuns[0]?.session_turn).toBe(1);
       expect(sessionRuns[0]?.status).toBe("completed");

@@ -11,6 +11,9 @@ export interface RetentionCounts {
   rateLimits: number;
   runs: number;
   idempotency: number;
+  webSearchCache: number;
+  webFetchCache: number;
+  webSearchUsage: number;
 }
 
 interface Queryable {
@@ -32,15 +35,15 @@ async function applyRetention(q: Queryable, days: number): Promise<RetentionCoun
   const interval = `${days} days`;
   const notHeld = `not exists (select 1 from tenants t where t.id = x.tenant_id and t.legal_hold)`;
 
-  const messages = await q.query<{ id: string }>(
-    `delete from messages x
-     where created_at < now() - $1::interval
+  const messages = await q.query<{ message_id: string }>(
+    `delete from session_transcript x
+     where x.created_at < now() - $1::interval
        and not exists (
-         select 1 from conversations c
-         join tenants t on t.id = c.tenant_id
-         where c.id = x.conversation_id and t.legal_hold
+         select 1 from sessions s
+         join tenants t on t.id = s.tenant_id
+         where s.session_id = x.session_id and t.legal_hold
        )
-     returning id`,
+     returning message_id`,
     [interval],
   );
   const runEvents = await q.query<{ id: string }>(
@@ -73,13 +76,20 @@ async function applyRetention(q: Queryable, days: number): Promise<RetentionCoun
      returning tenant_id`,
     [interval],
   );
-  const sessions = await q.query<{ session_id: string }>(
-    `delete from sessions x
-     where updated_at < now() - $1::interval
-       and descriptor->>'status' in ('closed', 'completed', 'failed', 'cancelled')
-       and ${notHeld}
-     returning session_id`,
-    [interval],
+  const webSearchCache = await q.query<{ cache_key: string }>(
+    `delete from web_search_cache x
+     where x.expires_at < now() and ${notHeld}
+     returning cache_key`,
+  );
+  const webFetchCache = await q.query<{ url_hash: string }>(
+    `delete from web_fetch_cache x
+     where x.expires_at < now() and ${notHeld}
+     returning url_hash`,
+  );
+  const webSearchUsage = await q.query<{ tenant_id: string }>(
+    `delete from web_search_usage x
+     where x.day < (now() - interval '90 days')::date and ${notHeld}
+     returning tenant_id`,
   );
   const auditLog = await q.query<{ id: string }>(
     `delete from audit_log x
@@ -104,6 +114,17 @@ async function applyRetention(q: Queryable, days: number): Promise<RetentionCoun
      returning id`,
     [interval],
   );
+  // Runs cascade from sessions, so only purge sessions that no longer own any
+  // run. Otherwise an old closed chat could delete a run inside its window.
+  const sessions = await q.query<{ session_id: string }>(
+    `delete from sessions x
+     where x.updated_at < now() - $1::interval
+       and x.descriptor->>'status' in ('closed', 'completed', 'failed', 'cancelled')
+       and not exists (select 1 from runs r where r.session_id = x.session_id)
+       and ${notHeld}
+     returning session_id`,
+    [interval],
+  );
   return {
     messages: messages.length,
     runEvents: runEvents.length,
@@ -115,6 +136,9 @@ async function applyRetention(q: Queryable, days: number): Promise<RetentionCoun
     rateLimits: rateLimits.length,
     runs: runs.length,
     idempotency: idempotency.length,
+    webSearchCache: webSearchCache.length,
+    webFetchCache: webFetchCache.length,
+    webSearchUsage: webSearchUsage.length,
   };
 }
 

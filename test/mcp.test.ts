@@ -321,14 +321,14 @@ describe("MCP connection service", () => {
       expect(deployed.statusCode).toBe(200);
       const conversation = await app.inject({
         method: "POST",
-        url: "/v1/conversations",
+        url: "/v1/sessions",
         headers: auth,
         payload: { deploymentId: deployed.json().id },
       });
       expect(conversation.statusCode).toBe(200);
       const message = await app.inject({
         method: "POST",
-        url: `/v1/conversations/${conversation.json().id}/messages`,
+        url: `/v1/sessions/${conversation.json().id}/messages`,
         headers: auth,
         payload: { content: "run the tool" },
       });
@@ -336,7 +336,7 @@ describe("MCP connection service", () => {
       expect(message.json().status).toBe("completed");
       const transcript = await app.inject({
         method: "GET",
-        url: `/v1/conversations/${conversation.json().id}`,
+        url: `/v1/sessions/${conversation.json().id}`,
         headers: auth,
       });
       expect(transcript.json().messages.at(-1).content).toBe("mcp runtime finished");

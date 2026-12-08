@@ -1,7 +1,8 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
+import { createProviderAwareModelFactory, secretsKeyFor } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import { WebSearchService } from "../../../packages/core/src/web-search/service.js";
 import { LocalWorker } from "./worker.js";
 import { tracerFromEnv } from "../../../packages/core/src/telemetry.js";
 import { createKnowledgeService } from "../../../packages/core/src/knowledge/index.js";
@@ -16,6 +17,7 @@ const knowledge = createKnowledgeService(db, config, {
   workerId: `${config.workerId}-knowledge`,
   ...(workerTracer ? { tracer: workerTracer } : {}),
 });
+const webSearch = new WebSearchService(db, secretsKeyFor(config));
 const executor = new LocalRunExecutor({
   db,
   config,
@@ -23,6 +25,8 @@ const executor = new LocalRunExecutor({
   ...(config.runSource ? { runSource: config.runSource } : {}),
   knowledge,
   mcp,
+  generateSessionTitles: true,
+  webSearch,
 });
 const worker = new LocalWorker(
   db,

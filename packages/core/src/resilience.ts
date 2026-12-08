@@ -90,6 +90,18 @@ export class ResilientModelProvider implements ModelProviderPort {
     }
   }
 
+  /**
+   * Use only the selected primary model. Summarization must not silently switch
+   * to the fallback model; the runtime handles failure with its deterministic
+   * checkpoint fallback.
+   */
+  async generatePrimary(
+    request: ModelRequest,
+    options?: ModelGenerateOptions,
+  ): Promise<ModelResponse> {
+    return this.attempt(request, options, request.model);
+  }
+
   async generate(
     request: ModelRequest,
     options?: ModelGenerateOptions,

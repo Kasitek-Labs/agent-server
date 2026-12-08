@@ -87,7 +87,7 @@ If the client `pg_dump` is older than the server, set `PG_DUMP=/usr/lib/postgres
 - `DATABASE_URL=... pnpm test`
 - run migrations on the target database
 - smoke `/health`, `/ready`
-- create agent, deploy, conversation, message
+- create agent, deploy, session, message
 - verify SSE reconnect
 - verify approval and cancellation
 - verify MCP catalogue, custom MCP discovery, OAuth reconnect, and agent attachment
@@ -162,7 +162,7 @@ curl -X POST -H "Authorization: Bearer $KEY" "$BASE/v1/approval-outbox/<id>/repl
 
 ## Retention
 
-Define retention for conversations, runs, events, sessions, and engine journals.
+Define retention for session transcripts, runs, events, sessions, and engine journals.
 Delete by tenant and age; never delete rows needed by an in-flight run.
 
 ## Engine TLS and credentials
@@ -267,3 +267,17 @@ BASE_URL=http://127.0.0.1:3100 pnpm chaos:db
 
 Expected: `/health` 200, `/ready` 500 while Postgres is stopped, then `/ready`
 200 after recovery. Dashboards: `ops/grafana-dashboard.json`.
+
+## Web search
+
+Configure **Settings → Web search**:
+
+1. Choose Tavily, Brave, or Exa.
+2. Save the provider API key and run **Test connection**.
+3. Enable web search for the tenant.
+4. Enable **Web access** on the agent.
+
+Brave uses LLM Context when the plan includes `llm_context`; otherwise it falls
+back to Web Search. If searches fail, check the provider key, daily quota,
+and the provider’s status page. Cache entries are tenant-scoped and expire
+automatically; no manual purge is normally needed.

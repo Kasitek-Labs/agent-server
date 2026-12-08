@@ -11,6 +11,9 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0003 Engine boundary](0003-engine-boundary.md)
 - [0004 Tenancy and auth](0004-tenancy-and-auth.md)
 - [0005 Replay determinism and generated values](0005-replay-determinism.md)
+- [0006 Unified session tree and canonical transcript](0006-unified-session-tree.md)
+- [0007 Web search](0007-web-search.md)
+- [0008 Context checkpoints and model-aware compaction](0008-context-checkpoints.md)
 
 ## ADR template
 - Context: problem and constraints.

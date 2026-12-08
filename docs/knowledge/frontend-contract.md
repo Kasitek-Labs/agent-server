@@ -68,11 +68,11 @@ Show attached knowledge bases for the selected agent version. Per attachment: li
 
 ### Activity
 
-Data: `GET /v1/runs/{id}/activity`, `GET /v1/conversations/{id}/activity`, `GET /v1/activity`, `GET /v1/activity/stream`
+Data: `GET /v1/runs/{id}/activity`, `GET /v1/sessions/{id}/activity`, `GET /v1/activity`, `GET /v1/activity/stream`
 
 Render a timeline with grouping by kind (`run`, `model`, `tool`, `knowledge`, `approval`, `child`, `engine`, `session`). Show human-readable `summary`; expand raw `data` only for admins. User-visible events exclude `visibility: internal`. Reconnect with `Last-Event-ID` or `?after=`.
 
-Live conversation activity uses `GET /ui/activity/stream?conversationId=...` so the UI can stream with its HttpOnly session. Group by `runId`/`sessionId`/`agentId` into recursive lanes: the parent run, delegated tasks, and specialist sessions. Completed parent and child lanes collapse by default and expand on demand. While a run is active or waiting, the send button becomes a stop button; stopping cancels the root run and all descendant sessions.
+Live session activity uses `GET /ui/activity/stream?sessionId=...` so the UI can stream with its HttpOnly session. Group by `runId`/`sessionId`/`agentId` into recursive lanes: the parent run, delegated tasks, and specialist sessions. Completed parent and child lanes collapse by default and expand on demand. While a run is active or waiting, the send button becomes a stop button; stopping cancels the root run and all descendant sessions.
 
 ### Evaluation
 

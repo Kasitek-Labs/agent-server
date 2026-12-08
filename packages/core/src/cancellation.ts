@@ -2,7 +2,7 @@ import type { Database } from "../../db/src/db.js";
 import type { RunRow } from "../../contracts/src/types.js";
 
 /**
- * Cancel every active descendant session for a run's conversation.
+ * Cancel every active descendant session for a run's session tree.
  *
  * Session handles are runtime-owned, but their durable descriptors and
  * cancellation events are server-owned. Updating them here keeps the cascade
@@ -10,16 +10,20 @@ import type { RunRow } from "../../contracts/src/types.js";
  */
 export async function cancelDescendantSessions(
   db: Database,
-  run: Pick<RunRow, "id" | "tenant_id" | "conversation_id">,
+  run: Pick<RunRow, "id" | "tenant_id" | "session_id">,
   reason: string,
 ): Promise<number> {
   const sessions = await db.query<{ session_id: string }>(
-    `update sessions
-     set descriptor = jsonb_set(descriptor, '{status}', '"cancelled"'), updated_at = now()
-     where tenant_id = $1 and conversation_id = $2
-       and descriptor->>'status' not in ('cancelled', 'closed', 'completed', 'failed')
-     returning session_id`,
-    [run.tenant_id, run.conversation_id],
+    `update sessions s
+     set descriptor = jsonb_set(s.descriptor, '{status}', '"cancelled"'), updated_at = now()
+     where s.tenant_id = $1
+       and s.session_id <> $2
+       and s.root_session_id = (
+         select root_session_id from sessions where session_id = $2 and tenant_id = $1
+       )
+       and s.descriptor->>'status' not in ('cancelled', 'closed', 'completed', 'failed')
+     returning s.session_id`,
+    [run.tenant_id, run.session_id],
   );
   if (sessions.length > 0) {
     const ids = sessions.map((session) => session.session_id);
@@ -43,12 +47,12 @@ export async function cancelDescendantSessions(
   }
   for (const session of sessions) {
     await db.query(
-      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
+      `insert into run_events(tenant_id, run_id, session_id, type, data)
        values ($1, $2, $3, 'session.cancelled', $4::jsonb)`,
       [
         run.tenant_id,
         run.id,
-        run.conversation_id,
+        run.session_id,
         JSON.stringify({ sessionId: session.session_id, reason, cascade: true }),
       ],
     );

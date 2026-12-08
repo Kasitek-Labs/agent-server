@@ -17,10 +17,13 @@ export interface Deployment {
   [key: string]: unknown;
 }
 
-export interface Conversation {
+export interface Session {
   id: string;
-  activeAgentId: string;
+  sessionId?: string;
+  activeAgentId?: string;
   deploymentId?: string;
+  model?: string | null;
+  title?: string | null;
   [key: string]: unknown;
 }
 
@@ -208,7 +211,6 @@ export interface ActivityEvent {
   visibility: "user" | "internal";
   runId?: string;
   parentRunId?: string;
-  conversationId?: string;
   sessionId?: string;
   agentId?: string;
   attempt?: number;
@@ -454,24 +456,24 @@ export class AgentServerClient {
     if (options.includeInternal) query.set("includeInternal", "true");
     return this.request<{ events: ActivityEvent[] }>("GET", `/v1/runs/${encodeURIComponent(runId)}/activity${query.size ? `?${query}` : ""}`);
   }
-  getConversationActivity(conversationId: string, options: { after?: string; limit?: number; includeInternal?: boolean } = {}) {
+  getSessionActivity(sessionId: string, options: { after?: string; limit?: number; includeInternal?: boolean } = {}) {
     const query = new URLSearchParams();
     if (options.after) query.set("after", options.after);
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     if (options.includeInternal) query.set("includeInternal", "true");
-    return this.request<{ events: ActivityEvent[] }>("GET", `/v1/conversations/${encodeURIComponent(conversationId)}/activity${query.size ? `?${query}` : ""}`);
+    return this.request<{ events: ActivityEvent[] }>("GET", `/v1/sessions/${encodeURIComponent(sessionId)}/activity${query.size ? `?${query}` : ""}`);
   }
-  listActivity(options: { runId?: string; conversationId?: string; kind?: string; after?: string; limit?: number; includeInternal?: boolean } = {}) {
+  listActivity(options: { runId?: string; sessionId?: string; kind?: string; after?: string; limit?: number; includeInternal?: boolean } = {}) {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(options)) {
       if (value !== undefined && value !== false) query.set(key, String(value));
     }
     return this.request<{ events: ActivityEvent[] }>("GET", `/v1/activity${query.size ? `?${query}` : ""}`);
   }
-  async *streamActivity(options: { runId?: string; conversationId?: string; includeInternal?: boolean; lastEventId?: string; signal?: AbortSignal } = {}): AsyncGenerator<ActivityEvent> {
+  async *streamActivity(options: { runId?: string; sessionId?: string; includeInternal?: boolean; lastEventId?: string; signal?: AbortSignal } = {}): AsyncGenerator<ActivityEvent> {
     const query = new URLSearchParams();
     if (options.runId) query.set("runId", options.runId);
-    if (options.conversationId) query.set("conversationId", options.conversationId);
+    if (options.sessionId) query.set("sessionId", options.sessionId);
     if (options.includeInternal) query.set("includeInternal", "true");
     const response = await this.fetchImpl(`${this.baseUrl}/v1/activity/stream${query.size ? `?${query}` : ""}`, {
       headers: {
@@ -512,23 +514,91 @@ export class AgentServerClient {
   createAgent(name: string, config: Record<string, unknown>) { return this.request<Agent>("POST", "/v1/agents", { name, config }); }
   createVersion(id: string, config: Record<string, unknown>) { return this.request<{ id: string; version: number }>("POST", `/v1/agents/${encodeURIComponent(id)}/versions`, { config }); }
   deploy(id: string, body: { versionId?: string; name?: string } = {}) { return this.request<Deployment>("POST", `/v1/agents/${encodeURIComponent(id)}/deploy`, body); }
-  createConversation(deploymentId: string) { return this.request<Conversation>("POST", "/v1/conversations", { deploymentId }); }
-  getConversation(id: string, options: { limit?: number; before?: string } = {}) {
-    const query = new URLSearchParams();
-    if (options.limit !== undefined) query.set("limit", String(options.limit));
-    if (options.before) query.set("before", options.before);
-    const suffix = query.size > 0 ? `?${query.toString()}` : "";
-    return this.request<{ conversation: Conversation; messages: Message[] }>("GET", `/v1/conversations/${encodeURIComponent(id)}${suffix}`);
+  async createSession(deploymentId: string, options: { model?: string; title?: string } = {}) {
+    return this.request<Session & { sessionId: string }>("POST", "/v1/sessions", {
+      deploymentId,
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.title ? { title: options.title } : {}),
+    });
   }
-  getTree(id: string) { return this.request<{ sessions: Array<Record<string, unknown>> }>("GET", `/v1/conversations/${encodeURIComponent(id)}/tree`); }
-  sendMessage(id: string, content: string, idempotencyKey?: string) {
-    return this.request<{ runId: string; status: string }>(
-      "POST",
-      `/v1/conversations/${encodeURIComponent(id)}/messages`,
-      { content, ...(idempotencyKey ? { idempotencyKey } : {}) },
-      { idempotencyKey },
+
+  async createAgentSession(agentId: string, options: { model?: string; title?: string } = {}) {
+    return this.request<Session & { sessionId: string }>("POST", "/v1/sessions", {
+      agentId,
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.title ? { title: options.title } : {}),
+    });
+  }
+
+  async listSessions(options: { limit?: number; agentId?: string; includeChildren?: boolean } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit) query.set("limit", String(options.limit));
+    if (options.agentId) query.set("agentId", options.agentId);
+    if (options.includeChildren) query.set("includeChildren", "true");
+    const suffix = query.size ? `?${query}` : "";
+    const payload = await this.request<{ sessions: Session[] }>("GET", `/v1/sessions${suffix}`);
+    return { sessions: payload.sessions };
+  }
+
+  getSession(id: string, options: { limit?: number; before?: string } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit) query.set("limit", String(options.limit));
+    if (options.before) query.set("before", options.before);
+    const suffix = query.size ? `?${query}` : "";
+    return this.request<{ session: Session; messages: Message[] }>(
+      "GET",
+      `/v1/sessions/${encodeURIComponent(id)}${suffix}`,
     );
   }
+
+  updateSession(id: string, patch: { model?: string | null; title?: string | null }) {
+    return this.request<{ session: Session }>("PATCH", `/v1/sessions/${encodeURIComponent(id)}`, patch);
+  }
+
+  sendSessionMessage(id: string, content: string, options: { idempotencyKey?: string; model?: string } = {}) {
+    return this.request<{ runId: string; status?: string; runStatus?: string }>(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(id)}/messages`,
+      {
+        content,
+        ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+        ...(options.model ? { model: options.model } : {}),
+      },
+    );
+  }
+
+  getSessionTranscript(id: string, options: { limit?: number; before?: string } = {}) {
+    const query = new URLSearchParams();
+    if (options.limit) query.set("limit", String(options.limit));
+    if (options.before) query.set("before", options.before);
+    const suffix = query.size ? `?${query}` : "";
+    return this.request<{ sessionId: string; messages: Array<Record<string, unknown>> }>(
+      "GET",
+      `/v1/sessions/${encodeURIComponent(id)}/transcript${suffix}`,
+    );
+  }
+
+  getSessionTree(id: string) {
+    return this.request<{ sessions: Array<Record<string, unknown>> }>(
+      "GET",
+      `/v1/sessions/${encodeURIComponent(id)}/tree`,
+    );
+  }
+
+  forkSession(id: string, atSequence?: number, title?: string) {
+    return this.request<{ sessionId: string; sourceSessionId: string; atSequence: number }>(
+      "POST",
+      `/v1/sessions/${encodeURIComponent(id)}/fork`,
+      { ...(atSequence !== undefined ? { atSequence } : {}), ...(title ? { title } : {}) },
+    );
+  }
+
+  getWebSearch() { return this.request<Record<string, unknown>>("GET", "/v1/web-search"); }
+  updateWebSearch(input: Record<string, unknown>) { return this.request<Record<string, unknown>>("PUT", "/v1/web-search", input); }
+  testWebSearch(input: Record<string, unknown> = {}) { return this.request<{ ok: boolean; provider: string; resultCount: number; latencyMs: number }>("POST", "/v1/web-search/test", input); }
+  getWebSearchUsage() { return this.request<{ usage: Record<string, number>; settings: Record<string, unknown> }>("GET", "/v1/web-search/usage"); }
+  deleteWebSearchCredential(provider: string) { return this.request<Record<string, unknown>>("DELETE", `/v1/web-search/credentials/${encodeURIComponent(provider)}`); }
+
   getRun(id: string) { return this.request<{ run: Run; events: RunEvent[] }>("GET", `/v1/runs/${encodeURIComponent(id)}`); }
   getRunEvents(id: string) { return this.request<{ events: RunEvent[] }>("GET", `/v1/runs/${encodeURIComponent(id)}/events`); }
   cancelRun(id: string, reason?: string) { return this.request<{ runId: string; status: string }>("POST", `/v1/runs/${encodeURIComponent(id)}/cancel`, { ...(reason ? { reason } : {}) }); }
@@ -538,8 +608,8 @@ export class AgentServerClient {
     yield* this.streamEvents(`/v1/runs/${encodeURIComponent(id)}/events/stream`, options);
   }
 
-  async *streamConversationEvents(id: string, options: StreamOptions = {}): AsyncGenerator<RunEvent> {
-    yield* this.streamEvents(`/v1/conversations/${encodeURIComponent(id)}/events/stream`, options);
+  async *streamSessionEvents(id: string, options: StreamOptions = {}): AsyncGenerator<RunEvent> {
+    yield* this.streamEvents(`/v1/sessions/${encodeURIComponent(id)}/events/stream`, options);
   }
 
   private async *streamEvents(path: string, options: StreamOptions): AsyncGenerator<RunEvent> {

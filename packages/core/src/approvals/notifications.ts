@@ -5,7 +5,7 @@ export interface ApprovalNotificationContext {
   tenantId: string;
   runId: string;
   agentId?: string;
-  conversationId?: string;
+  sessionId?: string;
   request: PendingApproval;
 }
 
@@ -39,7 +39,7 @@ export async function notifyApprovalRequested(
       tenantId: context.tenantId,
       runId: context.runId,
       agentId: context.agentId ?? request.agentId ?? null,
-      conversationId: context.conversationId ?? request.sessionId ?? null,
+      sessionId: context.sessionId ?? request.sessionId ?? null,
       request,
     }),
     signal: AbortSignal.timeout(5_000),

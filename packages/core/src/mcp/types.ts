@@ -47,6 +47,8 @@ export interface McpConnectionView {
   auth_config: JsonObject;
   status: McpConnectionStatus;
   last_error: string | null;
+  /** Exact redirect URI to register with an OAuth provider. */
+  oauth_callback_url?: string;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;

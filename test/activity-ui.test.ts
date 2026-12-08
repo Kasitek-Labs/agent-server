@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { chromium } from "playwright";
-import { createScriptedModelAdapter } from "agent-runtime";
+import { createScriptedModelAdapter, type ModelProviderPort } from "agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
+import { LocalRunExecutor } from "../packages/core/src/executor.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
@@ -40,7 +41,11 @@ const approvalTool = {
   requiresApproval: true,
 };
 
-async function startApp(turns: Parameters<typeof createScriptedModelAdapter>[0]) {
+async function startApp(
+  turns: Parameters<typeof createScriptedModelAdapter>[0],
+  modelFactory?: () => ModelProviderPort,
+  appConfig: ServerConfig = config,
+) {
   await resetDatabase(db);
   await seedIdentity(db, {
     tenantId: "tenant-a",
@@ -50,8 +55,8 @@ async function startApp(turns: Parameters<typeof createScriptedModelAdapter>[0])
   });
   const app = buildApp({
     db,
-    config,
-    modelFactory: () => createScriptedModelAdapter(turns),
+    config: appConfig,
+    modelFactory: modelFactory ?? (() => createScriptedModelAdapter(turns)),
   });
   await app.listen({ port: 0, host: "127.0.0.1" });
   const address = app.server.address() as { port: number };
@@ -89,7 +94,7 @@ async function createConversation(
   app: Awaited<ReturnType<typeof startApp>>["app"],
   deploymentId: string,
 ) {
-  const created = await request(app, "POST", "/v1/conversations", { deploymentId });
+  const created = await request(app, "POST", "/v1/sessions", { deploymentId });
   expect(created.status).toBe(200);
   return created.body.id as string;
 }
@@ -193,11 +198,7 @@ describe("live activity UI", () => {
       await signIn(page);
       await page.fill("#message", "run the approval tool");
       await page.click("#send");
-      await page.waitForFunction(
-        () => !document.querySelector("#approval")?.hasAttribute("hidden"),
-        null,
-        { timeout: 15_000 },
-      );
+      await page.waitForSelector(".approval-card", { timeout: 15_000 });
       expect(await page.getAttribute("#send", "class")).toContain("is-stop");
       expect(await page.getAttribute("#send", "aria-label")).toBe("Cancel run");
       await page.click("#send");
@@ -275,4 +276,158 @@ describe("live activity UI", () => {
       await app.close();
     }
   }, 120_000);
+
+  it("keeps model and context in the composer and removes web search chrome", async () => {
+    const executablePath =
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const { app, port } = await startApp([{ content: "done" }]);
+    const agent = await createAgent(app, "composer-agent", {
+      instructions: "Reply.",
+      model: { model: "scripted", contextWindow: 1_000_000 },
+      builtinTools: ["web_search", "web_fetch"],
+      webSearchProvider: "tavily",
+    });
+    const conversationId = await createConversation(app, agent.deploymentId);
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/ui?conversation=${conversationId}`);
+      await signIn(page);
+      expect(await page.$("#agentWebSearchBadge")).toBeNull();
+      expect(await page.$("#main-header #contextMeter")).toBeNull();
+      expect(await page.$("#main-header #chatModelButton")).toBeNull();
+      expect(
+        await page.$eval("#chatModelButton", (el) => Boolean(el.closest(".composer-toolbar"))),
+      ).toBe(true);
+      expect(
+        await page.$eval("#runChip", (el) => Boolean(el.closest(".chat-identity"))),
+      ).toBe(true);
+
+      await page.fill("#message", "hello");
+      await page.click("#send");
+      await page.waitForFunction(
+        () => !document.querySelector("#contextMeter")?.hidden,
+        null,
+        { timeout: 15_000 },
+      );
+      expect(
+        await page.$eval("#contextMeter", (el) => Boolean(el.closest(".composer-toolbar"))),
+      ).toBe(true);
+      expect(await page.textContent("#contextMeterLabel")).toMatch(/%/);
+      await page.click("#contextMeter");
+      expect(await page.isVisible("#contextPopover")).toBe(true);
+      expect(await page.textContent("#contextWindow")).toContain("1,000,000");
+      expect(await page.textContent("#contextTrigger")).toContain("Compacts at");
+
+      await page.click("#configureAgent");
+      await page.waitForSelector("#agentDialog[open]");
+      await page.click('[data-agent-tab="context"]');
+      expect(await page.isVisible("#agentContextWindow")).toBe(true);
+      expect(await page.inputValue("#agentContextWindow")).toBe("");
+      await page.fill("#agentContextWindow", "500000");
+      await page.fill("#agentCostWindowRatio", "40");
+      await page.fill("#agentCompactAt", "70");
+      await page.fill("#agentSummaryMaxTokens", "800");
+      await page.click("#createAgent");
+      await page.waitForFunction(
+        () => !document.querySelector("#agentDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15_000 },
+      );
+      const detail = await request(app, "GET", `/v1/agents/${agent.agentId}`);
+      const saved = detail.body.versions?.[0]?.config?.contextPolicy;
+      expect(saved?.contextWindow).toBe(500_000);
+      expect(saved?.costWindowRatio).toBe(0.4);
+      expect(saved?.compactAtRatio).toBe(0.7);
+      expect(saved?.summaryMaxTokens).toBe(800);
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  }, 40_000);
+
+  it("streams assistant text before the run completes", async () => {
+    const executablePath =
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const answer = "Hello streaming world";
+    const model: ModelProviderPort = {
+      id: "slow-stream",
+      async generate(_request, options) {
+        for (const delta of ["Hello ", "streaming ", "world"]) {
+          options?.onDelta?.({ type: "text.delta", delta });
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_200));
+        return {
+          content: answer,
+          toolCalls: [],
+          finishReason: "stop",
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      },
+    };
+    const { app, port } = await startApp([], () => model, {
+      ...config,
+      executionMode: "queue",
+    });
+    const agent = await createAgent(app, "streaming-agent", {
+      instructions: "Reply.",
+      model: { model: "slow-stream" },
+    });
+    const conversationId = await createConversation(app, agent.deploymentId);
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/ui?conversation=${conversationId}`);
+      await signIn(page);
+      await page.fill("#message", "stream please");
+      const responsePromise = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          /\/sessions\/[^/]+\/messages$/.test(response.url()),
+      );
+      await page.click("#send");
+      const response = await responsePromise;
+      const { runId } = (await response.json()) as { runId: string };
+      const executor = new LocalRunExecutor({
+        db,
+        config: { ...config, executionMode: "queue" },
+        modelFactory: () => model,
+      });
+      void executor.executeRun(runId);
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#assistantDraft")?.textContent?.includes("Hello streaming world"),
+        null,
+        { timeout: 10_000 },
+      );
+      await page.waitForFunction(
+        () => !document.querySelector("#assistantDraft"),
+        null,
+        { timeout: 15_000 },
+      );
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll("#transcript .message.assistant")).some((node) =>
+            node.textContent?.includes("Hello streaming world"),
+          ),
+        null,
+        { timeout: 15_000 },
+      );
+      const run = await request(app, "GET", `/v1/runs/${runId}`);
+      expect(
+        (run.body.events as Array<{ type: string }>).some((event) => event.type === "text.delta"),
+      ).toBe(false);
+      const deltas = await db.query<{ count: string }>(
+        `select count(*)::text as count from run_events where run_id = $1 and type = 'text.delta'`,
+        [runId],
+      );
+      expect(Number(deltas[0]?.count ?? 0)).toBeGreaterThan(0);
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  }, 40_000);
 });

@@ -17,7 +17,7 @@
   `kasitek_provider_timeouts_total`, `kasitek_provider_retries_total`,
   `kasitek_provider_circuit_opens_total`, `kasitek_provider_fallbacks_total`
 - `kasitek_sse_connections`
-- `kasitek_conversations`, `kasitek_sessions`
+- `kasitek_root_sessions`, `kasitek_sessions`
 
 ## SLO targets (starting point)
 

@@ -3321,7 +3321,6 @@ export class KnowledgeService {
     event: RunEvent,
     context: {
       tenantId: string;
-      conversationId?: string;
       sessionId?: string;
       parentRunId?: string;
       agentId?: string;

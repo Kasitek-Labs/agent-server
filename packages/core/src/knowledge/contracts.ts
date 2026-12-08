@@ -122,7 +122,6 @@ export interface ActivityEvent {
   tenantId: string;
   runId?: string;
   parentRunId?: string;
-  conversationId?: string;
   sessionId?: string;
   agentId?: string;
   attempt?: number;

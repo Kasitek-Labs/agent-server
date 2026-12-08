@@ -7,7 +7,6 @@ export interface ActivityRecordInput {
   tenantId: string;
   runId?: string;
   parentRunId?: string;
-  conversationId?: string;
   sessionId?: string;
   agentId?: string;
   attempt?: number;
@@ -20,7 +19,7 @@ export interface ActivityRecordInput {
 
 export interface ActivityQuery {
   runId?: string;
-  conversationId?: string;
+  sessionId?: string;
   kind?: ActivityEvent["kind"];
   after?: string;
   limit?: number;
@@ -32,7 +31,6 @@ interface ActivityRow {
   tenant_id: string;
   run_id: string | null;
   parent_run_id: string | null;
-  conversation_id: string | null;
   session_id: string | null;
   agent_id: string | null;
   attempt: number | null;
@@ -50,7 +48,6 @@ function rowToEvent(row: ActivityRow): ActivityEvent {
     tenantId: row.tenant_id,
     ...(row.run_id ? { runId: row.run_id } : {}),
     ...(row.parent_run_id ? { parentRunId: row.parent_run_id } : {}),
-    ...(row.conversation_id ? { conversationId: row.conversation_id } : {}),
     ...(row.session_id ? { sessionId: row.session_id } : {}),
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
     ...(row.attempt !== null ? { attempt: row.attempt } : {}),
@@ -70,15 +67,14 @@ export class ActivityStore {
     const data = JSON.parse(redactSecrets(JSON.stringify(input.data ?? {}))) as JsonObject;
     const row = await this.db.one<ActivityRow>(
       `insert into activity_events(
-         tenant_id, run_id, parent_run_id, conversation_id, session_id, agent_id, attempt,
+         tenant_id, run_id, parent_run_id, session_id, agent_id, attempt,
          kind, type, summary, visibility, data
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
        returning *`,
       [
         input.tenantId,
         input.runId ?? null,
         input.parentRunId ?? null,
-        input.conversationId ?? null,
         input.sessionId ?? null,
         input.agentId ?? null,
         input.attempt ?? null,
@@ -103,7 +99,14 @@ export class ActivityStore {
       `select * from activity_events
        where tenant_id = $1
          and ($2::text is null or run_id = $2)
-         and ($3::text is null or conversation_id = $3)
+         and (
+           $3::text is null
+           or session_id in (
+             select session_id from sessions
+             where tenant_id = $1
+               and (session_id = $3 or root_session_id = $3 or parent_session_id = $3)
+           )
+         )
          and ($4::text is null or kind = $4)
          and ($5::boolean or visibility = 'user')
          and id > $6
@@ -111,7 +114,7 @@ export class ActivityStore {
       [
         tenantId,
         query.runId ?? null,
-        query.conversationId ?? null,
+        query.sessionId ?? null,
         query.kind ?? null,
         query.includeInternal ?? false,
         Number.isFinite(after) ? after : 0,
@@ -126,7 +129,6 @@ export function activityFromRunEvent(
   event: RunEvent,
   context: {
     tenantId: string;
-    conversationId?: string;
     sessionId?: string;
     parentRunId?: string;
     agentId?: string;
@@ -137,7 +139,6 @@ export function activityFromRunEvent(
     tenantId: context.tenantId,
     runId: event.runId,
     ...(context.parentRunId ? { parentRunId: context.parentRunId } : {}),
-    ...(context.conversationId ? { conversationId: context.conversationId } : {}),
     ...(context.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context.agentId ? { agentId: context.agentId } : {}),
     ...(context.attempt !== undefined ? { attempt: context.attempt } : {}),
@@ -173,6 +174,33 @@ export function activityFromRunEvent(
         type: event.type,
         summary: `Delegated to ${event.childAgentId}`,
         data: { ...base.data, childRunId: event.childRunId },
+      };
+    case "context.usage":
+      return {
+        ...base,
+        kind: "model",
+        type: event.type,
+        summary:
+          event.usageRatio > 0 && event.usageRatio < 0.01
+            ? "Context <1% used"
+            : `Context ${Math.round(event.usageRatio * 100)}% used`,
+      };
+    case "context.maintained":
+      return {
+        ...base,
+        kind: "model",
+        type: event.type,
+        summary:
+          event.prunedToolOutputs > 0
+            ? `Pruned ${event.prunedToolOutputs} old tool output${event.prunedToolOutputs === 1 ? "" : "s"}`
+            : "Context maintenance completed",
+      };
+    case "context.compacted":
+      return {
+        ...base,
+        kind: "model",
+        type: event.type,
+        summary: `Context compacted: ${event.tokensBefore.toLocaleString()} → ${event.tokensAfter.toLocaleString()} tokens`,
       };
     case "turn.completed":
       return {
@@ -317,8 +345,6 @@ export function activityFromRunEvent(
     case "tool_call.delta":
     case "turn.started":
     case "tool.truncated":
-    case "context.compacted":
-    case "context.usage":
     case "run.limit_approaching":
     case "run.paused":
     case "memory.written":

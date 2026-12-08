@@ -20,3 +20,16 @@ Start as a modular application, not a fleet of microservices. Separate the worke
 ![Component architecture](../diagrams/02-components.svg)
 
 [Editable Mermaid source](../diagrams/02-components.mmd) · [Documentation index](../README.md)
+
+## Web search
+
+`packages/core/src/web-search` owns the provider-neutral search and fetch
+surface. It has three adapters (Tavily, Brave, Exa), a provider registry,
+tenant settings/credentials, search/fetch caches, usage quotas, SSRF-safe page
+fetching, and the `web_search` / `web_fetch` built-in tools.
+
+The workspace has a default provider. Each agent can override it with
+`webSearchProvider`. Each provider has its own encrypted credential, so tenants
+can save all three and switch without re-entry. Search
+results are normalized before they reach the model; page content is wrapped as
+untrusted reference material.
