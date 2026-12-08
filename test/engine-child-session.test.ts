@@ -6,7 +6,7 @@ import {
   type AgentMessage,
   type ExecutionAdapter,
   type ExecutionStepContext,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { createSessionPort } from "../packages/core/src/runtime.js";
 
 interface RecordedStep {

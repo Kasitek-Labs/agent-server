@@ -1,6 +1,6 @@
 {
-  "name": "agent-server-client",
-  "version": "0.0.0",
+  "name": "@kasitek/agent-server-client",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "TypeScript client for agent-server.",
@@ -19,5 +19,18 @@
   },
   "dependencies": {
     "openapi-fetch": "^0.17.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iamenochchirima/agent-server.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://github.com/iamenochchirima/agent-server#readme",
+  "bugs": {
+    "url": "https://github.com/iamenochchirima/agent-server/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "Apache-2.0"
 }

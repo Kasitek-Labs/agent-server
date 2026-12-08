@@ -12,7 +12,7 @@ import {
   saveProviderCredential,
 } from "../packages/core/src/providers.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
-import { createScriptedModelAdapter } from "agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for provider tests");

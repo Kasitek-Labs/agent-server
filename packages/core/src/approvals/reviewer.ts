@@ -2,7 +2,7 @@ import type {
   ApprovalPolicy,
   ApprovalReviewer,
   ToolApprovalRequest,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 
 /**
  * High-risk substrings that must never be auto-approved. A policy rule can

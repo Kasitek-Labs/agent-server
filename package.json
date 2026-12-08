@@ -1,7 +1,7 @@
 {
-  "name": "agent-server",
+  "name": "@kasitek/agent-server",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Self-hostable agent management server built on agent-runtime.",
   "license": "Apache-2.0",
   "type": "module",
@@ -61,14 +61,14 @@
     "@mozilla/readability": "^0.6.0",
     "fastify": "^5.2.0",
     "fflate": "^0.8.3",
-    "agent-runtime": "file:../agent-runtime",
     "kysely": "^0.29.9",
     "linkedom": "^0.18.15",
     "mammoth": "^1.13.0",
     "pg": "^8.13.1",
     "turndown": "^7.2.5",
     "unpdf": "^2.2.3",
-    "zod": "^3.24.1"
+    "zod": "^3.24.1",
+    "@kasitek/agent-runtime": "file:../agent-runtime"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -86,5 +86,24 @@
     "typescript-eslint": "^8.74.0",
     "vitest": "^4.0.0"
   },
-  "packageManager": "pnpm@10.30.1+sha512.3590e550d5384caa39bd5c7c739f72270234b2f6059e13018f975c313b1eb9fefcc09714048765d4d9efe961382c312e624572c0420762bdc5d5940cdf9be73a"
+  "packageManager": "pnpm@10.30.1+sha512.3590e550d5384caa39bd5c7c739f72270234b2f6059e13018f975c313b1eb9fefcc09714048765d4d9efe961382c312e624572c0420762bdc5d5940cdf9be73a",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iamenochchirima/agent-server.git"
+  },
+  "homepage": "https://github.com/iamenochchirima/agent-server#readme",
+  "bugs": {
+    "url": "https://github.com/iamenochchirima/agent-server/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "agent",
+    "ai",
+    "server",
+    "api",
+    "sse",
+    "typescript"
+  ]
 }

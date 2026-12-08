@@ -5,7 +5,7 @@ import type {
   RunState,
   SessionRouteRecord,
   SessionRouteStore,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import type { Database } from "../../db/src/db.js";
 
 export class PgAgentSessionStore implements AgentSessionStore {
