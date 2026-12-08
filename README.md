@@ -64,7 +64,8 @@ The Agent Server connects the runtime and execution engine behind a standalone s
 
 ## Documentation
 
-See the [documentation](docs/README.md) for architecture, approvals, knowledge and RAG, security, and the operations runbook.
+- [Documentation](docs/README.md) — architecture, approvals, knowledge and RAG, and the operations runbook.
+- [Security policy](SECURITY.md)
 
 ## Contributing
 

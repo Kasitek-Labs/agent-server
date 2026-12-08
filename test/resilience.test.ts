@@ -3,7 +3,7 @@ import type {
   ModelProviderPort,
   ModelRequest,
   ModelResponse,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { ResilientModelProvider, providerMetrics } from "../packages/core/src/resilience.js";
 
 function response(content: string): ModelResponse {

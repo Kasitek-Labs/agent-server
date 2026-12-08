@@ -6,7 +6,7 @@ import {
   type JsonValue,
   type Message,
   type ToolApprovalDecision,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import type { Database } from "../../db/src/db.js";
 
 export interface SessionRow {

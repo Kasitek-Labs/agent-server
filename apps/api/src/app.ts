@@ -53,8 +53,8 @@ import type {
   ToolAnnotations,
   ToolRisk,
   ToolSource,
-} from "agent-runtime";
-import { approvalScopesFor, evaluateApproval } from "agent-runtime";
+} from "@kasitek/agent-runtime";
+import { approvalScopesFor, evaluateApproval } from "@kasitek/agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
@@ -241,8 +241,8 @@ async function agentKnowledgeFor(
   agentVersionId: string,
   config: AgentVersionConfig,
 ): Promise<{
-  port?: import("agent-runtime").KnowledgePort;
-  retrieval?: import("agent-runtime").RetrievalConfig;
+  port?: import("@kasitek/agent-runtime").KnowledgePort;
+  retrieval?: import("@kasitek/agent-runtime").RetrievalConfig;
   citationMode?: CitationMode;
 }> {
   const attachment = await knowledge.agentKnowledgeConfig(tenantId, agentVersionId);

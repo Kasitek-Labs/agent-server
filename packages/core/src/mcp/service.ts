@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { auth as oauthAuth } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { JsonObject, JsonSchema } from "agent-runtime";
+import type { JsonObject, JsonSchema } from "@kasitek/agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 import type { ToolConfig } from "../../../contracts/src/types.js";
 import type { ServerConfig } from "../config.js";

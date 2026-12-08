@@ -19,7 +19,7 @@ import {
   type RunEvent,
   type RunIdentity,
   type ToolDefinition,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { createHmac } from "node:crypto";
 import type { ServerConfig } from "./config.js";
 import { createResilientModelProvider } from "./resilience.js";

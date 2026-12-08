@@ -5,7 +5,7 @@ import { createDatabase, migrate, resetDatabase, type Database } from "../packag
 import { seedIdentity } from "../packages/core/src/auth.js";
 import { ensureBootstrapAdmin } from "../packages/core/src/accounts.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
-import { createScriptedModelAdapter } from "agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for account tests");

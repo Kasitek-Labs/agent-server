@@ -12,7 +12,7 @@ import {
   TerminalRunError,
   type AgentDefinition,
   type ToolDefinition,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { EngineHttpClient, EngineApiError } from "../packages/core/src/engine-client.js";
 import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
 import { EngineRunSession } from "../packages/core/src/engine-run-session.js";

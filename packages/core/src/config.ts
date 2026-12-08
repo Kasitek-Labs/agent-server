@@ -1,4 +1,4 @@
-import type { RunSource } from "agent-runtime";
+import type { RunSource } from "@kasitek/agent-runtime";
 import { z } from "zod";
 import type { CitationMode } from "./knowledge/contracts.js";
 
@@ -81,6 +81,7 @@ export interface ServerConfig {
   principalId: string;
   tenantName?: string;
   principalName?: string;
+  role?: "admin" | "user";
   executionMode: "inline" | "queue" | "engine";
   model: {
     apiKey: string;
@@ -127,6 +128,7 @@ const envSchema = z.object({
   SERVER_PRINCIPAL_ID: z.string().min(1).default("principal-dev"),
   SERVER_TENANT_NAME: z.string().min(1).default("Development tenant"),
   SERVER_PRINCIPAL_NAME: z.string().min(1).default("Development principal"),
+  SERVER_PRINCIPAL_ROLE: z.enum(["admin", "user"]).default("user"),
   EXECUTION_MODE: z.enum(["inline", "queue", "engine"]).default("inline"),
   OPENAI_API_KEY: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional(),
@@ -291,6 +293,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     principalId: parsed.SERVER_PRINCIPAL_ID,
     tenantName: parsed.SERVER_TENANT_NAME,
     principalName: parsed.SERVER_PRINCIPAL_NAME,
+    role: parsed.SERVER_PRINCIPAL_ROLE,
     executionMode: parsed.EXECUTION_MODE,
     model: {
       apiKey: parsed.OPENAI_API_KEY ?? parsed.OPENROUTER_API_KEY ?? "",

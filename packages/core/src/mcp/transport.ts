@@ -9,7 +9,7 @@ import type {
   JsonValue,
   McpCallToolResult,
   McpClientTransport,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { McpAuthRequired } from "./errors.js";
 import type { McpToolDescriptor, McpTransportType } from "./types.js";
 
