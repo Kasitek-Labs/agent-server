@@ -184,6 +184,19 @@ describe("MCP tools UI", () => {
         null,
         { timeout: 15_000 },
       );
+      await page.fill("#mcpSearch", "admin@kasitek.local");
+      await page.waitForFunction(
+        () => document.querySelector("#mcpCatalogueView")?.textContent?.includes("No tools match"),
+        null,
+        { timeout: 15_000 },
+      );
+      await page.click(".mcp-empty button");
+      await page.waitForFunction(
+        () => document.querySelector("#mcpCatalogueView")?.textContent?.includes("Linear"),
+        null,
+        { timeout: 15_000 },
+      );
+      expect(await page.inputValue("#mcpSearch")).toBe("");
       await page.click("#addCustomMcpButton");
       await page.fill("#mcpName", "UI MCP");
       await page.fill("#mcpDescription", "A local mock server");

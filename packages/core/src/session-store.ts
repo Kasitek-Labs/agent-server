@@ -2,9 +2,9 @@ import type {
   AgentMessage,
   AgentSessionDescriptor,
   AgentSessionStore,
-  ConversationRecord,
-  ConversationStore,
   RunState,
+  SessionRouteRecord,
+  SessionRouteStore,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
 
@@ -12,15 +12,48 @@ export class PgAgentSessionStore implements AgentSessionStore {
   constructor(
     private readonly db: Database,
     private readonly tenantId: string,
-    private readonly conversationId?: string,
   ) {}
 
   async create(descriptor: AgentSessionDescriptor): Promise<void> {
+    // Runtime session descriptors name their parent by run ID. Resolve that to
+    // the owning session so the SQL session tree stays queryable by
+    // parent_session_id/root_session_id.
+    const parentSessionId = descriptor.parentSessionId
+      ? (
+          await this.db.one<{ session_id: string }>(
+            `select session_id from runs where id = $1 and tenant_id = $2
+             union all
+             select session_id from sessions where session_id = $1 and tenant_id = $2
+             limit 1`,
+            [descriptor.parentSessionId, this.tenantId],
+          )
+        )?.session_id ?? descriptor.parentSessionId
+      : null;
+    const parent = parentSessionId
+      ? await this.db.one<{ root_session_id: string | null }>(
+          `select root_session_id from sessions where session_id = $1 and tenant_id = $2`,
+          [parentSessionId, this.tenantId],
+        )
+      : undefined;
+    const rootSessionId = parentSessionId
+      ? parent?.root_session_id ?? parentSessionId
+      : descriptor.rootSessionId;
     await this.db.query(
-      `insert into sessions(session_id, tenant_id, conversation_id, descriptor)
-       values ($1, $2, $3, $4::jsonb)
-       on conflict (session_id) do update set descriptor = excluded.descriptor, updated_at = now()`,
-      [descriptor.sessionId, this.tenantId, this.conversationId ?? null, JSON.stringify(descriptor)],
+      `insert into sessions(
+         session_id, tenant_id, kind, visibility, parent_session_id, root_session_id, descriptor
+       ) values ($1, $2, 'child', 'internal', $3, $4, $5::jsonb)
+       on conflict (session_id) do update set
+         descriptor = excluded.descriptor,
+         parent_session_id = coalesce(sessions.parent_session_id, excluded.parent_session_id),
+         root_session_id = coalesce(sessions.root_session_id, excluded.root_session_id),
+         updated_at = now()`,
+      [
+        descriptor.sessionId,
+        this.tenantId,
+        parentSessionId,
+        rootSessionId,
+        JSON.stringify(descriptor),
+      ],
     );
   }
 
@@ -70,8 +103,8 @@ export class PgAgentSessionStore implements AgentSessionStore {
     const rows = await this.db.query<{ descriptor: AgentSessionDescriptor }>(
       `select descriptor from sessions
        where tenant_id = $1
-         and ($2::text is null or descriptor->>'rootSessionId' = $2)
-         and ($3::text is null or descriptor->>'parentSessionId' = $3)
+         and ($2::text is null or root_session_id = $2)
+         and ($3::text is null or parent_session_id = $3)
        order by updated_at asc`,
       [this.tenantId, owner?.rootSessionId ?? null, owner?.parentSessionId ?? null],
     );
@@ -111,48 +144,43 @@ export class PgAgentSessionStore implements AgentSessionStore {
   }
 }
 
-export class PgConversationStore implements ConversationStore {
+export class PgSessionRouteStore implements SessionRouteStore {
   constructor(
     private readonly db: Database,
     private readonly tenantId: string,
-    private readonly conversationId: string,
+    private readonly sessionId: string,
   ) {}
 
-  async get(id: string): Promise<ConversationRecord | undefined> {
-    if (id !== this.conversationId) return undefined;
+  async get(id: string): Promise<SessionRouteRecord | undefined> {
+    if (id !== this.sessionId) return undefined;
     const row = await this.db.one<{
-      active_agent_id: string;
+      active_agent_id: string | null;
       parent_agent_id: string | null;
+      created_at: Date;
       updated_at: Date;
     }>(
-      `select active_agent_id, parent_agent_id, updated_at
-       from conversation_routes where conversation_id = $1`,
-      [id],
+      `select active_agent_id, parent_agent_id, created_at, updated_at
+       from sessions where session_id = $1 and tenant_id = $2`,
+      [id, this.tenantId],
     );
-    if (!row) return undefined;
+    if (!row?.active_agent_id) return undefined;
     return {
-      conversationId: id,
+      sessionId: id,
       activeAgentId: row.active_agent_id,
       ...(row.parent_agent_id ? { parentAgentId: row.parent_agent_id } : {}),
-      createdAtMs: row.updated_at.getTime(),
+      createdAtMs: row.created_at.getTime(),
       updatedAtMs: row.updated_at.getTime(),
     };
   }
 
-  async put(record: ConversationRecord): Promise<void> {
+  async put(record: SessionRouteRecord): Promise<void> {
     await this.db.query(
-      `insert into conversation_routes(conversation_id, active_agent_id, parent_agent_id, updated_at)
-       values ($1, $2, $3, now())
-       on conflict (conversation_id) do update
-         set active_agent_id = excluded.active_agent_id,
-             parent_agent_id = excluded.parent_agent_id,
-             updated_at = now()`,
-      [record.conversationId, record.activeAgentId, record.parentAgentId ?? null],
-    );
-    await this.db.query(
-      `update conversations set active_agent_id = $2, parent_agent_id = $3, updated_at = now()
-       where id = $1 and tenant_id = $4`,
-      [record.conversationId, record.activeAgentId, record.parentAgentId ?? null, this.tenantId],
+      `update sessions set
+         active_agent_id = $2,
+         parent_agent_id = $3,
+         updated_at = now()
+       where session_id = $1 and tenant_id = $4`,
+      [record.sessionId, record.activeAgentId, record.parentAgentId ?? null, this.tenantId],
     );
   }
 }

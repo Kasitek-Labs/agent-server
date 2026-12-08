@@ -29,6 +29,7 @@ export function approvalRequestFromPending(
   return {
     id: pending.requestId ?? pending.opId,
     runId,
+    ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
     callId: pending.callId,
     toolName: pending.toolName,
     ...(pending.displayName ? { displayName: pending.displayName } : {}),

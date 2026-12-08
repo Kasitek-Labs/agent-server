@@ -25,9 +25,8 @@ async function seedOldData(): Promise<void> {
   const agentId = randomUUID();
   const versionId = randomUUID();
   const deploymentId = randomUUID();
-  const conversationId = randomUUID();
-  const runId = randomUUID();
   const sessionId = randomUUID();
+  const runId = randomUUID();
   await db.query(`insert into tenants(id, name) values ('tenant-r', 'Retention')`);
   await db.query(`insert into principals(id, tenant_id, name) values ('principal-r', 'tenant-r', 'P')`);
   await db.query(`insert into agents(id, tenant_id, name) values ($1, 'tenant-r', 'agent')`, [agentId]);
@@ -42,24 +41,29 @@ async function seedOldData(): Promise<void> {
     [deploymentId, agentId, versionId],
   );
   await db.query(
-    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-     values ($1, 'tenant-r', $2, $3)`,
-    [conversationId, deploymentId, agentId],
+    `insert into sessions(
+       session_id, tenant_id, kind, visibility, root_session_id, deployment_id,
+       active_agent_id, descriptor, updated_at
+     ) values (
+       $1, 'tenant-r', 'root', 'user', $1, $2, $3, $4::jsonb, now() - interval '60 days'
+     )`,
+    [sessionId, deploymentId, agentId, JSON.stringify({ sessionId, agentId, status: "closed" })],
   );
   await db.query(
-    `insert into messages(id, conversation_id, role, content, created_at)
-     values ($1, $2, 'user', 'old', now() - interval '60 days')`,
-    [randomUUID(), conversationId],
+    `insert into session_transcript(
+       session_id, sequence, message_id, role, payload, ui_visible, created_at
+     ) values ($1, 1, $2, 'user', $3::jsonb, true, now() - interval '60 days')`,
+    [sessionId, randomUUID(), JSON.stringify({ id: randomUUID(), role: "user", content: "old" })],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input)
+    `insert into runs(id, tenant_id, principal_id, session_id, agent_id, agent_version_id, status, input)
      values ($1, 'tenant-r', 'principal-r', $2, $3, $4, 'completed', '{}'::jsonb)`,
-    [runId, conversationId, agentId, versionId],
+    [runId, sessionId, agentId, versionId],
   );
   await db.query(
-    `insert into run_events(tenant_id, run_id, conversation_id, type, data, created_at)
+    `insert into run_events(tenant_id, run_id, session_id, type, data, created_at)
      values ('tenant-r', $1, $2, 'run.completed', '{}'::jsonb, now() - interval '60 days')`,
-    [runId, conversationId],
+    [runId, sessionId],
   );
   await db.query(
     `insert into approval_requests(
@@ -84,11 +88,6 @@ async function seedOldData(): Promise<void> {
      values ('tenant-r', 'tool', 'old', 'completed', now() - interval '60 days')`,
   );
   await db.query(
-    `insert into sessions(session_id, tenant_id, descriptor, updated_at)
-     values ($1, 'tenant-r', $2::jsonb, now() - interval '60 days')`,
-    [sessionId, JSON.stringify({ sessionId, agentId, status: "closed" })],
-  );
-  await db.query(
     `insert into audit_log(tenant_id, principal_id, action, resource_type, created_at)
      values ('tenant-r', 'principal-r', 'old.action', 'test', now() - interval '60 days')`,
   );
@@ -103,7 +102,8 @@ describe("retention", () => {
     expect(counts.approvals).toBe(1);
     expect(counts.outboxJobs).toBe(1);
     expect(counts.toolEffects).toBe(1);
-    expect(counts.sessions).toBe(1);
+    // The recent run keeps its session alive even though the chat is closed.
+    expect(counts.sessions).toBe(0);
     expect(counts.auditLog).toBe(1);
     expect(counts.idempotency).toBe(1);
     expect(counts.runs).toBe(0);
@@ -116,8 +116,8 @@ describe("retention", () => {
     const counts = await runRetention(db, 30, { dryRun: true });
     expect(counts.messages).toBe(1);
     expect(counts.idempotency).toBe(1);
-    const message = await db.one(`select 1 from messages`);
-    expect(message).toBeDefined();
+    const transcript = await db.one(`select 1 from session_transcript`);
+    expect(transcript).toBeDefined();
     const idempotency = await db.one(`select 1 from run_idempotency`);
     expect(idempotency).toBeDefined();
   });
@@ -129,6 +129,7 @@ describe("retention", () => {
     );
     const counts = await runRetention(db, 30);
     expect(counts.runs).toBe(1);
+    expect(counts.sessions).toBe(1);
     const run = await db.one(`select 1 from runs where tenant_id = 'tenant-r'`);
     expect(run).toBeUndefined();
   });
@@ -141,8 +142,8 @@ describe("retention", () => {
     expect(counts.runEvents).toBe(0);
     expect(counts.sessions).toBe(0);
     expect(counts.auditLog).toBe(0);
-    const message = await db.one(`select 1 from messages`);
-    expect(message).toBeDefined();
+    const transcript = await db.one(`select 1 from session_transcript`);
+    expect(transcript).toBeDefined();
   });
 });
 

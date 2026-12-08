@@ -53,41 +53,6 @@ export const openapiOperations = [
   },
   {
     "method": "GET",
-    "path": "/v1/conversations",
-    "description": null
-  },
-  {
-    "method": "POST",
-    "path": "/v1/conversations",
-    "description": null
-  },
-  {
-    "method": "GET",
-    "path": "/v1/conversations/{id}",
-    "description": null
-  },
-  {
-    "method": "PATCH",
-    "path": "/v1/conversations/{id}",
-    "description": null
-  },
-  {
-    "method": "POST",
-    "path": "/v1/conversations/{id}/messages",
-    "description": null
-  },
-  {
-    "method": "GET",
-    "path": "/v1/conversations/{id}/tree",
-    "description": null
-  },
-  {
-    "method": "GET",
-    "path": "/v1/conversations/{id}/events/stream",
-    "description": null
-  },
-  {
-    "method": "GET",
     "path": "/v1/runs/{id}",
     "description": null
   },
@@ -112,12 +77,12 @@ export const openapiOperations = [
     "description": null
   },
   {
-    "method": "POST",
-    "path": "/v1/conversations/{id}/sessions",
+    "method": "GET",
+    "path": "/v1/sessions/{id}",
     "description": null
   },
   {
-    "method": "GET",
+    "method": "PATCH",
     "path": "/v1/sessions/{id}",
     "description": null
   },
@@ -443,11 +408,6 @@ export const openapiOperations = [
   },
   {
     "method": "GET",
-    "path": "/v1/conversations/{id}/activity",
-    "description": null
-  },
-  {
-    "method": "GET",
     "path": "/v1/activity",
     "description": null
   },
@@ -639,6 +599,66 @@ export const openapiOperations = [
   {
     "method": "GET",
     "path": "/v1/approvals/audit",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/sessions",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sessions",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/sessions/{id}/transcript",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/sessions/{id}/tree",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sessions/{id}/fork",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/sessions/{id}/activity",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/sessions/{id}/sessions",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/web-search",
+    "description": null
+  },
+  {
+    "method": "PUT",
+    "path": "/v1/web-search",
+    "description": null
+  },
+  {
+    "method": "POST",
+    "path": "/v1/web-search/test",
+    "description": null
+  },
+  {
+    "method": "GET",
+    "path": "/v1/web-search/usage",
+    "description": null
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/web-search/credentials/{provider}",
     "description": null
   }
 ] as const;

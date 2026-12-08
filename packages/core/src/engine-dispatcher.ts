@@ -98,10 +98,21 @@ export class EngineDispatcher {
       tenant_id: string;
     }>(
       `with ready as (
-         select id from outbox_jobs
-         where status = 'pending' and available_at <= now()
-         order by id asc
-         for update skip locked
+         select j.id from outbox_jobs j
+         join runs r on r.id = j.run_id
+         where j.status = 'pending' and j.available_at <= now()
+           and (
+             r.parent_run_id is not null
+             or not exists (
+               select 1 from runs earlier
+               where earlier.session_id = r.session_id
+                 and earlier.id <> r.id
+                 and earlier.status not in ('completed', 'failed', 'cancelled', 'handoff')
+                 and (earlier.created_at, earlier.id) < (r.created_at, r.id)
+             )
+           )
+         order by j.id asc
+         for update of j skip locked
          limit 1
        )
        update outbox_jobs j

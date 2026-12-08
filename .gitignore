@@ -5,3 +5,6 @@ dist/
 !.env.example
 *.tsbuildinfo
 coverage/
+
+backups/
+data/

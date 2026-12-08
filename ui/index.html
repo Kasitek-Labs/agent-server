@@ -84,10 +84,6 @@
           <div class="nav-label">Agents</div>
           <div id="agentsList" class="agent-list"></div>
         </section>
-        <section class="nav-section">
-          <div class="nav-label">Recent chats</div>
-          <div id="conversationsList" class="chat-list"></div>
-        </section>
       </div>
       <div class="sidebar-bottom">
         <div id="status" class="sidebar-status" role="status"></div>
@@ -101,42 +97,46 @@
     <main class="main">
       <header class="main-header">
         <div class="header-left">
-          <button id="agentMenu" class="agent-heading" type="button">
-            <span id="agentTitle">No agent</span>
-            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
+          <button id="backToChats" class="header-icon back-button" type="button" aria-label="Back to chats" title="Back to chats" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg>
           </button>
-          <div class="provider-picker chat-model-picker">
-            <button id="chatModelButton" class="chat-model-button" type="button" aria-haspopup="listbox" aria-expanded="false" disabled>
-              <span id="chatModelLabel">No model</span>
-              <span class="provider-select-chevron">⌄</span>
+          <div class="chat-identity">
+            <button id="agentMenu" class="agent-heading" type="button">
+              <span id="agentTitle">No agent</span>
+              <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"></path></svg>
             </button>
-            <div id="chatModelMenu" class="provider-select-menu chat-model-menu" hidden>
-              <input id="chatModelSearch" class="provider-search" placeholder="Search models" autocomplete="off" />
-              <div id="chatModelOptions" class="provider-options" role="listbox"></div>
-              <div id="chatModelCustom" class="model-custom" hidden>
-                <input id="chatModelCustomInput" autocomplete="off" placeholder="Custom model ID" />
-                <button id="chatModelCustomUse" class="btn secondary" type="button">Use</button>
-              </div>
-            </div>
+            <button id="runChip" class="run-status" type="button" title="Open activity" hidden>queued</button>
           </div>
         </div>
         <div class="header-actions">
-          <button id="approvalModeChip" class="run-chip approval-mode-chip" type="button" title="Approval mode">Ask for approval</button>
           <button id="openApprovals" class="header-action approvals-button" type="button" title="Approval inbox">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6z"></path><path d="M9 8h6M9 12h6M9 16h4"></path></svg>
             Approvals
             <span id="approvalsBadge" class="approvals-badge" hidden>0</span>
           </button>
-          <button id="runChip" class="run-chip" type="button" hidden>queued</button>
           <button id="configureAgent" class="header-action" type="button" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path><circle cx="16" cy="7" r="2"></circle><circle cx="8" cy="17" r="2"></circle></svg>
             Configure
           </button>
-          <button id="newConversation" class="header-icon" type="button" aria-label="New conversation" title="New conversation">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z"></path><path d="m13.5 6.5 4 4"></path></svg>
+          <button id="newConversation" class="new-chat-button" type="button" aria-label="New chat" title="New chat">
+            <span class="plus" aria-hidden="true">+</span> New chat
           </button>
         </div>
       </header>
+
+      <section id="agentHome" class="agent-home" hidden>
+        <div class="agent-home-head">
+          <div>
+            <h2>Chats</h2>
+            <p id="agentHomeSub" class="agent-home-sub"></p>
+          </div>
+          <button id="agentHomeNewChat" class="btn primary agent-home-new" type="button">
+            <span class="plus" aria-hidden="true">+</span> New chat
+          </button>
+        </div>
+        <input id="agentChatSearch" class="agent-home-search" placeholder="Search chats" autocomplete="off" />
+        <div id="agentHomeList" class="agent-home-list"></div>
+      </section>
 
       <div id="chatScroll" class="chat-scroll">
         <button id="loadOlder" class="text-button load-older" type="button" hidden>Load older messages</button>
@@ -161,18 +161,40 @@
         </section>
       </div>
 
-      <div id="approval" class="approval" hidden>
-        <div>
-          <div class="approval-label">Approval needed</div>
-          <div id="approvalDetail" class="approval-detail"></div>
+      <div id="composerWrap" class="composer-wrap">
+        <div class="composer-toolbar">
+          <div class="provider-picker chat-model-picker">
+            <button id="chatModelButton" class="chat-model-button" type="button" aria-haspopup="listbox" aria-expanded="false" disabled>
+              <span id="chatModelLabel">No model</span>
+              <span class="provider-select-chevron">⌄</span>
+            </button>
+            <div id="chatModelMenu" class="provider-select-menu chat-model-menu" hidden>
+              <input id="chatModelSearch" class="provider-search" placeholder="Search models" autocomplete="off" />
+              <div id="chatModelOptions" class="provider-options" role="listbox"></div>
+              <div id="chatModelCustom" class="model-custom" hidden>
+                <input id="chatModelCustomInput" autocomplete="off" placeholder="Custom model ID" />
+                <button id="chatModelCustomUse" class="btn secondary" type="button">Use</button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-context">
+            <button id="contextMeter" class="context-button" type="button" aria-haspopup="dialog" aria-expanded="false" title="Context usage" hidden>
+              <span id="contextRing" class="context-ring" aria-hidden="true"></span>
+              <span id="contextMeterLabel">0%</span>
+            </button>
+            <div id="contextPopover" class="context-popover" role="dialog" aria-label="Context usage details" hidden>
+              <div class="context-popover-head">Context window</div>
+              <dl class="context-popover-list">
+                <div><dt>Used</dt><dd id="contextUsed">—</dd></div>
+                <div><dt>Window</dt><dd id="contextWindow">—</dd></div>
+                <div><dt>Reserved for reply</dt><dd id="contextReserve">—</dd></div>
+                <div><dt>Trigger</dt><dd id="contextTrigger">—</dd></div>
+              </dl>
+              <p id="contextCompaction" class="context-popover-note">No compaction in this chat.</p>
+              <p class="context-popover-note muted">Compacts automatically at 80% of the usable window. The hard cap at 95% can’t be disabled.</p>
+            </div>
+          </div>
         </div>
-        <div class="approval-actions">
-          <button id="deny" class="btn secondary" type="button">Deny</button>
-          <button id="approve" class="btn primary" type="button">Approve</button>
-        </div>
-      </div>
-
-      <div class="composer-wrap">
         <div class="composer">
           <textarea id="message" rows="1" placeholder="Message Assistant..." aria-label="Message"></textarea>
           <button id="send" class="send-button" type="button" aria-label="Send" title="Send">
@@ -258,6 +280,7 @@
           <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="tools">Tools</button>
           <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="delegation">Delegation</button>
           <button class="agent-tab" id="agentKnowledgeTab" type="button" role="tab" aria-selected="false" data-agent-tab="knowledge">Knowledge</button>
+          <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="context">Context</button>
           <button class="agent-tab" type="button" role="tab" aria-selected="false" data-agent-tab="advanced">Advanced</button>
         </div>
         <div class="agent-panels">
@@ -294,6 +317,20 @@
           </section>
           <section class="agent-panel" data-agent-panel="tools" hidden>
             <p class="field-hint">Choose the connections and tools this agent can call.</p>
+            <div class="agent-web-search">
+              <div class="web-search-connect-head">
+                <div>
+                  <h3 class="settings-title">Web search</h3>
+                  <p class="field-hint">Choose the provider this agent should use. Keys are shared across the workspace.</p>
+                </div>
+              </div>
+              <div id="agentWebSearchCards" class="web-search-provider-grid"></div>
+              <label class="check-row">
+                <input id="agentWebAccess" type="checkbox" />
+                <span>Web access<small class="check-sub">Allow this agent to search the web and read pages.</small></span>
+              </label>
+              <div id="agentWebSearchStatus" class="invite-status" role="status" aria-live="polite"></div>
+            </div>
             <div id="agentToolsList" class="option-list"></div>
             <p class="meta" id="toolsSummary">None</p>
             <div class="button-row">
@@ -319,6 +356,42 @@
               <button id="openAttachKnowledge" class="btn secondary" type="button">Attach collection</button>
             </div>
             <div id="agentKnowledgeStatus" class="invite-status" role="status" aria-live="polite"></div>
+          </section>
+          <section class="agent-panel" data-agent-panel="context" hidden>
+            <p class="field-hint">Controls how much conversation history this agent sends to the model. Leave a field blank to use the model’s real context window and the defaults.</p>
+            <div class="advanced-grid">
+              <label class="field">
+                <span>Context window (tokens)</span>
+                <input id="agentContextWindow" type="number" min="1024" step="1" placeholder="Auto from model" />
+                <span class="field-hint">Override the model catalog value only when you know the deployment’s real window.</span>
+              </label>
+              <label class="field">
+                <span>Cost window (%)</span>
+                <input id="agentCostWindowRatio" type="number" min="10" max="100" step="1" placeholder="100" />
+                <span class="field-hint">Use less than 100 to budget against a share of the window. It never grants more than the model’s real window.</span>
+              </label>
+              <label class="field">
+                <span>Compact at (%)</span>
+                <input id="agentCompactAt" type="number" min="55" max="95" step="1" placeholder="80" />
+                <span class="field-hint">Major compaction starts here. Maintenance starts at 50%.</span>
+              </label>
+              <label class="field">
+                <span>Keep recent tokens</span>
+                <input id="agentKeepRecentTokens" type="number" min="256" step="1" placeholder="Auto" />
+                <span class="field-hint">The newest tokens stay verbatim when older turns are summarized.</span>
+              </label>
+              <label class="field">
+                <span>Summary max tokens</span>
+                <input id="agentSummaryMaxTokens" type="number" min="400" step="1" placeholder="Auto" />
+                <span class="field-hint">Budget for an LLM-generated checkpoint summary.</span>
+              </label>
+              <label class="field">
+                <span>Max tool result tokens</span>
+                <input id="agentMaxToolResultTokens" type="number" min="256" step="1" placeholder="Auto" />
+                <span class="field-hint">Oversized tool results are capped when they enter context.</span>
+              </label>
+            </div>
+            <p class="field-hint">The hard cap at 95% of the usable window is always enforced and can’t be disabled.</p>
           </section>
           <section class="agent-panel" data-agent-panel="advanced" hidden>
             <div class="advanced-grid">
@@ -358,6 +431,7 @@
           <button class="settings-tab" id="tabProvider" type="button" data-settings-tab="provider" hidden>AI provider</button>
           <button class="settings-tab" id="tabApiKeys" type="button" data-settings-tab="api-keys" hidden>API keys</button>
           <button class="settings-tab" id="tabTools" type="button" data-settings-tab="tools" hidden>Tools</button>
+          <button class="settings-tab" id="tabWebSearch" type="button" data-settings-tab="web-search" hidden>Web search advanced</button>
           <button class="settings-tab" id="tabKnowledge" type="button" data-settings-tab="knowledge">Knowledge</button>
           <button class="settings-tab" id="tabTeam" type="button" data-settings-tab="team" hidden>Team</button>
           <button class="settings-tab" id="tabSystem" type="button" data-settings-tab="system" hidden>System</button>
@@ -400,8 +474,31 @@
               </div>
               <button id="addCustomMcpButton" class="btn primary" type="button">Add custom MCP</button>
             </div>
+            <div class="web-search-connect">
+              <div class="web-search-connect-head">
+                <div>
+                  <h3 class="settings-title">Web search</h3>
+                  <p class="field-hint">Connect one search provider. Agents can then search the web and read pages.</p>
+                </div>
+                <button id="webSearchAdvanced" class="text-button" type="button">Advanced settings</button>
+              </div>
+              <div id="webSearchProviderCards" class="web-search-provider-grid"></div>
+              <div id="webSearchToolsStatus" class="invite-status" role="status" aria-live="polite"></div>
+            </div>
             <div class="tools-toolbar">
-              <input id="mcpSearch" placeholder="Search tools…" autocomplete="off" />
+              <input
+                id="mcpSearch"
+                type="search"
+                name="mcp-tool-search"
+                placeholder="Search tools…"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                aria-label="Search tools"
+              />
               <div class="tools-tabs" role="tablist" aria-label="Tools view">
                 <button id="mcpTabCatalogue" class="tools-tab active" type="button" role="tab" aria-selected="true">Catalogue</button>
                 <button id="mcpTabConnected" class="tools-tab" type="button" role="tab" aria-selected="false">Connected <span id="mcpConnectedCount" class="tools-count">0</span></button>
@@ -416,6 +513,55 @@
               <button id="addCredentialButton" class="btn secondary" type="button">Add credential</button>
               <div id="credentialStatus" class="invite-status"></div>
             </details>
+          </section>
+
+          <section id="webSearchSection" class="settings-panel" data-settings-panel="web-search" hidden>
+            <h3 class="settings-title">Web search</h3>
+            <p class="field-hint">Search the live web with Tavily, Brave, or Exa. Keys are encrypted and never returned.</p>
+            <label class="check-row">
+              <input id="webSearchEnabled" type="checkbox" />
+              <span>Enable web search for this workspace</span>
+            </label>
+            <label class="field">
+              <span>Provider</span>
+              <select id="webSearchProvider">
+                <option value="tavily">Tavily</option>
+                <option value="brave">Brave Search</option>
+                <option value="exa">Exa</option>
+              </select>
+            </label>
+            <p id="webSearchProviderStatus" class="meta"></p>
+            <label class="field">
+              <span>API key</span>
+              <input id="webSearchApiKey" type="password" autocomplete="off" placeholder="Leave blank to keep the saved key" />
+            </label>
+            <details class="provider-advanced">
+              <summary>Advanced</summary>
+              <label class="field"><span>Endpoint override</span><input id="webSearchBaseUrl" placeholder="Leave blank for the provider default" /></label>
+              <div class="advanced-grid">
+                <label class="field"><span>Default results</span><input id="webSearchDefaultLimit" type="number" min="1" max="20" /></label>
+                <label class="field"><span>Max results</span><input id="webSearchMaxLimit" type="number" min="1" max="20" /></label>
+                <label class="field"><span>Context tokens</span><input id="webSearchContextTokens" type="number" min="1024" max="32768" /></label>
+                <label class="field"><span>Max snippet chars</span><input id="webSearchMaxSnippetChars" type="number" min="100" max="4000" /></label>
+                <label class="field"><span>Daily searches</span><input id="webSearchDailySearchQuota" type="number" min="0" /></label>
+                <label class="field"><span>Daily fetches</span><input id="webSearchDailyFetchQuota" type="number" min="0" /></label>
+                <label class="field"><span>Search cache TTL (s)</span><input id="webSearchCacheTtl" type="number" min="0" /></label>
+                <label class="field"><span>Fetch cache TTL (s)</span><input id="webSearchFetchCacheTtl" type="number" min="0" /></label>
+              </div>
+              <label class="check-row">
+                <input id="webSearchSafeSearch" type="checkbox" />
+                <span>Safe search</span>
+              </label>
+              <label class="field"><span>Allowed domains</span><textarea id="webSearchAllowedDomains" rows="2" placeholder="example.com, docs.example.com"></textarea></label>
+              <label class="field"><span>Blocked domains</span><textarea id="webSearchBlockedDomains" rows="2" placeholder="spam.example"></textarea></label>
+            </details>
+            <div class="button-row">
+              <button id="webSearchSave" class="btn primary" type="button">Save</button>
+              <button id="webSearchTest" class="btn secondary" type="button">Test connection</button>
+              <button id="webSearchRemoveKey" class="btn secondary" type="button">Remove key</button>
+            </div>
+            <div id="webSearchStatus" class="invite-status" role="status" aria-live="polite"></div>
+            <p id="webSearchUsage" class="meta"></p>
           </section>
 
           <section id="teamSection" class="settings-panel" data-settings-panel="team" hidden>
@@ -632,6 +778,40 @@
     </div>
   </dialog>
 
+  <dialog id="webSearchConnectDialog" class="dialog small-dialog">
+    <form id="webSearchConnectForm">
+      <div class="dialog-head">
+        <div class="web-search-dialog-title">
+          <span id="webSearchConnectIcon" class="web-search-dialog-icon" aria-hidden="true"></span>
+          <h2 id="webSearchConnectTitle">Connect web search</h2>
+        </div>
+        <button id="webSearchConnectClose" class="icon-button" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="dialog-body">
+        <p id="webSearchConnectHint" class="field-hint"></p>
+        <label class="field">
+          <span>API key</span>
+          <div class="secret-input">
+            <input id="webSearchConnectKey" type="password" autocomplete="off" placeholder="Paste the provider API key" />
+            <button id="webSearchConnectShow" class="text-button" type="button">Show</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Endpoint override (optional)</span>
+          <input id="webSearchConnectBaseUrl" placeholder="Leave blank for the provider default" />
+        </label>
+        <div id="webSearchConnectStatus" class="invite-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="dialog-foot">
+        <p class="dialog-note">The key is encrypted and never returned.</p>
+        <div class="dialog-actions">
+          <button id="webSearchConnectCancel" class="btn secondary" type="button">Cancel</button>
+          <button id="webSearchConnectSubmit" class="btn primary" type="submit">Connect &amp; test</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="providerDialog" class="dialog small-dialog">
     <form id="providerForm">
       <div class="dialog-head">
@@ -813,8 +993,13 @@
         <label class="field" id="mcpBearerField" hidden><span>Bearer token</span><input id="mcpBearerToken" type="password" autocomplete="off" placeholder="Token" /></label>
         <div id="mcpOAuthFields" hidden>
           <p class="field-hint" id="mcpOAuthSetupNote"></p>
+          <div class="summary-row" id="mcpOAuthCallbackRow">
+            <span>Callback URL</span>
+            <code id="mcpOAuthCallback">—</code>
+          </div>
+          <p class="field-hint">Register this exact callback URL in the provider’s OAuth app. Google and GitHub do not support automatic client registration.</p>
           <label class="field"><span>Scope <span class="field-optional">optional</span></span><input id="mcpScope" placeholder="Discovered automatically if blank" /></label>
-          <details class="mcp-advanced">
+          <details id="mcpOAuthAdvanced" class="mcp-advanced">
             <summary>Advanced OAuth settings</summary>
             <label class="field"><span>Client ID <span class="field-optional">optional</span></span><input id="mcpClientId" autocomplete="off" /></label>
             <label class="field"><span>Client secret <span class="field-optional">optional</span></span><input id="mcpClientSecret" type="password" autocomplete="off" /></label>
@@ -848,11 +1033,16 @@
       <div class="summary-row"><span>Server</span><span id="mcpDetailUrl"></span></div>
       <div class="summary-row"><span>Authentication</span><span id="mcpDetailAuth"></span></div>
       <div class="summary-row"><span>Status</span><span id="mcpDetailStatus"></span></div>
+      <div class="summary-row" id="mcpDetailCallbackRow">
+        <span>OAuth callback</span>
+        <code id="mcpDetailCallback"></code>
+      </div>
       <p class="field-hint">This workspace credential is shared by all agents.</p>
       <div id="mcpDetailError" class="form-error"></div>
       <h3 class="settings-title">Tools</h3>
       <div id="mcpDetailTools" class="mcp-tool-list"></div>
       <div class="button-row">
+        <button id="mcpDetailConfigure" class="btn secondary" type="button">OAuth settings</button>
         <button id="mcpDetailReconnect" class="btn secondary" type="button">Reconnect</button>
         <button id="mcpDetailRefresh" class="btn secondary" type="button">Refresh tools</button>
         <button id="mcpDetailDisconnect" class="btn secondary" type="button">Disconnect</button>

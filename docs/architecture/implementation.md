@@ -35,7 +35,7 @@ the claim is released for immediate reclamation.
 
 ## Data ownership
 
-Server owns tenants, principals, API keys, agents, versions, deployments, tools, conversations, messages, runs, events, approvals, and sessions. The execution engine owns the durable step journal, leases, retries, suspension, and recovery; it does not own conversation/session state.
+Server owns tenants, principals, API keys, agents, versions, deployments, tools, sessions, transcripts, runs, events, and approvals. The execution engine owns the durable step journal, leases, retries, suspension, and recovery; it does not own conversation/session state.
 
 ## Engine seam
 

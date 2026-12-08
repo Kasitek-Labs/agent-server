@@ -1,7 +1,8 @@
 import { configFromEnv } from "../../../packages/core/src/config.js";
 import { createDatabase, migrate } from "../../../packages/db/src/db.js";
-import { createProviderAwareModelFactory } from "../../../packages/core/src/providers.js";
+import { createProviderAwareModelFactory, secretsKeyFor } from "../../../packages/core/src/providers.js";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
+import { WebSearchService } from "../../../packages/core/src/web-search/service.js";
 import {
   createEngineClient,
   createEngineClientForTenant,
@@ -30,12 +31,15 @@ const mcp = createMcpConnectionService(db, config);
 const knowledge = createKnowledgeService(db, config, {
   workerId: `${config.workerId}-knowledge`,
 });
+const webSearch = new WebSearchService(db, secretsKeyFor(config));
 const executor = new LocalRunExecutor({
   db,
   config,
   modelFactory: createProviderAwareModelFactory(db, config),
   knowledge,
   mcp,
+  generateSessionTitles: true,
+  webSearch,
 });
 const workerCount = Math.max(
   1,

@@ -42,8 +42,8 @@ export class LocalWorker {
         [row.run_id],
       );
       await this.db.query(
-        `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-         select tenant_id, id, conversation_id, 'run.retrying',
+        `insert into run_events(tenant_id, run_id, session_id, type, data)
+         select tenant_id, id, session_id, 'run.retrying',
                 jsonb_build_object('attempt', $2::int, 'reason', 'expired_worker_lease')
          from runs where id = $1`,
         [row.run_id, row.attempts],
@@ -68,10 +68,21 @@ export class LocalWorker {
     await this.reclaimExpiredLeases();
     const job = await this.db.one<{ id: string; run_id: string; attempts: number }>(
       `with ready as (
-         select id from outbox_jobs
-         where status = 'pending' and available_at <= now()
-         order by id asc
-         for update skip locked
+         select j.id from outbox_jobs j
+         join runs r on r.id = j.run_id
+         where j.status = 'pending' and j.available_at <= now()
+           and (
+             r.parent_run_id is not null
+             or not exists (
+               select 1 from runs earlier
+               where earlier.session_id = r.session_id
+                 and earlier.id <> r.id
+                 and earlier.status not in ('completed', 'failed', 'cancelled', 'handoff')
+                 and (earlier.created_at, earlier.id) < (r.created_at, r.id)
+             )
+           )
+         order by j.id asc
+         for update of j skip locked
          limit 1
        )
        update outbox_jobs j
@@ -144,8 +155,8 @@ export class LocalWorker {
           [job.run_id],
         );
         await this.db.query(
-          `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-           select tenant_id, id, conversation_id, 'run.retrying',
+          `insert into run_events(tenant_id, run_id, session_id, type, data)
+           select tenant_id, id, session_id, 'run.retrying',
                   jsonb_build_object('attempt', $2::int, 'reason', 'run_failed')
            from runs where id = $1`,
           [job.run_id, job.attempts],
@@ -177,8 +188,8 @@ export class LocalWorker {
             [job.run_id, JSON.stringify({ code: "WORKER_ERROR", message })],
           );
           await this.db.query(
-            `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-             select tenant_id, id, conversation_id, 'run.retrying',
+            `insert into run_events(tenant_id, run_id, session_id, type, data)
+             select tenant_id, id, session_id, 'run.retrying',
                     jsonb_build_object('attempt', $2::int, 'reason', 'worker_error', 'message', $3::text)
              from runs where id = $1`,
             [job.run_id, job.attempts, message],
@@ -218,8 +229,8 @@ export class LocalWorker {
       [runId, JSON.stringify({ code: "DEAD_LETTER", message })],
     );
     await this.db.query(
-      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-       select tenant_id, id, conversation_id, 'run.dead_letter',
+      `insert into run_events(tenant_id, run_id, session_id, type, data)
+       select tenant_id, id, session_id, 'run.dead_letter',
               jsonb_build_object('attempt', $2::int, 'message', $3::text)
        from runs where id = $1`,
       [runId, attempt, message],

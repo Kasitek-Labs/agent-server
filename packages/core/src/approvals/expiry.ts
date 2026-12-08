@@ -27,8 +27,8 @@ export async function expirePendingApprovals(
   );
   for (const row of expired) {
     await db.query(
-      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-       select tenant_id, id, conversation_id, 'approval.expired',
+      `insert into run_events(tenant_id, run_id, session_id, type, data)
+       select tenant_id, id, session_id, 'approval.expired',
               jsonb_build_object('requestId', $2::text, 'approvalId', $3::text)
        from runs where id = $1`,
       [row.run_id, row.request_id, row.id],
@@ -77,8 +77,8 @@ export async function escalatePendingApprovals(
   );
   for (const row of escalated) {
     await db.query(
-      `insert into run_events(tenant_id, run_id, conversation_id, type, data)
-       select tenant_id, id, conversation_id, 'approval.escalated',
+      `insert into run_events(tenant_id, run_id, session_id, type, data)
+       select tenant_id, id, session_id, 'approval.escalated',
               jsonb_build_object(
                 'requestId', $2::text,
                 'approvalId', $3::text,

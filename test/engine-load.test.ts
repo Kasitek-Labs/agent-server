@@ -72,8 +72,8 @@ async function seedRuns(count: number): Promise<string[]> {
     [deploymentId, agentId, versionId],
   );
   await db.query(
-    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-     values ($1, 'tenant-load', $2, $3)`,
+    `insert into sessions(session_id, tenant_id, kind, visibility, root_session_id, deployment_id, active_agent_id, descriptor)
+     values ($1, 'tenant-load', 'root', 'user', $1, $2, $3, jsonb_build_object('sessionId', $1::text, 'agentId', $3::text, 'status', 'idle'))`,
     [conversationId, deploymentId, agentId],
   );
   const ids: string[] = [];
@@ -81,7 +81,7 @@ async function seedRuns(count: number): Promise<string[]> {
     const runId = randomUUID();
     ids.push(runId);
     await db.query(
-      `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, root_run_id, depth)
+      `insert into runs(id, tenant_id, principal_id, session_id, agent_id, agent_version_id, status, input, root_run_id, depth)
        values ($1, 'tenant-load', 'principal-load', $2, $3, $4, 'queued', $5::jsonb, $1, 0)`,
       [runId, conversationId, agentId, versionId, JSON.stringify({ prompt: `task-${index}` })],
     );

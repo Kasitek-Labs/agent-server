@@ -58,12 +58,15 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@mozilla/readability": "^0.6.0",
     "fastify": "^5.2.0",
     "fflate": "^0.8.3",
     "kasitek-agent-runtime": "file:../kasitek-agent-runtime",
     "kysely": "^0.29.9",
+    "linkedom": "^0.18.15",
     "mammoth": "^1.13.0",
     "pg": "^8.13.1",
+    "turndown": "^7.2.5",
     "unpdf": "^2.2.3",
     "zod": "^3.24.1"
   },
@@ -71,6 +74,7 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.10",
+    "@types/turndown": "^5.0.6",
     "dompurify": "^3.5.1",
     "eslint": "^10.16.0",
     "marked": "^18.4.0",

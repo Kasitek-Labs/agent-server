@@ -575,6 +575,9 @@ export class McpConnectionService {
       auth_config: asAuthConfig(row.auth_config),
       status: row.status,
       last_error: row.last_error,
+      ...(row.auth_type === "oauth"
+        ? { oauth_callback_url: mcpOAuthCallbackUrl(this.config) }
+        : {}),
       created_by: row.created_by,
       created_at: row.created_at,
       updated_at: row.updated_at,

@@ -42,12 +42,12 @@ async function seedWaitingRun(): Promise<{ runId: string; outboxId: string }> {
     [deploymentId, agentId, versionId],
   );
   await db.query(
-    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-     values ($1, 'tenant-a', $2, $3)`,
+    `insert into sessions(session_id, tenant_id, kind, visibility, root_session_id, deployment_id, active_agent_id, descriptor)
+     values ($1, 'tenant-a', 'root', 'user', $1, $2, $3, jsonb_build_object('sessionId', $1::text, 'agentId', $3::text, 'status', 'idle'))`,
     [conversationId, deploymentId, agentId],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input, pending_approvals)
+    `insert into runs(id, tenant_id, principal_id, session_id, agent_id, agent_version_id, status, input, pending_approvals)
      values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'waiting', $5::jsonb, $6::jsonb)`,
     [
       runId,

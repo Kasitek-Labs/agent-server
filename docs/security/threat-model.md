@@ -3,7 +3,7 @@
 ## Assets
 
 - API keys and secret references
-- tenant conversations, messages, sessions, and run state
+- tenant sessions, transcripts, and run state
 - execution journals
 - model provider and tool credentials
 - tool side effects (payments, orders, notifications)

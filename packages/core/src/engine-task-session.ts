@@ -28,7 +28,7 @@ const ZERO_COUNTERS = {
 interface RunProjection {
   id: string;
   tenant_id: string;
-  conversation_id: string;
+  session_id: string;
   principal_id: string;
   agent_id: string;
   status: string;
@@ -93,14 +93,14 @@ export class EngineTaskSessionPort implements AgentSessionPort {
       await this.db.tx(async (tx) => {
         await tx.query(
           `insert into runs(
-             id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id,
+             id, tenant_id, principal_id, session_id, agent_id, agent_version_id,
              status, input, parent_run_id, root_run_id, depth
            ) values ($1, $2, $3, $4, $5, $6, 'queued', $7::jsonb, $8, $9, $10)`,
           [
             childId,
             parent.tenant_id,
             parent.principal_id,
-            parent.conversation_id,
+            parent.session_id,
             request.agentId,
             agent.version_id,
             JSON.stringify(input),

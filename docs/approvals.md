@@ -12,8 +12,8 @@ host, not the model, enforces the policy.
 | `full` | Allowed tools run without prompts. Hard denies still apply. |
 | `custom` | Rules decide. Anything unmatched asks. |
 
-The composer selector stores the mode at conversation scope, or at agent scope
-when no conversation exists. "Save as default for this agent" also writes an
+The composer selector stores the mode at session scope, or at agent scope
+when no session exists. "Save as default for this agent" also writes an
 agent policy.
 
 ## Policy precedence
@@ -21,7 +21,7 @@ agent policy.
 `deny -> ask -> allow -> mode default`
 
 Deny always wins across scopes. A locked org policy cannot be overridden by an
-agent or conversation policy; the API returns `POLICY_LOCKED` for narrower
+agent or session policy; the API returns `POLICY_LOCKED` for narrower
 writes. Rules match `source`, `tool`, `connection`, `risk`, and `target`, with
 glob support (`mcp_linear__*`).
 
@@ -32,7 +32,7 @@ overridden by an approval or by full-access mode.
 ## Scopes
 
 - `once` — this exact request
-- `conversation` — this conversation, tool, and target
+- `session` — this session, tool, and target
 - `agent` — this agent, tool, and target
 - `connection` — this connection and tool
 - `tool` — this tool across the tenant
@@ -48,7 +48,7 @@ auto-review. The model receives the edited arguments alongside the tool result:
 
 ## API
 
-- `GET /v1/approvals?status=pending|history&runId=&agentId=&conversationId=&risk=&requester=&source=&connectionId=`
+- `GET /v1/approvals?status=pending|history&runId=&agentId=&sessionId=&risk=&requester=&source=&connectionId=`
 - `GET /v1/approvals/:id`
 - `POST /v1/approvals/:id/decision`
 - `POST /v1/approvals/decide` (batch)

@@ -9,6 +9,7 @@ import {
   type AgentSessionPort,
   type AgentSessionPolicy,
   type AgentSessionStore,
+  type ContextPolicy,
   type ExecutionAdapter,
   type JsonObject,
   type JsonValue,
@@ -26,6 +27,8 @@ import { assertSafeToolUrl } from "./security.js";
 import type { ToolEffectStore } from "./tool-effects.js";
 import type { AgentVersionConfig, DelegateConfig, ToolConfig } from "../../contracts/src/types.js";
 import type { CitationMode } from "./knowledge/contracts.js";
+import { createWebSearchTools } from "./web-search/tools.js";
+import type { WebSearchServicePort } from "./web-search/contracts.js";
 
 export type ModelFactory = (
   config: AgentVersionConfig,
@@ -190,6 +193,8 @@ export interface AgentKnowledgeOptions {
   knowledgeLimit?: number;
   knowledgeFilter?: JsonObject;
   systemHealth?: SystemHealthPort;
+  webSearch?: WebSearchServicePort;
+  tenantId?: string;
 }
 
 export function buildAgentDefinition(
@@ -201,6 +206,7 @@ export function buildAgentDefinition(
   effectStore?: ToolEffectStore,
   knowledgeOptions?: AgentKnowledgeOptions,
   catalog: readonly ToolConfig[] = [],
+  runtimeContext?: ContextPolicy,
 ): AgentDefinition {
   const definitions: ToolDefinition[] = tools.map((tool) => toolDefinition(tool, effectStore));
   const catalogDefinitions: ToolDefinition[] = catalog.map((tool) => toolDefinition(tool, effectStore));
@@ -223,6 +229,20 @@ export function buildAgentDefinition(
         displayName: "Search knowledge",
       },
     );
+  }
+  const webToolDefinitions: ToolDefinition[] = [];
+  if (knowledgeOptions?.webSearch && knowledgeOptions.tenantId) {
+    const webTools = createWebSearchTools(
+      knowledgeOptions.webSearch,
+      knowledgeOptions.tenantId,
+      config.webSearchProvider,
+    );
+    for (const tool of webTools) {
+      if (config.builtinTools?.includes(tool.name) && !definitions.some((entry) => entry.name === tool.name)) {
+        definitions.push(tool);
+        webToolDefinitions.push(tool);
+      }
+    }
   }
   const systemHealth = knowledgeOptions?.systemHealth;
   if (config.builtinTools?.includes("system_health") && systemHealth) {
@@ -271,14 +291,23 @@ export function buildAgentDefinition(
     ...((config.limits as Record<string, unknown> | undefined) ?? {}),
     ...(config.maxLoadedTools !== undefined ? { maxLoadedTools: config.maxLoadedTools } : {}),
   };
+  const webInstruction =
+    webToolDefinitions.length > 0
+      ? "\n\nYou have live web access through the directly available web_search and web_fetch tools. Use web_search for current web information and web_fetch to read a page. Do not use search_tools to look for them; they are already loaded."
+      : "";
   return {
     id: agentId,
-    instructions: config.instructions,
+    instructions: `${config.instructions}${webInstruction}`,
     ...(config.tuning ? { tuning: config.tuning } : {}),
     model: config.model,
     tools: definitions,
-    ...(catalogDefinitions.length > 0 ? { toolCatalog: catalogDefinitions } : {}),
+    ...(catalogDefinitions.length > 0 || webToolDefinitions.length > 0
+      ? { toolCatalog: [...catalogDefinitions, ...webToolDefinitions] }
+      : {}),
     ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
+    ...(runtimeContext ?? config.contextPolicy
+      ? { context: runtimeContext ?? config.contextPolicy }
+      : {}),
     ...(config.handoffs ? { handoffs: config.handoffs } : {}),
     ...(Object.keys(limits).length > 0
       ? { limits: limits as AgentDefinition["limits"] }

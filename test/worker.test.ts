@@ -58,12 +58,12 @@ async function seedRun(): Promise<{ runId: string; jobId: string }> {
     [deploymentId, agentId, versionId],
   );
   await db.query(
-    `insert into conversations(id, tenant_id, deployment_id, active_agent_id)
-     values ($1, 'tenant-a', $2, $3)`,
+    `insert into sessions(session_id, tenant_id, kind, visibility, root_session_id, deployment_id, active_agent_id, descriptor)
+     values ($1, 'tenant-a', 'root', 'user', $1, $2, $3, jsonb_build_object('sessionId', $1::text, 'agentId', $3::text, 'status', 'idle'))`,
     [conversationId, deploymentId, agentId],
   );
   await db.query(
-    `insert into runs(id, tenant_id, principal_id, conversation_id, agent_id, agent_version_id, status, input)
+    `insert into runs(id, tenant_id, principal_id, session_id, agent_id, agent_version_id, status, input)
      values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'accepted', $5::jsonb)`,
     [runId, conversationId, agentId, versionId, JSON.stringify({ prompt: "work" })],
   );
@@ -120,6 +120,70 @@ describe("local worker durability", () => {
     expect(job?.status).toBe("done");
     expect(job?.lease_owner).toBeNull();
     expect(spans).toContain("worker.job");
+  });
+
+  it("serializes queued runs within the same session", async () => {
+    const agentId = randomUUID();
+    const versionId = randomUUID();
+    const deploymentId = randomUUID();
+    const sessionId = randomUUID();
+    const firstRun = randomUUID();
+    const secondRun = randomUUID();
+    await db.query(`insert into tenants(id, name) values ('tenant-a', 'Tenant A')`);
+    await db.query(`insert into principals(id, tenant_id, name) values ('principal-a', 'tenant-a', 'P')`);
+    await db.query(`insert into agents(id, tenant_id, name) values ($1, 'tenant-a', 'queue-agent')`, [agentId]);
+    await db.query(
+      `insert into agent_versions(id, agent_id, version, config, config_hash)
+       values ($1, $2, 1, $3::jsonb, 'hash')`,
+      [versionId, agentId, JSON.stringify({ instructions: "Work.", model: { model: "scripted" } })],
+    );
+    await db.query(
+      `insert into deployments(id, tenant_id, agent_id, version_id, name)
+       values ($1, 'tenant-a', $2, $3, 'default')`,
+      [deploymentId, agentId, versionId],
+    );
+    await db.query(
+      `insert into sessions(session_id, tenant_id, kind, visibility, root_session_id, deployment_id, active_agent_id, descriptor)
+       values ($1, 'tenant-a', 'root', 'user', $1, $2, $3, jsonb_build_object('sessionId', $1::text, 'agentId', $3::text, 'status', 'idle'))`,
+      [sessionId, deploymentId, agentId],
+    );
+    for (const [runId, offset] of [[firstRun, "2 seconds"], [secondRun, "1 second"]] as const) {
+      await db.query(
+        `insert into runs(
+           id, tenant_id, principal_id, session_id,
+           agent_id, agent_version_id, status, input, created_at
+         ) values ($1, 'tenant-a', 'principal-a', $2, $3, $4, 'queued', $5::jsonb, now() - $6::interval)`,
+        [runId, sessionId, agentId, versionId, JSON.stringify({ prompt: "work" }), offset],
+      );
+      await db.query(`insert into outbox_jobs(tenant_id, run_id) values ('tenant-a', $1)`, [runId]);
+    }
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stub = {
+      async executeRun(runId: string) {
+        started.push(runId);
+        await gate;
+        await db.query(`update runs set status = 'completed', updated_at = now() where id = $1`, [runId]);
+      },
+      async resumeRun() {},
+      async cancelRun() {},
+    };
+    const workerA = new LocalWorker(db, stub as never, "fifo-a");
+    const workerB = new LocalWorker(db, stub as never, "fifo-b");
+    const firstDone = workerA.runOnce();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await workerB.runOnce()).toBe(false);
+    expect(started).toEqual([firstRun]);
+    const pending = await db.query<{ run_id: string; status: string }>(
+      `select run_id, status from outbox_jobs where run_id in ($1, $2) order by id`,
+      [firstRun, secondRun],
+    );
+    expect(pending.map((row) => row.status)).toEqual(["running", "pending"]);
+    release();
+    await firstDone;
   });
 
   it("rejects a stale claim before it can commit", async () => {

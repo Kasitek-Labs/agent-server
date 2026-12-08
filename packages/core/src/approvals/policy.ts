@@ -190,7 +190,7 @@ export function validateApprovalPolicy(input: unknown): ApprovalPolicy {
 }
 
 interface ApprovalPolicyRow {
-  scope_type: "org" | "agent" | "conversation";
+  scope_type: "org" | "agent" | "session";
   scope_id: string;
   mode: ApprovalMode;
   rules: unknown;
@@ -205,20 +205,20 @@ interface ApprovalPolicyRow {
 const SCOPE_ORDER: Record<ApprovalPolicyRow["scope_type"], number> = {
   org: 0,
   agent: 1,
-  conversation: 2,
+  session: 2,
 };
 
 /**
  * Resolve the effective policy for a run.
  *
- * Precedence is explicit: conversation overrides agent overrides org. Rules
+ * Precedence is explicit: session overrides agent overrides org. Rules
  * from every matching scope are retained and evaluated together, so a deny at
  * a broader scope still wins over an allow at a narrower one.
  */
 export async function resolveApprovalPolicy(
   db: Database,
   tenantId: string,
-  scope: { agentId?: string; conversationId?: string },
+  scope: { agentId?: string; sessionId?: string },
 ): Promise<ApprovalPolicy | undefined> {
   const rows = await db.query<ApprovalPolicyRow>(
     `select scope_type, scope_id, mode, rules, auto_review, locked,
@@ -228,10 +228,10 @@ export async function resolveApprovalPolicy(
        and (
          scope_type = 'org'
          or (scope_type = 'agent' and $2::text is not null and scope_id = $2)
-         or (scope_type = 'conversation' and $3::text is not null and scope_id = $3)
+         or (scope_type = 'session' and $3::text is not null and scope_id = $3)
        )
      order by version desc`,
-    [tenantId, scope.agentId ?? null, scope.conversationId ?? null],
+    [tenantId, scope.agentId ?? null, scope.sessionId ?? null],
   );
   if (rows.length === 0) return undefined;
 

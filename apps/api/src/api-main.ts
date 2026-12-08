@@ -40,6 +40,7 @@ const app = buildApp({
   knowledge,
   mcp,
   logger: true,
+  generateSessionTitles: true,
   ...(tracer ? { tracer } : {}),
 });
 

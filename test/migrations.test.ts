@@ -53,11 +53,17 @@ describe("versioned migrations", () => {
       "0020_activity_parent_run",
       "0021_conversation_model",
       "0022_approvals",
+      "0023_session_tree_and_transcript",
+      "0024_drop_legacy_conversations",
+      "0025_web_search",
+      "0026_context_checkpoints",
+      "0027_context_trigger_retry",
+      "0028_completed_transcript_context",
     ]);
     expect(rows.every((row) => row.checksum.length === 64)).toBe(true);
     await migrate(db);
     const second = await db.query(`select id from schema_migrations`);
-    expect(second).toHaveLength(22);
+    expect(second).toHaveLength(28);
     const tables = await db.query<{ table_name: string }>(
       `select table_name from information_schema.tables
        where table_schema = 'public' and table_name in ('runs', 'outbox_jobs', 'engine_run_events')`,
@@ -97,6 +103,6 @@ describe("versioned migrations", () => {
     await resetDatabase(db);
     await Promise.all([migrate(db), migrate(db), migrate(db)]);
     const rows = await db.query(`select id from schema_migrations where id not like 'test_%'`);
-    expect(rows).toHaveLength(22);
+    expect(rows).toHaveLength(28);
   });
 });

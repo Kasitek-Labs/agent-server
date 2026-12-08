@@ -1,10 +1,9 @@
 import type { Database } from "../../db/src/db.js";
 
-export type QuotaResource = "agents" | "conversations" | "runs" | "sessions" | "toolCalls";
+export type QuotaResource = "agents" | "runs" | "sessions" | "toolCalls";
 
 const column: Record<QuotaResource, string> = {
   agents: "max_agents",
-  conversations: "max_conversations",
   runs: "max_runs",
   sessions: "max_sessions",
   toolCalls: "max_tool_calls",
@@ -12,7 +11,6 @@ const column: Record<QuotaResource, string> = {
 
 const resourceTable: Record<Exclude<QuotaResource, "toolCalls">, string> = {
   agents: "agents",
-  conversations: "conversations",
   runs: "runs",
   sessions: "sessions",
 };

@@ -15,6 +15,7 @@ import { LocalRunExecutor } from "../packages/core/src/executor.js";
 import type { ServerConfig } from "../packages/core/src/config.js";
 import type { AgentVersionConfig, ToolConfig } from "../packages/contracts/src/types.js";
 import type { ServerTracer } from "../packages/core/src/telemetry.js";
+import { WebSearchService } from "../packages/core/src/web-search/service.js";
 import { AgentServerClient } from "../sdk/typescript/src/index.js";
 import { chromium } from "playwright";
 
@@ -46,7 +47,8 @@ async function start(
   turns: Parameters<typeof createScriptedModelAdapter>[0],
   overrides: Partial<ServerConfig> = {},
   tracer?: ServerTracer,
-  extraDeps: Partial<Pick<AppDependencies, "approvalClassifier">> = {},
+  extraDeps: Partial<Pick<AppDependencies, "approvalClassifier" | "generateSessionTitles">> = {},
+  webSearchFactory?: (database: Database) => WebSearchService,
 ) {
   if (!sharedDb) {
     sharedDb = createDatabase(databaseUrl);
@@ -65,6 +67,7 @@ async function start(
     config: config(overrides),
     modelFactory: modelFactory(model),
     ...(tracer ? { tracer } : {}),
+    ...(webSearchFactory ? { webSearch: webSearchFactory(db) } : {}),
     ...extraDeps,
   });
   await app.ready();
@@ -107,7 +110,7 @@ async function createAgent(
 }
 
 async function createConversation(deploymentId: string, key = "test-key") {
-  const created = await request("POST", "/v1/conversations", { deploymentId }, key);
+  const created = await request("POST", "/v1/sessions", { deploymentId }, key);
   expect(created.status).toBe(200);
   return created.body.id as string;
 }
@@ -151,13 +154,13 @@ describe("agent server", () => {
     });
     const conversationId = await createConversation(deploymentId);
 
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "hi",
     });
     expect(response.status).toBe(200);
     expect(response.body.status).toBe("completed");
 
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages).toHaveLength(2);
     expect(conversation.body.messages[0].content).toBe("hi");
     expect(conversation.body.messages[1].content).toBe("hello from the agent");
@@ -167,6 +170,434 @@ describe("agent server", () => {
     expect(run.body.events.length).toBeGreaterThan(0);
   });
 
+  it("carries tool results and assistant replies across turns", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "c1", name: "stash_create", arguments: { projectId: "proj_99" } }] },
+      { content: "Created the project." },
+      { content: "The project ID is proj_99." },
+    ]);
+    const tool: ToolConfig = {
+      name: "stash_create",
+      description: "Create a project",
+      kind: "echo",
+      inputSchema: { type: "object", properties: { projectId: { type: "string" } } },
+    };
+    const { deploymentId } = await createAgent("memory-agent", {
+      instructions: "Use tools and remember results.",
+      model: { model: "scripted" },
+      tools: [tool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "create the project",
+    });
+    expect(first.body.status).toBe("completed");
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "what was the project id?",
+    });
+    expect(second.body.status).toBe("completed");
+
+    const secondTurn = model.calls[2];
+    expect(secondTurn).toBeTruthy();
+    const serialized = JSON.stringify(secondTurn.messages);
+    expect(serialized).toContain("proj_99");
+    expect(serialized).toContain("Created the project.");
+    expect(serialized).toContain("create the project");
+  });
+
+  it("serves the session API aliases and canonical transcript", async () => {
+    await start([{ content: "session api result" }]);
+    const { deploymentId } = await createAgent("session-api-agent", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    const created = await request("POST", "/v1/sessions", { deploymentId });
+    expect(created.status).toBe(200);
+    const sessionId = created.body.id as string;
+
+    const listed = await request("GET", "/v1/sessions");
+    expect(listed.body.sessions.some((item: { id: string }) => item.id === sessionId)).toBe(true);
+
+    const message = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "hello session",
+    });
+    expect(message.body.status).toBe("completed");
+
+    const transcript = await request("GET", `/v1/sessions/${sessionId}/transcript`);
+    expect(transcript.status).toBe(200);
+    const roles = transcript.body.messages.map((item: { role: string }) => item.role);
+    expect(roles).toContain("user");
+    expect(roles).toContain("assistant");
+
+    const detail = await request("GET", `/v1/sessions/${sessionId}`);
+    expect(detail.body.messages.at(-1).content).toBe("session api result");
+
+    const childId = crypto.randomUUID();
+    await db.query(
+      `insert into sessions(
+         session_id, tenant_id, kind, visibility, parent_session_id, root_session_id, descriptor
+       ) values ($1, 'tenant-a', 'child', 'internal', $2, $2, $3::jsonb)`,
+      [childId, sessionId, JSON.stringify({ sessionId: childId, agentId: "child-agent", status: "idle", createdAtMs: 0, updatedAtMs: 0 })],
+    );
+    const listedAgain = await request("GET", "/v1/sessions");
+    expect(listedAgain.body.sessions.some((item: { id: string }) => item.id === childId)).toBe(false);
+  });
+
+  it("runs web search through the agent and stores cited sources", async () => {
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/search")) {
+        return new Response(
+          JSON.stringify({
+            request_id: "req-web-1",
+            results: [
+              {
+                title: "Kasitek",
+                url: "https://example.com/kasitek",
+                content: "Kasitek builds agent infrastructure.",
+                published_date: "2026-12-01",
+                score: 0.94,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    await start(
+      [
+        { toolCalls: [{ callId: "ws1", name: "web_search", arguments: { query: "Kasitek" } }] },
+        { content: "Here is the answer." },
+      ],
+      {},
+      undefined,
+      {},
+      (database) => new WebSearchService(database, "test-secret", { fetchImpl: fakeFetch }),
+    );
+    const settings = await request("PUT", "/v1/web-search", {
+      provider: "tavily",
+      apiKey: "tvly-test",
+      enabled: true,
+    });
+    expect(settings.status).toBe(200);
+    const { deploymentId } = await createAgent("web-search-agent", {
+      instructions: "Use web search.",
+      model: { model: "scripted" },
+      builtinTools: ["web_search", "web_fetch"],
+    });
+    const sessionId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "what is Kasitek?",
+    });
+    expect(response.body.status).toBe("completed");
+    const detail = await request("GET", `/v1/sessions/${sessionId}`);
+    const assistant = detail.body.messages.filter((message: { role: string }) => message.role === "assistant").at(-1);
+    expect(assistant?.content).toBe("Here is the answer.");
+    expect(assistant?.metadata?.sources).toEqual([
+      { title: "Kasitek", url: "https://example.com/kasitek" },
+    ]);
+  });
+
+  it("manages web search settings and per-provider credentials", async () => {
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/res/v1/web/search")) {
+        return new Response(
+          JSON.stringify({
+            web: { results: [{ title: "Kasitek", url: "https://example.com", description: "ok" }] },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    await start(
+      [],
+      {},
+      undefined,
+      {},
+      (database) => new WebSearchService(database, "test-secret", { fetchImpl: fakeFetch }),
+    );
+    const denied = await request("GET", "/v1/web-search", undefined, "member-key");
+    expect(denied.status).toBe(403);
+
+    const initial = await request("GET", "/v1/web-search");
+    expect(initial.status).toBe(200);
+    expect(initial.body.provider).toBe("tavily");
+    expect(initial.body.providers).toHaveLength(3);
+    expect(initial.body.providers.every((provider: { hasApiKey: boolean }) => !provider.hasApiKey)).toBe(true);
+
+    const saved = await request("PUT", "/v1/web-search", {
+      provider: "tavily",
+      apiKey: "tvly-test",
+      enabled: true,
+      defaultLimit: 3,
+      maxLimit: 5,
+      allowedDomains: ["example.com"],
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.providers.find((provider: { id: string }) => provider.id === "tavily").hasApiKey).toBe(true);
+
+    const switched = await request("PUT", "/v1/web-search", {
+      provider: "brave",
+      apiKey: "brave-test",
+    });
+    expect(switched.status).toBe(200);
+    expect(switched.body.provider).toBe("brave");
+    expect(switched.body.providers.find((provider: { id: string }) => provider.id === "brave").hasApiKey).toBe(true);
+    expect(switched.body.providers.find((provider: { id: string }) => provider.id === "tavily").hasApiKey).toBe(true);
+
+    const tested = await request("POST", "/v1/web-search/test", { provider: "brave" });
+    expect(tested.status).toBe(200);
+    expect(tested.body).toMatchObject({ ok: true, provider: "brave", resultCount: 1 });
+
+    const usage = await request("GET", "/v1/web-search/usage");
+    expect(usage.status).toBe(200);
+    expect(usage.body.usage.searches).toBe(0);
+
+    const deleted = await request("DELETE", "/v1/web-search/credentials/tavily");
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.providers.find((provider: { id: string }) => provider.id === "tavily").hasApiKey).toBe(false);
+  });
+
+  it("creates an agent-scoped chat without an explicit deployment", async () => {
+    await start([{ content: "agent scoped result" }]);
+    const created = await request("POST", "/v1/agents", {
+      name: "agent-scoped-chat",
+      config: { instructions: "Help.", model: { model: "scripted" } },
+    });
+    expect(created.status).toBe(200);
+    const session = await request("POST", "/v1/sessions", { agentId: created.body.id });
+    expect(session.status).toBe(200);
+    expect(session.body.activeAgentId).toBe(created.body.id);
+    expect(session.body.deploymentId).toBeTruthy();
+
+    const listed = await request("GET", `/v1/sessions?agentId=${created.body.id}`);
+    expect(listed.body.sessions).toHaveLength(1);
+    expect(listed.body.sessions[0].id).toBe(session.body.id);
+    expect(listed.body.sessions[0].active_agent_id).toBe(created.body.id);
+
+    const other = await request("POST", "/v1/agents", {
+      name: "other-agent-chat",
+      config: { instructions: "Help.", model: { model: "scripted" } },
+    });
+    const otherSession = await request("POST", "/v1/sessions", { agentId: other.body.id });
+    const filtered = await request("GET", `/v1/sessions?agentId=${created.body.id}`);
+    expect(filtered.body.sessions.some((item: { id: string }) => item.id === otherSession.body.id)).toBe(false);
+  });
+
+  it("names a new chat from the first exchange", async () => {
+    const { model } = await start(
+      [{ content: "Done." }, { content: "Stash Test Cleanup" }],
+      {},
+      undefined,
+      { generateSessionTitles: true },
+    );
+    const { deploymentId } = await createAgent("title-agent", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    const sessionId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "delete the test item",
+    });
+    expect(response.body.status).toBe("completed");
+    const row = await db.one<{ title: string | null }>(
+      `select title from sessions where session_id = $1`,
+      [sessionId],
+    );
+    expect(row?.title).toBe("Stash Test Cleanup");
+    expect(model.calls).toHaveLength(2);
+  });
+
+  it("falls back to the first prompt when title generation fails", async () => {
+    await start(
+      [{ content: "Done." }, { error: new Error("title provider failed") }],
+      {},
+      undefined,
+      { generateSessionTitles: true },
+    );
+    const { deploymentId } = await createAgent("title-fallback-agent", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    const sessionId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "delete the test item",
+    });
+    expect(response.body.status).toBe("completed");
+    const row = await db.one<{ title: string | null }>(
+      `select title from sessions where session_id = $1`,
+      [sessionId],
+    );
+    expect(row?.title).toBe("delete the test item");
+  });
+
+  it("forks a session at a transcript boundary", async () => {
+    await start([{ content: "fork source reply" }, { content: "fork branch reply" }]);
+    const { deploymentId } = await createAgent("fork-agent", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    const created = await request("POST", "/v1/sessions", { deploymentId });
+    const sessionId = created.body.id as string;
+    const turn = await request("POST", `/v1/sessions/${sessionId}/messages`, {
+      content: "fork source prompt",
+    });
+    expect(turn.body.status).toBe("completed");
+
+    const fork = await request("POST", `/v1/sessions/${sessionId}/fork`, {
+      atSequence: 1,
+      title: "Forked chat",
+    });
+    expect(fork.status).toBe(200);
+    expect(fork.body.atSequence).toBe(1);
+    const forkId = fork.body.sessionId as string;
+    expect(forkId).not.toBe(sessionId);
+
+    const forked = await request("GET", `/v1/sessions/${forkId}`);
+    expect(forked.status).toBe(200);
+    expect(forked.body.session.kind).toBe("fork");
+    expect(forked.body.session.title).toBe("Forked chat");
+    expect(forked.body.messages).toHaveLength(1);
+    expect(forked.body.messages[0].content).toBe("fork source prompt");
+
+    const continued = await request("POST", `/v1/sessions/${forkId}/messages`, {
+      content: "continue on the fork",
+    });
+    expect(continued.body.status).toBe("completed");
+    const after = await request("GET", `/v1/sessions/${forkId}`);
+    expect(after.body.messages.at(-1).content).toBe("fork branch reply");
+
+    const listed = await request("GET", "/v1/sessions");
+    expect(listed.body.sessions.some((item: { id: string }) => item.id === forkId)).toBe(true);
+  });
+
+  it("caps oversized tool output in the canonical transcript", async () => {
+    const big = "x".repeat(100_000);
+    await start([
+      { toolCalls: [{ callId: "big-1", name: "echo", arguments: { value: big } }] },
+      { content: "big tool done" },
+    ]);
+    const { deploymentId } = await createAgent("big-output-agent", {
+      instructions: "Echo a large value.",
+      model: { model: "scripted" },
+      tools: [echoTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "echo the big value",
+    });
+    expect(response.body.status).toBe("completed");
+    const toolRow = await db.one<{ payload: { content: { truncated?: boolean; sha256?: string } } }>(
+      `select payload from session_transcript
+       where session_id = $1 and role = 'tool' order by sequence desc limit 1`,
+      [conversationId],
+    );
+    expect(toolRow?.payload.content.truncated).toBe(true);
+    expect(toolRow?.payload.content.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("keeps an approved turn in the transcript across the next message", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "ar1", name: "write_thing", arguments: { value: "approved" } }] },
+      { content: "the approved write finished" },
+      { content: "I remember the approved write" },
+    ]);
+    const { deploymentId } = await createAgent("approval-memory-agent", {
+      instructions: "Use the tool.",
+      model: { model: "scripted" },
+      approvalPolicy: { mode: "ask" },
+      tools: [
+        {
+          name: "write_thing",
+          description: "Write something",
+          kind: "echo",
+          risk: "write",
+          inputSchema: { type: "object", properties: { value: { type: "string" } } },
+        },
+      ],
+    });
+    const conversationId = await createConversation(deploymentId);
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "write once",
+    });
+    expect(first.body.status).toBe("waiting");
+    const inbox = await request("GET", "/v1/approvals?status=pending");
+    await request("POST", `/v1/approvals/${inbox.body.approvals[0].id}/decision`, {
+      approved: true,
+      scope: "once",
+    });
+    await pollUntil(async () => {
+      const run = await request("GET", `/v1/runs/${first.body.runId}`);
+      return run.body.run.status === "completed";
+    });
+
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "what happened?",
+    });
+    expect(second.body.status).toBe("completed");
+    const thirdTurn = model.calls[2];
+    const serialized = JSON.stringify(thirdTurn.messages);
+    expect(serialized).toContain("the approved write finished");
+    expect(serialized).toContain('"value":"approved"');
+  });
+
+  it("keeps a failed prompt visible but out of the next model context", async () => {
+    const { model } = await start([
+      { error: new Error("model boom") },
+      { content: "recovered answer" },
+    ]);
+    const { deploymentId } = await createAgent("failed-turn-agent", {
+      instructions: "Handle failures.",
+      model: { model: "scripted" },
+    });
+    const conversationId = await createConversation(deploymentId);
+    const failed = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "this turn should fail",
+    });
+    expect(failed.body.status).toBe("failed");
+    const visible = await request("GET", `/v1/sessions/${conversationId}`);
+    expect(visible.body.messages.some((message: { content: string }) =>
+      message.content.includes("this turn should fail"),
+    )).toBe(true);
+
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "recover now",
+    });
+    expect(second.body.status).toBe("completed");
+    const nextContext = JSON.stringify(model.calls[1].messages);
+    expect(nextContext).not.toContain("this turn should fail");
+    expect(nextContext).toContain("recover now");
+  });
+
+  it("keeps the normalized transcript across a model override", async () => {
+    const { model } = await start([
+      { toolCalls: [{ callId: "ms1", name: "echo", arguments: { value: "remembered" } }] },
+      { content: "first model done" },
+      { content: "second model done" },
+    ]);
+    const { deploymentId } = await createAgent("model-switch-agent", {
+      instructions: "Remember.",
+      model: { model: "scripted" },
+      tools: [echoTool],
+    });
+    const conversationId = await createConversation(deploymentId);
+    await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "remember this",
+    });
+    const switched = await request("POST", `/v1/sessions/${conversationId}/messages`, {
+      content: "now with another model",
+      model: "another-model",
+    });
+    expect(switched.body.status).toBe("completed");
+    const serialized = JSON.stringify(model.calls[2].messages);
+    expect(serialized).toContain("remembered");
+    expect(serialized).toContain("first model done");
+    expect(serialized).toContain("now with another model");
+  });
+
   it("lists conversations with agent and latest run metadata", async () => {
     await start([{ content: "conversation list result" }]);
     const { agentId, deploymentId } = await createAgent("list-agent", {
@@ -174,20 +605,20 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "list this conversation",
     });
-    const listed = await request("GET", `/v1/conversations?agentId=${agentId}`);
+    const listed = await request("GET", `/v1/sessions?agentId=${agentId}`);
     expect(listed.status).toBe(200);
-    expect(listed.body.conversations[0]).toMatchObject({
+    expect(listed.body.sessions[0]).toMatchObject({
       id: conversationId,
       active_agent_id: agentId,
       agent_name: "list-agent",
       first_message: "list this conversation",
       latest_run_status: "completed",
     });
-    expect(listed.body.conversations[0].message_count).toBeGreaterThanOrEqual(2);
-    const detail = await request("GET", `/v1/conversations/${conversationId}`);
+    expect(listed.body.sessions[0].message_count).toBeGreaterThanOrEqual(2);
+    const detail = await request("GET", `/v1/sessions/${conversationId}`);
     expect(detail.body.latestRun.id).toBe(run.body.runId);
   });
 
@@ -197,7 +628,7 @@ describe("agent server", () => {
       instructions: "Model.",
       model: { model: "scripted" },
     });
-    const created = await request("POST", "/v1/conversations", {
+    const created = await request("POST", "/v1/sessions", {
       deploymentId,
       model: "chat-model-a",
     });
@@ -205,32 +636,32 @@ describe("agent server", () => {
     expect(created.body.model).toBe("chat-model-a");
     const conversationId = created.body.id as string;
 
-    const detail = await request("GET", `/v1/conversations/${conversationId}`);
-    expect(detail.body.conversation.model).toBe("chat-model-a");
+    const detail = await request("GET", `/v1/sessions/${conversationId}`);
+    expect(detail.body.session.model).toBe("chat-model-a");
 
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "hi",
       model: "chat-model-b",
     });
     expect(response.status).toBe(200);
     expect(response.body.model).toBe("chat-model-b");
-    const updated = await request("GET", `/v1/conversations/${conversationId}`);
-    expect(updated.body.conversation.model).toBe("chat-model-b");
+    const updated = await request("GET", `/v1/sessions/${conversationId}`);
+    expect(updated.body.session.model).toBe("chat-model-b");
     const run = await request("GET", `/v1/runs/${response.body.runId}`);
     expect(run.body.run.input.model).toBe("chat-model-b");
 
-    const patched = await request("PATCH", `/v1/conversations/${conversationId}`, {
+    const patched = await request("PATCH", `/v1/sessions/${conversationId}`, {
       model: "chat-model-c",
     });
     expect(patched.status).toBe(200);
-    expect(patched.body.conversation.model).toBe("chat-model-c");
+    expect(patched.body.session.model).toBe("chat-model-c");
 
-    const invalid = await request("PATCH", `/v1/conversations/${conversationId}`, {
+    const invalid = await request("PATCH", `/v1/sessions/${conversationId}`, {
       model: " ",
     });
     expect(invalid.status).toBe(400);
 
-    const missing = await request("PATCH", `/v1/conversations/${conversationId}`, {});
+    const missing = await request("PATCH", `/v1/sessions/${conversationId}`, {});
     expect(missing.status).toBe(400);
   });
 
@@ -245,13 +676,13 @@ describe("agent server", () => {
       tools: [echoTool],
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "run the tool",
     });
     expect(response.body.status).toBe("completed");
     const run = await request("GET", `/v1/runs/${response.body.runId}`);
     expect(run.body.events.some((event: { type: string }) => event.type === "tool.completed")).toBe(true);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("tool finished");
   });
 
@@ -277,18 +708,18 @@ describe("agent server", () => {
     model.pushTurn({ content: "billing handled it" });
 
     const conversationId = await createConversation(triage.deploymentId);
-    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "I need a refund",
     });
     expect(first.body.status).toBe("handoff");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
-    expect(conversation.body.conversation.active_agent_id).toBe(billing.agentId);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
+    expect(conversation.body.session.active_agent_id).toBe(billing.agentId);
 
-    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "continue",
     });
     expect(second.body.status).toBe("completed");
-    const transcript = await request("GET", `/v1/conversations/${conversationId}`);
+    const transcript = await request("GET", `/v1/sessions/${conversationId}`);
     expect(transcript.body.messages.at(-1).content).toBe("billing handled it");
   });
 
@@ -311,11 +742,11 @@ describe("agent server", () => {
       toolIds: [tool.body.id],
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "run registered tool",
     });
     expect(response.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("registered tool finished");
     expect(model.calls.length).toBe(2);
   });
@@ -327,17 +758,17 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "same request",
       idempotencyKey: "same-key",
     });
-    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "same request",
       idempotencyKey: "same-key",
     });
     expect(second.body.idempotent).toBe(true);
     expect(second.body.runId).toBe(first.body.runId);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages).toHaveLength(2);
   });
 
@@ -348,7 +779,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "stream this",
     });
     await app.listen({ port: 0, host: "127.0.0.1" });
@@ -381,7 +812,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "persist me" });
+    await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "persist me" });
     await app.close();
     app = buildApp({
       db,
@@ -389,7 +820,7 @@ describe("agent server", () => {
       modelFactory: modelFactory(createScriptedModelAdapter([])),
     });
     await app.ready();
-    const restored = await request("GET", `/v1/conversations/${conversationId}`);
+    const restored = await request("GET", `/v1/sessions/${conversationId}`);
     expect(restored.body.messages).toHaveLength(2);
     expect(restored.body.messages.at(-1).content).toBe("persisted");
   });
@@ -405,7 +836,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(host.deploymentId);
-    const session = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+    const session = await request("POST", `/v1/sessions/${conversationId}/sessions`, {
       agentId: specialist.agentId,
       message: "persist this session",
     });
@@ -417,7 +848,7 @@ describe("agent server", () => {
       modelFactory: modelFactory(createScriptedModelAdapter([])),
     });
     await app.ready();
-    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    const tree = await request("GET", `/v1/sessions/${conversationId}/tree`);
     expect(tree.body.sessions.some((entry: { sessionId: string }) => entry.sessionId === session.body.sessionId)).toBe(true);
   });
 
@@ -481,11 +912,11 @@ describe("agent server", () => {
         }],
       });
       const conversationId = await createConversation(deploymentId);
-      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "use mcp",
       });
       expect(response.body.status).toBe("completed");
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("mcp finished");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
@@ -556,7 +987,7 @@ describe("agent server", () => {
         }],
       });
       const conversationId = await createConversation(deploymentId);
-      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "delete it",
       });
       expect(waiting.body.status).toBe("waiting");
@@ -581,7 +1012,7 @@ describe("agent server", () => {
         scope: "once",
       });
       expect(decided.status).toBe(200);
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("mcp approval done");
       expect(calls).toEqual([{ name: "delete_record", arguments: { id: "rec-1" } }]);
     } finally {
@@ -652,13 +1083,13 @@ describe("agent server", () => {
         }],
       });
       const conversationId = await createConversation(deploymentId);
-      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "use a bad limit",
       });
       expect(response.body.status).toBe("completed");
       const toolMessage = model.calls[1]?.messages.find((message) => message.role === "tool");
       expect(JSON.stringify(toolMessage?.content)).toContain("limit must be <= 50");
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("recovered");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
@@ -734,7 +1165,7 @@ describe("agent server", () => {
         }],
       });
       const conversationId = await createConversation(deploymentId);
-      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "use the fifth echo",
       });
       expect(response.body.status).toBe("completed");
@@ -743,7 +1174,7 @@ describe("agent server", () => {
       expect(firstTools).toContain("search_tools");
       expect(firstTools).not.toContain("mcp_echo_5");
       expect(secondTools).toContain("mcp_echo_5");
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("catalog finished");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
@@ -822,7 +1253,7 @@ describe("agent server", () => {
         }],
       });
       const conversationId = await createConversation(deploymentId);
-      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "use the fifth echo",
       });
       expect(waiting.body.status).toBe("waiting");
@@ -832,7 +1263,7 @@ describe("agent server", () => {
       });
       expect(approved.body.status).toBe("completed");
       expect(calls).toBe(1);
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("catalog approval finished");
     } finally {
       await new Promise<void>((resolve) => mcp.close(() => resolve()));
@@ -857,7 +1288,7 @@ describe("agent server", () => {
       tools: [danger],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "do the dangerous thing",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -865,7 +1296,7 @@ describe("agent server", () => {
       approved: true,
     });
     expect(approved.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("approved and done");
   });
 
@@ -876,7 +1307,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "queue this",
     });
     expect(accepted.body.status).toBe("accepted");
@@ -894,7 +1325,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "count me" });
+    await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "count me" });
     const response = await app.inject({
       method: "GET",
       url: "/metrics",
@@ -902,7 +1333,7 @@ describe("agent server", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("kasitek_runs_total{status=\"completed\"} 1");
-    expect(response.body).toContain("kasitek_conversations 1");
+    expect(response.body).toContain("kasitek_root_sessions 1");
     expect(response.body).toContain("kasitek_queue_oldest_pending_seconds");
     expect(response.body).toContain("kasitek_pending_approvals 0");
 
@@ -948,7 +1379,7 @@ describe("agent server", () => {
     expect(config.tuning).toBe("Keep answers short.");
 
     const conversationId = await createConversation(agent.deploymentId);
-    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "hi" });
+    await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "hi" });
     expect(model.calls[0]?.messages[0]?.content).toContain(
       "User preferences (lower authority than the agent role):",
     );
@@ -966,7 +1397,7 @@ describe("agent server", () => {
       builtinTools: ["system_health"],
     });
     const conversationId = await createConversation(agent.deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "is it healthy?",
     });
     expect(response.body.status).toBe("completed");
@@ -989,7 +1420,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "cancel this",
     });
     const cancelled = await request("POST", `/v1/runs/${accepted.body.runId}/cancel`, {
@@ -1015,7 +1446,7 @@ describe("agent server", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "request approval",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -1044,7 +1475,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(host.deploymentId);
-    const created = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+    const created = await request("POST", `/v1/sessions/${conversationId}/sessions`, {
       agentId: specialist.agentId,
       message: "first task",
     });
@@ -1087,7 +1518,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(host.deploymentId);
-    const created = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+    const created = await request("POST", `/v1/sessions/${conversationId}/sessions`, {
       agentId: specialist.agentId,
       message: "slow task",
     });
@@ -1106,7 +1537,7 @@ describe("agent server", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toContain("text/html");
     expect(response.body).toContain("KasiTek Agent Server");
-    expect(response.body).toContain("New conversation");
+    expect(response.body).toContain("New chat");
     expect(response.body).not.toContain("localStorage");
     expect(response.headers["content-security-policy"]).toContain("default-src 'self'");
     const script = await app.inject({ method: "GET", url: "/ui/app.js" });
@@ -1229,8 +1660,8 @@ describe("agent server", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "first" });
-    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "second" });
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "first" });
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "second" });
     expect(first.body.status).toBe("waiting");
     expect(second.body.status).toBe("waiting");
     await app.listen({ port: 0, host: "127.0.0.1" });
@@ -1271,7 +1702,7 @@ describe("agent server", () => {
     } finally {
       await browser.close();
     }
-  }, 30_000);
+  }, 60_000);
 
   it("renders a specialist session tree in the UI", async () => {
     await start([{ content: "tree child result" }]);
@@ -1284,7 +1715,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(host.deploymentId);
-    const session = await request("POST", `/v1/conversations/${conversationId}/sessions`, {
+    const session = await request("POST", `/v1/sessions/${conversationId}/sessions`, {
       agentId: specialist.agentId,
       message: "tree task",
     });
@@ -1353,7 +1784,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "trace me" });
+    await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "trace me" });
     const runSpan = spans.find((span) => span.name === "agent.run");
     expect(runSpan).toBeDefined();
     expect(runSpan?.attributes.runId).toBeTruthy();
@@ -1419,7 +1850,7 @@ describe("agent server", () => {
         toolIds: [tool.body.id],
       });
       const conversation1 = await createConversation(agent.deploymentId);
-      const run1 = await request("POST", `/v1/conversations/${conversation1}/messages`, { content: "v1" });
+      const run1 = await request("POST", `/v1/sessions/${conversation1}/messages`, { content: "v1" });
       expect(run1.body.status).toBe("completed");
       process.env.TOOL_TEST_TOKEN = "tool-secret-rotated";
 
@@ -1446,7 +1877,7 @@ describe("agent server", () => {
         versionId: version2.body.id,
       });
       const conversation2 = await createConversation(deploy2.body.id);
-      const run2 = await request("POST", `/v1/conversations/${conversation2}/messages`, { content: "v2" });
+      const run2 = await request("POST", `/v1/sessions/${conversation2}/messages`, { content: "v2" });
       expect(run2.body.status).toBe("completed");
 
       const details = await request("GET", `/v1/tools/${tool.body.id}`);
@@ -1493,13 +1924,13 @@ describe("agent server", () => {
       tools: [danger],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "do it" });
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "do it" });
     const denied = await request("POST", `/v1/runs/${waiting.body.runId}/approve`, {
       approved: false,
       reason: "no",
     });
     expect(denied.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("should not run");
   });
 
@@ -1510,7 +1941,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "queue" });
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "queue" });
     expect(accepted.body.status).toBe("accepted");
     await app.close();
     app = buildApp({ db, config: config({ executionMode: "queue" }), modelFactory: modelFactory(model) });
@@ -1540,7 +1971,7 @@ describe("agent server", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(agent.deploymentId);
-    const allowed = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "allowed" });
+    const allowed = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "allowed" });
     expect(allowed.body.status).toBe("completed");
   });
 
@@ -1557,11 +1988,11 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const deployed = await client.deploy(created.id as string, {});
-    const conversation = await client.createConversation(deployed.id as string);
-    const run = await client.sendMessage(conversation.id as string, "sdk hello");
-    expect(run.status).toBe("completed");
-    const conversationResult = await client.getConversation(conversation.id as string);
-    expect((conversationResult as { messages: Array<{ content: string }> }).messages.at(-1)?.content).toBe("sdk result");
+    const session = await client.createSession(deployed.id as string);
+    const run = await client.sendSessionMessage(session.id as string, "sdk hello");
+    expect(run.runStatus).toBe("completed");
+    const sessionResult = await client.getSession(session.id as string);
+    expect((sessionResult as { messages: Array<{ content: string }> }).messages.at(-1)?.content).toBe("sdk result");
   });
 
   it("separates admin-only routes from normal callers", async () => {
@@ -1579,7 +2010,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "finish" });
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "finish" });
     const cancelled = await request("POST", `/v1/runs/${run.body.runId}/cancel`, {});
     expect(cancelled.status).toBe(409);
     expect(cancelled.body.error.code).toBe("RUN_TERMINAL");
@@ -1624,7 +2055,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "stream" });
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "stream" });
     await app.listen({ port: 0, host: "127.0.0.1" });
     const address = app.server.address() as { port: number };
     const controller = new AbortController();
@@ -1874,11 +2305,11 @@ describe("agent server", () => {
         { timeout: 15000 },
       );
       let uiAgent: { id: string } | undefined;
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
         const agents = await request("GET", "/v1/agents");
         uiAgent = agents.body.agents.find((agent: { name: string }) => agent.name === "ui-agent");
         if (uiAgent) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, 150));
       }
       expect(uiAgent).toBeTruthy();
       const agentDetail = await request("GET", `/v1/agents/${uiAgent!.id}`);
@@ -1889,7 +2320,7 @@ describe("agent server", () => {
         documents.body.documents.some((doc: { filename: string }) => doc.filename === "Pasted policy.txt"),
       ).toBe(true);
       await page.click("#newConversation");
-      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("conversation"), null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("chat"), null, { timeout: 15000 });
       await page.fill("#message", "hello ui");
       await page.click("#send");
       await page.waitForFunction(() => document.querySelector("#transcript")?.textContent?.includes("ui result"), null, { timeout: 15000 });
@@ -1959,6 +2390,9 @@ describe("agent server", () => {
       await signIn(page);
       await page.waitForSelector(".agent-item", { timeout: 15000 });
       await page.click(".agent-item");
+      await page.waitForSelector(".agent-chat-row", { timeout: 15000 });
+      await page.click(".agent-chat-row");
+      await page.waitForSelector("#message", { state: "visible", timeout: 15000 });
       await page.waitForFunction(
         () => document.querySelector("#approvalModeLabel")?.textContent?.includes("Ask for approval"),
         null,
@@ -1968,17 +2402,17 @@ describe("agent server", () => {
       await page.click("#approvalModeButton");
       await page.click('[data-approval-mode="full"]');
       await page.waitForFunction(
-        () => document.querySelector("#approvalModeChip")?.textContent?.includes("Full access"),
+        () => document.querySelector("#approvalModeLabel")?.textContent?.includes("Full access"),
         null,
         { timeout: 15000 },
       );
-      const policies = await request("GET", "/v1/approval-policies?scopeType=conversation");
+      const policies = await request("GET", "/v1/approval-policies?scopeType=session");
       expect(policies.body.policies[0]?.mode).toBe("full");
 
       await page.click("#approvalModeButton");
       await page.click('[data-approval-mode="ask"]');
       await page.waitForFunction(
-        () => document.querySelector("#approvalModeChip")?.textContent?.includes("Ask for approval"),
+        () => document.querySelector("#approvalModeLabel")?.textContent?.includes("Ask for approval"),
         null,
         { timeout: 15000 },
       );
@@ -2040,7 +2474,7 @@ describe("agent server", () => {
       await page.click("#send");
       await page.waitForSelector(".approval-card", { timeout: 20000 });
       expect(await page.isVisible(".approval-card")).toBe(true);
-      await page.selectOption(".approval-scope", "conversation");
+      await page.selectOption(".approval-scope", "session");
       await page.click('[data-action="allow-scope"]');
       await page.waitForFunction(
         () => document.querySelector("#transcript")?.textContent?.includes("scope ui done"),
@@ -2051,6 +2485,187 @@ describe("agent server", () => {
       await browser.close();
     }
   }, 90_000);
+
+  it("shows per-agent chats and auto-names a new chat", async () => {
+    await start(
+      [{ content: "Hello from the agent" }, { content: "Friendly Greeting" }],
+      {},
+      undefined,
+      { generateSessionTitles: true },
+    );
+    const { agentId } = await createAgent("layout-agent", {
+      instructions: "Help.",
+      model: { model: "scripted" },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await signIn(page);
+      await page.waitForSelector(".agent-item", { timeout: 15000 });
+      await page.click(".agent-item");
+      await page.waitForSelector("#agentHome:not([hidden])", { timeout: 15000 });
+      expect(await page.isVisible("#agentHomeNewChat")).toBe(true);
+      expect(await page.textContent("#agentHomeList")).toContain("No chats with layout-agent yet");
+
+      await page.click("#newConversation");
+      await page.waitForSelector("#message", { state: "visible", timeout: 15000 });
+      await page.fill("#message", "hi");
+      await page.click("#send");
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("Hello from the agent"),
+        null,
+        { timeout: 20000 },
+      );
+
+      await page.click("#backToChats");
+      await page.waitForSelector(".agent-chat-row", { timeout: 15000 });
+      await page.waitForFunction(
+        () => document.querySelector("#agentHomeList")?.textContent?.includes("Friendly Greeting"),
+        null,
+        { timeout: 15000 },
+      );
+      const url = new URL(page.url());
+      expect(url.searchParams.get("agent")).toBe(agentId);
+      expect(url.searchParams.get("session")).toBeNull();
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
+
+  it("configures web search in settings and renders cited sources", async () => {
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/res/v1/llm/context")) {
+        return new Response(
+          JSON.stringify({
+            grounding: {
+              generic: [
+                {
+                  title: "Brave result",
+                  url: "https://example.com/brave",
+                  snippets: ["Brave search result."],
+                },
+              ],
+            },
+            sources: {},
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/res/v1/web/search")) {
+        return new Response(
+          JSON.stringify({
+            web: { results: [{ title: "Brave test", url: "https://example.com/brave", description: "ok" }] },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/search")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                title: "Kasitek docs",
+                url: "https://example.com/kasitek-docs",
+                content: "Kasitek builds agent infrastructure.",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+    await start(
+      [
+        { toolCalls: [{ callId: "ws-ui", name: "web_search", arguments: { query: "Kasitek" } }] },
+        { content: "Here is the answer." },
+      ],
+      {},
+      undefined,
+      {},
+      (database) => new WebSearchService(database, "test-secret", { fetchImpl: fakeFetch }),
+    );
+    const { deploymentId } = await createAgent("web-ui-agent", {
+      instructions: "Use web search.",
+      model: { model: "scripted" },
+      builtinTools: ["web_search", "web_fetch"],
+    });
+    await createConversation(deploymentId);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address() as { port: number };
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? chromium.executablePath();
+    if (!existsSync(executablePath)) return;
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${address.port}/ui`);
+      await signIn(page);
+      await page.click("#openSystem");
+      await page.click("#tabTools");
+      await page.waitForSelector('#webSearchProviderCards [data-provider="tavily"]', {
+        timeout: 15000,
+      });
+      await page.click('[data-provider="tavily"] button');
+      await page.waitForSelector("#webSearchConnectDialog[open]", { timeout: 15000 });
+      await page.fill("#webSearchConnectKey", "tvly-test");
+      await page.click("#webSearchConnectSubmit");
+      await page.waitForFunction(
+        () => document.querySelector("#webSearchToolsStatus")?.textContent?.includes("Connected to Tavily"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#systemClose");
+      await page.waitForSelector(".agent-item", { timeout: 15000 });
+      await page.click(".agent-item");
+      await page.waitForSelector("#configureAgent:not([disabled])", { timeout: 15000 });
+      await page.click("#configureAgent");
+      await page.click('[data-agent-tab="tools"]');
+      await page.waitForSelector('#agentWebSearchCards [data-provider="brave"]', {
+        timeout: 15000,
+      });
+      await page.click('#agentWebSearchCards [data-provider="brave"] button:has-text("Connect")');
+      await page.waitForSelector("#webSearchConnectDialog[open]", { timeout: 15000 });
+      await page.fill("#webSearchConnectKey", "brave-test");
+      await page.click("#webSearchConnectSubmit");
+      await page.waitForFunction(
+        () => document.querySelector("#agentWebSearchStatus")?.textContent?.includes("connected and selected"),
+        null,
+        { timeout: 15000 },
+      );
+      await page.click("#createAgent");
+      await page.waitForFunction(
+        () => document.querySelector("#status")?.textContent?.includes("configuration saved"),
+        null,
+        { timeout: 20000 },
+      );
+      await page.waitForSelector(".agent-chat-row", { timeout: 15000 });
+      await page.click(".agent-chat-row");
+      await page.waitForSelector("#message", { state: "visible", timeout: 15000 });
+      await page.fill("#message", "what is Kasitek?");
+      await page.click("#send");
+      await page.waitForFunction(
+        () => document.querySelector("#transcript")?.textContent?.includes("Here is the answer."),
+        null,
+        { timeout: 20000 },
+      );
+      await page.waitForSelector(".message-sources", { timeout: 15000 });
+      expect(await page.textContent(".message-sources")).toContain("Brave result");
+      await page.click("#configureAgent");
+      await page.click('[data-agent-tab="tools"]');
+      expect(await page.isChecked("#agentWebAccess")).toBe(true);
+      await page.waitForSelector('#agentWebSearchCards [data-provider="brave"].active', {
+        timeout: 15000,
+      });
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
 
   it("registers and signs in a user through the workspace UI", async () => {
     await start([], { registrationMode: "open" });
@@ -2103,7 +2718,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "finish" });
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "finish" });
     const late = await request("POST", `/v1/runs/${run.body.runId}/approve`, { approved: true });
     expect(late.status).toBe(409);
     expect(late.body.error.code).toBe("RUN_TERMINAL");
@@ -2127,7 +2742,7 @@ describe("agent server", () => {
       tools: [tool],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "do it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2144,7 +2759,7 @@ describe("agent server", () => {
     );
     expect(approvals).toHaveLength(1);
     expect(approvals[0]?.status).toBe("approved");
-    const transcript = await request("GET", `/v1/conversations/${conversationId}`);
+    const transcript = await request("GET", `/v1/sessions/${conversationId}`);
     expect(transcript.body.messages.at(-1).content).toBe("approved once");
   });
 
@@ -2167,7 +2782,7 @@ describe("agent server", () => {
       tools: [writeTool],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2181,7 +2796,7 @@ describe("agent server", () => {
       scope: "once",
     });
     expect(approved.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("policy approved");
   });
 
@@ -2239,7 +2854,7 @@ describe("agent server", () => {
     });
 
     const conversation = await request("PUT", "/v1/approval-policies", {
-      scopeType: "conversation",
+      scopeType: "session",
       scopeId: "conv-preview",
       mode: "full",
     });
@@ -2247,7 +2862,7 @@ describe("agent server", () => {
 
     const narrow = await request("POST", "/v1/approvals/preview", {
       agentId,
-      conversationId: "conv-preview",
+      sessionId: "conv-preview",
       toolName: "write_thing",
       arguments: {},
     });
@@ -2321,7 +2936,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(response.body.status).toBe("completed");
@@ -2377,7 +2992,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "delete it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2391,7 +3006,7 @@ describe("agent server", () => {
       reason: "not allowed",
     });
     expect(denied.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("risky handled");
   });
 
@@ -2407,14 +3022,14 @@ describe("agent server", () => {
     expect(locked.status).toBe(200);
     expect(locked.body.policy.locked).toBe(true);
     const override = await request("PUT", "/v1/approval-policies", {
-      scopeType: "conversation",
+      scopeType: "session",
       scopeId: "conv-locked",
       mode: "full",
     });
     expect(override.status).toBe(403);
     expect(override.body.error.code).toBe("POLICY_LOCKED");
     const preview = await request("POST", "/v1/approvals/preview", {
-      conversationId: "conv-locked",
+      sessionId: "conv-locked",
       toolName: "write_thing",
       arguments: {},
     });
@@ -2454,7 +3069,7 @@ describe("agent server", () => {
         ],
       });
       const conversationId = await createConversation(deploymentId);
-      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "write it",
       });
       expect(waiting.body.status).toBe("waiting");
@@ -2505,7 +3120,7 @@ describe("agent server", () => {
     const conversationId = await createConversation(deploymentId, "member-key");
     const waiting = await request(
       "POST",
-      `/v1/conversations/${conversationId}/messages`,
+      `/v1/sessions/${conversationId}/messages`,
       { content: "write it" },
       "member-key",
     );
@@ -2550,7 +3165,7 @@ describe("agent server", () => {
     );
     expect(second.status).toBe(200);
     expect(second.body.status).toBe("approved");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("second approver done");
     const signoffs = await db.query(`select 1 from approval_signoffs where request_id = $1`, [
       approval.request_id,
@@ -2583,14 +3198,14 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
     const secondConversation = await createConversation(deploymentId);
     const capped = await request(
       "POST",
-      `/v1/conversations/${secondConversation}/messages`,
+      `/v1/sessions/${secondConversation}/messages`,
       { content: "write again" },
     );
     expect(capped.body.status).toBe("failed");
@@ -2629,7 +3244,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2669,7 +3284,7 @@ describe("agent server", () => {
       tools: [writeTool],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2719,7 +3334,7 @@ describe("agent server", () => {
     expect(replay.status).toBe(409);
     expect(replay.body.error.code).toBe("APPROVAL_NOT_PENDING");
 
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("single decision done");
   });
 
@@ -2744,7 +3359,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write twice",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -2752,10 +3367,10 @@ describe("agent server", () => {
     const approval = inbox.body.approvals[0];
     const decided = await request("POST", `/v1/approvals/${approval.id}/decision`, {
       approved: true,
-      scope: "conversation",
+      scope: "session",
     });
     expect(decided.status).toBe(200);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("conversation scope done");
     const requests = await db.query(`select id from approval_requests where run_id = $1`, [
       waiting.body.runId,
@@ -2765,7 +3380,7 @@ describe("agent server", () => {
       `select scope from approval_decisions where run_id = $1`,
       [waiting.body.runId],
     );
-    expect(decision?.scope).toBe("conversation");
+    expect(decision?.scope).toBe("session");
   });
 
   it("applies edited arguments and rejects edits that fail schema validation", async () => {
@@ -2792,7 +3407,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     const inbox = await request("GET", "/v1/approvals?status=pending");
@@ -2802,7 +3417,7 @@ describe("agent server", () => {
       editedArguments: { value: 42 },
     });
     expect(invalid.status).toBe(200);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("edit done");
     const denied = await db.query<{ type: string; data: { reason?: string } }>(
       `select type, data from run_events where run_id = $1 and type = 'tool.denied'`,
@@ -2836,7 +3451,7 @@ describe("agent server", () => {
     const secondConversation = await createConversation(second.deploymentId);
     const secondWaiting = await request(
       "POST",
-      `/v1/conversations/${secondConversation}/messages`,
+      `/v1/sessions/${secondConversation}/messages`,
       { content: "write it" },
     );
     const secondInbox = await request("GET", "/v1/approvals?status=pending");
@@ -2898,7 +3513,7 @@ describe("agent server", () => {
         ],
       });
       const conversationId = await createConversation(deploymentId);
-      const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "write it",
       });
       expect(waiting.body.status).toBe("waiting");
@@ -2912,7 +3527,7 @@ describe("agent server", () => {
         approved: true,
         scope: "once",
       });
-      const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+      const conversation = await request("GET", `/v1/sessions/${conversationId}`);
       expect(conversation.body.messages.at(-1).content).toBe("http approval done");
       expect(calls).toBe(1);
     } finally {
@@ -2944,7 +3559,7 @@ describe("agent server", () => {
     const firstConversation = await createConversation(deploymentId);
     const first = await request(
       "POST",
-      `/v1/conversations/${firstConversation}/messages`,
+      `/v1/sessions/${firstConversation}/messages`,
       { content: "first" },
     );
     expect(first.body.status).toBe("waiting");
@@ -2954,18 +3569,18 @@ describe("agent server", () => {
       scope: "always",
     });
     await pollUntil(async () => {
-      const conversation = await request("GET", `/v1/conversations/${firstConversation}`);
+      const conversation = await request("GET", `/v1/sessions/${firstConversation}`);
       return conversation.body.messages.at(-1).content === "always first";
     });
 
     const secondConversation = await createConversation(deploymentId);
     const second = await request(
       "POST",
-      `/v1/conversations/${secondConversation}/messages`,
+      `/v1/sessions/${secondConversation}/messages`,
       { content: "second" },
     );
     expect(second.body.status).toBe("completed");
-    const conversation = await request("GET", `/v1/conversations/${secondConversation}`);
+    const conversation = await request("GET", `/v1/sessions/${secondConversation}`);
     expect(conversation.body.messages.at(-1).content).toBe("always second");
     const requests = await db.query(`select id from approval_requests`);
     expect(requests).toHaveLength(1);
@@ -2996,7 +3611,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write twice",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -3018,7 +3633,7 @@ describe("agent server", () => {
       scope: "once",
     });
     expect(secondDecision.status).toBe(200);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("multi approval done");
     const completed = await db.query<{ type: string }>(
       `select type from run_events where run_id = $1 and type = 'tool.completed'`,
@@ -3051,13 +3666,13 @@ describe("agent server", () => {
     const firstConversation = await createConversation(deploymentId);
     const firstRun = await request(
       "POST",
-      `/v1/conversations/${firstConversation}/messages`,
+      `/v1/sessions/${firstConversation}/messages`,
       { content: "first" },
     );
     const secondConversation = await createConversation(deploymentId);
     const secondRun = await request(
       "POST",
-      `/v1/conversations/${secondConversation}/messages`,
+      `/v1/sessions/${secondConversation}/messages`,
       { content: "second" },
     );
     expect(firstRun.body.status).toBe("waiting");
@@ -3073,8 +3688,8 @@ describe("agent server", () => {
     });
     expect(batch.status).toBe(200);
     expect(batch.body.results).toHaveLength(2);
-    const first = await request("GET", `/v1/conversations/${firstConversation}`);
-    const second = await request("GET", `/v1/conversations/${secondConversation}`);
+    const first = await request("GET", `/v1/sessions/${firstConversation}`);
+    const second = await request("GET", `/v1/sessions/${secondConversation}`);
     const contents = [first.body.messages.at(-1).content, second.body.messages.at(-1).content];
     expect(contents.sort()).toEqual(["first batch run", "second batch run"]);
   });
@@ -3100,7 +3715,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "first",
     });
     expect(first.body.status).toBe("waiting");
@@ -3121,7 +3736,7 @@ describe("agent server", () => {
       approved: true,
       scope: "once",
     });
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("arguments changed done");
     const requests = await db.query<{ fingerprint: string }>(
       `select fingerprint from approval_requests where run_id = $1 order by created_at`,
@@ -3151,7 +3766,7 @@ describe("agent server", () => {
       ],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -3205,7 +3820,7 @@ describe("agent server", () => {
       tools: [writeTool],
     });
     const conversationId = await createConversation(deploymentId);
-    const waiting = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const waiting = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(waiting.body.status).toBe("waiting");
@@ -3216,7 +3831,7 @@ describe("agent server", () => {
     });
     expect(batch.status).toBe(200);
     expect(batch.body.results[0]).toMatchObject({ requestId, status: "approved" });
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("batch approved");
   });
 
@@ -3239,7 +3854,7 @@ describe("agent server", () => {
       tools: [writeTool],
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "write it",
     });
     expect(response.body.status).toBe("completed");
@@ -3258,7 +3873,7 @@ describe("agent server", () => {
       tools: [writeTool],
     });
     const deniedConversation = await createConversation(denied.deploymentId);
-    const deniedResponse = await request("POST", `/v1/conversations/${deniedConversation}/messages`, {
+    const deniedResponse = await request("POST", `/v1/sessions/${deniedConversation}/messages`, {
       content: "write it",
     });
     expect(deniedResponse.body.status).toBe("completed");
@@ -3274,15 +3889,19 @@ describe("agent server", () => {
       delegates: [{ agentId: "pending-child", name: "child" }],
     });
     const conversationId = await createConversation(parent.deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "parent work",
     });
     expect(accepted.body.status).toBe("accepted");
     const rootSessionId = "root-session-1";
     const childSessionId = "child-session-1";
     await db.query(
-      `insert into sessions(session_id, tenant_id, conversation_id, descriptor)
-       values ($1, 'tenant-a', $2, $3::jsonb), ($4, 'tenant-a', $2, $5::jsonb)`,
+      `insert into sessions(
+         session_id, tenant_id, kind, visibility, parent_session_id, root_session_id, descriptor
+       )
+       values
+         ($1, 'tenant-a', 'child', 'internal', $2, $2, $3::jsonb),
+         ($4, 'tenant-a', 'child', 'internal', $2, $2, $5::jsonb)`,
       [
         rootSessionId,
         conversationId,
@@ -3303,7 +3922,8 @@ describe("agent server", () => {
     });
     expect(cancelled.body.status).toBe("cancelled");
     const sessions = await db.query<{ session_id: string; descriptor: { status: string } }>(
-      `select session_id, descriptor from sessions where conversation_id = $1 order by session_id`,
+      `select session_id, descriptor from sessions
+       where root_session_id = $1 and session_id <> $1 order by session_id`,
       [conversationId],
     );
     expect(sessions).toHaveLength(2);
@@ -3322,7 +3942,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "queue me",
     });
     expect(accepted.body.status).toBe("accepted");
@@ -3340,7 +3960,7 @@ describe("agent server", () => {
     const version1 = created.body.versionId as string;
     const deployed = await request("POST", `/v1/agents/${created.body.id}/deploy`, {});
     const conversationId = await createConversation(deployed.body.id);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "inflight",
     });
     const version2 = await request("POST", `/v1/agents/${created.body.id}/versions`, {
@@ -3384,11 +4004,11 @@ describe("agent server", () => {
     model.pushTurn({ toolCalls: [{ callId: "h1", name: handoffTool, arguments: {} }] });
 
     const conversationId = await createConversation(orchestrator.deploymentId);
-    const first = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const first = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "start the task",
     });
     expect(first.body.status).toBe("completed");
-    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    const tree = await request("GET", `/v1/sessions/${conversationId}/tree`);
     expect(tree.body.sessions.length).toBeGreaterThan(0);
     expect(tree.body.sessions.some((session: { mode: string }) => session.mode === "task" || session.mode === "session")).toBe(true);
 
@@ -3411,12 +4031,12 @@ describe("agent server", () => {
     expect(text).toContain("event: session.");
     expect(text).toContain("event: run.completed");
 
-    const second = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const second = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "hand off to billing",
     });
     expect(second.body.status).toBe("handoff");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
-    expect(conversation.body.conversation.active_agent_id).toBe(billing.agentId);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
+    expect(conversation.body.session.active_agent_id).toBe(billing.agentId);
   });
 
   it("rejects literal secrets and redacts tool configs", async () => {
@@ -3480,7 +4100,7 @@ describe("agent server", () => {
       }, "no-grant-key");
       const deployed = await request("POST", `/v1/agents/${created.body.id}/deploy`, {}, "no-grant-key");
       const conversationId = await createConversation(deployed.body.id, "no-grant-key");
-      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "try the tool",
       }, "no-grant-key");
       expect(response.body.status).toBe("completed");
@@ -3521,7 +4141,7 @@ describe("agent server", () => {
         tools: [tool],
       });
       const conversationId = await createConversation(deploymentId);
-      const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+      const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
         content: "call with bad args",
       });
       expect(response.body.status).toBe("completed");
@@ -3551,11 +4171,11 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "this will fail",
     });
     expect(response.body.status).toBe("failed");
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.status).toBe(200);
     expect(conversation.body.messages).toHaveLength(1);
     expect(conversation.body.messages[0].content).toBe("this will fail");
@@ -3568,7 +4188,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "run" });
     const outbox = await db.one<{ id: string }>(
       `insert into approval_dispatch(tenant_id, run_id, request_id, decision, status, attempts, last_error)
        values ('tenant-a', $1, 'approval-op', $2::jsonb, 'failed', 4, 'engine down')
@@ -3660,7 +4280,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const run = await request("POST", `/v1/conversations/${conversationId}/messages`, { content: "run" });
+    const run = await request("POST", `/v1/sessions/${conversationId}/messages`, { content: "run" });
     const job = await db.one<{ id: string }>(
       `insert into outbox_jobs(tenant_id, run_id, status, attempts, last_error)
        values ('tenant-a', $1, 'dead', 3, 'poison')
@@ -3697,13 +4317,14 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const accepted = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const accepted = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "active",
     });
     const exported = await request("GET", "/v1/tenant/export");
     expect(exported.status).toBe(200);
     expect(exported.body.data.agents).toHaveLength(1);
-    expect(exported.body.data.conversations).toHaveLength(1);
+    expect(exported.body.data.sessions).toHaveLength(1);
+    expect(exported.body.data.sessionTranscript.length).toBeGreaterThanOrEqual(1);
 
     const hold = await request("PUT", "/v1/tenant/legal-hold", { enabled: true });
     expect(hold.status).toBe(200);
@@ -3733,7 +4354,7 @@ describe("agent server", () => {
     const traceId = "0123456789abcdef0123456789abcdef";
     const response = await app.inject({
       method: "POST",
-      url: `/v1/conversations/${conversationId}/messages`,
+      url: `/v1/sessions/${conversationId}/messages`,
       headers: {
         authorization: "Bearer test-key",
         traceparent: `00-${traceId}-0123456789abcdef-01`,
@@ -3752,7 +4373,7 @@ describe("agent server", () => {
       model: { model: "scripted" },
     });
     const conversationId = await createConversation(deploymentId);
-    const denied = await request("GET", `/v1/conversations/${conversationId}`, undefined, "test-key-b");
+    const denied = await request("GET", `/v1/sessions/${conversationId}`, undefined, "test-key-b");
     expect(denied.status).toBe(404);
   });
 
@@ -3772,16 +4393,16 @@ describe("agent server", () => {
       delegates: [{ agentId: worker.agentId, name: "delegate_worker" }],
     });
     const conversationId = await createConversation(parent.deploymentId);
-    const response = await request("POST", `/v1/conversations/${conversationId}/messages`, {
+    const response = await request("POST", `/v1/sessions/${conversationId}/messages`, {
       content: "start",
     });
     expect(response.body.status).toBe("completed");
-    const tree = await request("GET", `/v1/conversations/${conversationId}/tree`);
+    const tree = await request("GET", `/v1/sessions/${conversationId}/tree`);
     expect(tree.body.sessions.length).toBeGreaterThan(0);
-    const conversation = await request("GET", `/v1/conversations/${conversationId}`);
+    const conversation = await request("GET", `/v1/sessions/${conversationId}`);
     expect(conversation.body.messages.at(-1).content).toBe("parent result");
 
-    const activity = await request("GET", `/v1/conversations/${conversationId}/activity?limit=200`);
+    const activity = await request("GET", `/v1/sessions/${conversationId}/activity?limit=200`);
     const spawned = activity.body.events.find(
       (event: { type: string }) => event.type === "session.spawned",
     );

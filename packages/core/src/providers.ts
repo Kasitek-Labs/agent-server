@@ -2,6 +2,7 @@ import {
   createProviderModelAdapter,
   getModelProviderPreset,
   listModelProviderPresets,
+  type ModelCapabilities,
   type ModelProviderPreset,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
@@ -181,7 +182,97 @@ export interface ProviderModel {
   id: string;
   name?: string;
   contextLength?: number;
+  maxOutputTokens?: number;
   free?: boolean;
+}
+
+interface CapabilityCacheEntry {
+  expiresAt: number;
+  capabilities: ModelCapabilities;
+}
+
+const capabilityCache = new Map<string, CapabilityCacheEntry>();
+const capabilityWarnings = new Set<string>();
+const CAPABILITY_TTL_MS = 10 * 60_000;
+
+/**
+ * Resolve the selected model's real context window. Prefer the per-agent
+ * persisted value; fall back to the provider's model catalog; finally use the
+ * preset's static capabilities. The caller must never silently substitute 32k
+ * when a real value is available.
+ */
+export async function resolveModelCapabilities(
+  db: Database,
+  tenantId: string,
+  agentConfig: { model: { model?: string; contextWindow?: number; maxOutputTokens?: number; capabilities?: ModelCapabilities } },
+  secret: string,
+): Promise<{ capabilities?: ModelCapabilities; source: "agent" | "catalog" | "preset" | "none" }> {
+  const explicitWindow = agentConfig.model.contextWindow ?? agentConfig.model.capabilities?.contextWindow;
+  if (explicitWindow !== undefined) {
+    return {
+      capabilities: {
+        ...agentConfig.model.capabilities,
+        contextWindow: explicitWindow,
+        ...(agentConfig.model.maxOutputTokens !== undefined
+          ? { maxOutputTokens: agentConfig.model.maxOutputTokens }
+          : {}),
+      },
+      source: "agent",
+    };
+  }
+  const credential = await getProviderCredential(db, tenantId, secret);
+  if (!credential) return { source: "none" };
+  const preset = resolvePreset(credential.provider);
+  const model = agentConfig.model.model || credential.model;
+  if (!model) {
+    return preset?.capabilities
+      ? { capabilities: preset.capabilities, source: "preset" }
+      : { source: "none" };
+  }
+  const key = `${tenantId}:${credential.provider}:${credential.baseUrl}:${model}`;
+  const cached = capabilityCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { capabilities: cached.capabilities, source: "catalog" };
+  }
+  try {
+    const models = await listProviderModels(credential);
+    const match = models.find((entry) => entry.id === model);
+    if (match?.contextLength) {
+      const capabilities: ModelCapabilities = {
+        ...preset?.capabilities,
+        contextWindow: match.contextLength,
+        ...(match.maxOutputTokens !== undefined
+          ? { maxOutputTokens: match.maxOutputTokens }
+          : {}),
+        supportsTools: true,
+      };
+      capabilityCache.set(key, {
+        expiresAt: Date.now() + CAPABILITY_TTL_MS,
+        capabilities,
+      });
+      return { capabilities, source: "catalog" };
+    }
+  } catch {
+    // Fall through to preset capabilities.
+  }
+  if (preset?.capabilities) {
+    return { capabilities: preset.capabilities, source: "preset" };
+  }
+  const warningKey = `${tenantId}:${credential.provider}:${model}`;
+  if (!capabilityWarnings.has(warningKey)) {
+    capabilityWarnings.add(warningKey);
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        msg: "model_context_window_unknown",
+        tenantId,
+        provider: credential.provider,
+        model,
+        fallback: "runtime_default",
+      }),
+    );
+  }
+  return { source: "none" };
 }
 
 function modelListUrl(credential: ProviderCredential): string {
@@ -243,10 +334,14 @@ export async function listProviderModels(
       .map((model) => {
         const pricing = (model.pricing ?? {}) as Record<string, unknown>;
         const free = String(pricing.prompt) === "0" && String(pricing.completion) === "0";
+        const topProvider = (model.top_provider ?? {}) as Record<string, unknown>;
         return {
           id: String(model.id ?? ""),
           ...(typeof model.name === "string" ? { name: model.name } : {}),
           ...(typeof model.context_length === "number" ? { contextLength: model.context_length } : {}),
+          ...(typeof topProvider.max_completion_tokens === "number"
+            ? { maxOutputTokens: topProvider.max_completion_tokens }
+            : {}),
           ...(free ? { free: true } : {}),
         };
       })
@@ -259,6 +354,12 @@ export async function listProviderModels(
       ...(typeof model.display_name === "string" ? { name: model.display_name } : {}),
       ...(typeof model.name === "string" ? { name: model.name } : {}),
       ...(typeof model.context_length === "number" ? { contextLength: model.context_length } : {}),
+      ...(typeof model.max_output_tokens === "number"
+        ? { maxOutputTokens: model.max_output_tokens }
+        : {}),
+      ...(typeof model.maxOutputTokens === "number"
+        ? { maxOutputTokens: model.maxOutputTokens }
+        : {}),
     }))
     .filter((model) => model.id);
 }
@@ -351,6 +452,14 @@ export function createProviderAwareModelFactory(
       apiKey: provider.apiKey,
       ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
     });
+    const resolved = await resolveModelCapabilities(db, tenantId, agentConfig, secret);
+    if (resolved.capabilities) {
+      Object.defineProperty(adapter, "capabilities", {
+        value: { ...(adapter.capabilities ?? {}), ...resolved.capabilities },
+        configurable: true,
+        enumerable: false,
+      });
+    }
     return createResilientModelProvider(adapter, {
       timeoutMs: config.model.timeoutMs,
       maxRetries: config.model.maxRetries,

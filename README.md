@@ -71,13 +71,13 @@ POST /v1/agents/:id/deploy
 POST /v1/tools
 GET  /v1/tools
 
-POST /v1/conversations
-POST /v1/conversations/:id/messages
-GET  /v1/conversations/:id
-GET  /v1/conversations/:id/tree
-GET  /v1/conversations/:id/events/stream
-POST /v1/conversations/:id/sessions
+POST /v1/sessions
+GET  /v1/sessions
 GET  /v1/sessions/:id
+PATCH /v1/sessions/:id
+GET  /v1/sessions/:id/tree
+GET  /v1/sessions/:id/events/stream
+POST /v1/sessions/:id/sessions
 POST /v1/sessions/:id/messages
 POST /v1/sessions/:id/steer
 POST /v1/sessions/:id/ask
@@ -104,6 +104,7 @@ All `/v1` routes require `Authorization: Bearer <api-key>`.
 - Runtime task/session delegation, handoff, approvals, cancellation.
 - Durable conversation/session state in Postgres across app/worker restart.
 - SSE event replay with `Last-Event-ID`.
+- Live assistant text streaming over SSE, with batched deltas persisted for replay and excluded from activity lists.
 - Tenant-scoped API keys and tests.
 - Production RAG: PDF/DOCX/PPTX/Markdown/HTML/CSV/JSON/email ingestion, parent/child chunking, deterministic and hosted embeddings, pgvector or Qdrant, hybrid dense + full-text retrieval, reranking, ACLs, citations, evaluation, durable jobs, and activity events.
 
@@ -155,3 +156,8 @@ Tests create and reset a dedicated test database schema. Use a separate database
 - [Secret references](docs/secrets.md)
 - [External-effect contract](docs/external-effects.md)
 
+
+
+## Web search
+
+Agents can search the live web with Tavily, Brave, or Exa and read pages with an SSRF-safe fetch tool. Configure provider keys in Settings → Web search, then enable Web access per agent.

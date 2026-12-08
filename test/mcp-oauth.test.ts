@@ -343,6 +343,22 @@ describe("MCP OAuth", () => {
         { timeout: 15_000 },
       );
       expect(await page.textContent("#mcpConnectedView")).toContain("connected");
+      await page.click("#mcpConnectedView button:has-text('Details')");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#mcpDetailCallback")?.textContent?.includes("/v1/mcp/oauth/callback"),
+        null,
+        { timeout: 15_000 },
+      );
+      expect(await page.isVisible("#mcpDetailConfigure")).toBe(true);
+      await page.click("#mcpDetailConfigure");
+      await page.waitForFunction(
+        () => document.querySelector("#mcpConnectionDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15_000 },
+      );
+      expect(await page.textContent("#mcpOAuthCallback")).toContain("/v1/mcp/oauth/callback");
+      await page.click("#mcpConnectionCancel");
       const connection = await db.one<{ id: string; status: string }>(
         `select id, status from mcp_connections where tenant_id = $1 and name = 'UI OAuth MCP'`,
         ["tenant-a"],

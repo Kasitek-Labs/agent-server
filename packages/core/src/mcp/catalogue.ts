@@ -79,7 +79,7 @@ export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = [
       "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
     risk: "high",
     requiresSetup: true,
-    setupNote: "Requires GitHub Copilot access. Some toolset URLs need a GitHub App client ID and secret.",
+    setupNote: "Requires GitHub Copilot access. Enter a GitHub OAuth app client ID and secret, or use a bearer connection with a personal access token.",
     icon: { text: "G", color: "#24292f" },
   },
   {
@@ -107,7 +107,7 @@ export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = [
     docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
     risk: "high",
     requiresSetup: true,
-    setupNote: "Requires a Google Cloud OAuth client configured for the Workspace MCP servers.",
+    setupNote: "Requires a Google Cloud OAuth 2.0 Web application client with “Use this client for an AI-powered agent” enabled. Register the callback URL shown here.",
     icon: { text: "D", color: "#4285f4" },
   },
   {
@@ -121,7 +121,7 @@ export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = [
     docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
     risk: "high",
     requiresSetup: true,
-    setupNote: "Requires a Google Cloud OAuth client configured for the Workspace MCP servers.",
+    setupNote: "Requires a Google Cloud OAuth 2.0 Web application client with “Use this client for an AI-powered agent” enabled. Register the callback URL shown here.",
     icon: { text: "M", color: "#ea4335" },
   },
   {
@@ -135,7 +135,7 @@ export const MCP_CATALOGUE: readonly McpCatalogueEntry[] = [
     docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
     risk: "high",
     requiresSetup: true,
-    setupNote: "Requires a Google Cloud OAuth client configured for the Workspace MCP servers.",
+    setupNote: "Requires a Google Cloud OAuth 2.0 Web application client with “Use this client for an AI-powered agent” enabled. Register the callback URL shown here.",
     icon: { text: "C", color: "#4285f4" },
   },
   {

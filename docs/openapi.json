@@ -3,7 +3,7 @@
   "info": {
     "title": "KasiTek Agent Server API",
     "version": "0.0.0",
-    "description": "Agent registry, conversations, runs, multi-agent sessions, and SSE."
+    "description": "Agent registry, sessions, runs, multi-agent sessions, and SSE."
   },
   "servers": [
     {
@@ -460,9 +460,6 @@
             "type": "string"
           },
           "runId": {
-            "type": "string"
-          },
-          "conversationId": {
             "type": "string"
           },
           "sessionId": {
@@ -1284,159 +1281,6 @@
         }
       }
     },
-    "/v1/conversations": {
-      "get": {
-        "responses": {
-          "200": {
-            "description": "Tenant conversations with agent and latest run metadata"
-          }
-        }
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "deploymentId"
-                ],
-                "properties": {
-                  "deploymentId": {
-                    "type": "string"
-                  },
-                  "model": {
-                    "type": "string",
-                    "description": "Optional per-chat model override"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Conversation created"
-          }
-        }
-      }
-    },
-    "/v1/conversations/{id}": {
-      "get": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "conversation"
-          }
-        }
-      },
-      "patch": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Per-chat model override; null clears it"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Conversation model updated"
-          },
-          "400": {
-            "description": "Invalid model"
-          },
-          "404": {
-            "description": "Conversation not found"
-          }
-        }
-      }
-    },
-    "/v1/conversations/{id}/messages": {
-      "post": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Message"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "run"
-          }
-        }
-      }
-    },
-    "/v1/conversations/{id}/tree": {
-      "get": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "session tree"
-          }
-        }
-      }
-    },
-    "/v1/conversations/{id}/events/stream": {
-      "get": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "SSE stream"
-          }
-        }
-      }
-    },
     "/v1/runs/{id}": {
       "get": {
         "parameters": [
@@ -1532,25 +1376,6 @@
         }
       }
     },
-    "/v1/conversations/{id}/sessions": {
-      "post": {
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "session created"
-          }
-        }
-      }
-    },
     "/v1/sessions/{id}": {
       "get": {
         "parameters": [
@@ -1565,7 +1390,24 @@
         ],
         "responses": {
           "200": {
-            "description": "session"
+            "description": "Session detail"
+          }
+        }
+      },
+      "patch": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session updated"
           }
         }
       }
@@ -1584,7 +1426,7 @@
         ],
         "responses": {
           "200": {
-            "description": "messages"
+            "description": "Message accepted"
           }
         }
       }
@@ -4380,81 +4222,12 @@
         }
       }
     },
-    "/v1/conversations/{id}/activity": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "get": {
-        "tags": [
-          "Activity"
-        ],
-        "summary": "List activity for a conversation",
-        "parameters": [
-          {
-            "name": "after",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "includeInternal",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "ok"
-          },
-          "401": {
-            "description": "unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/activity": {
       "get": {
         "tags": [
           "Activity"
         ],
-        "summary": "Query activity across runs and conversations",
+        "summary": "Query activity across runs and sessions",
         "parameters": [
           {
             "name": "runId",
@@ -4465,7 +4238,7 @@
             }
           },
           {
-            "name": "conversationId",
+            "name": "sessionId",
             "in": "query",
             "required": false,
             "schema": {
@@ -4548,7 +4321,7 @@
             }
           },
           {
-            "name": "conversationId",
+            "name": "sessionId",
             "in": "query",
             "required": false,
             "schema": {
@@ -6048,6 +5821,197 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/sessions": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Root sessions"
+          }
+        }
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session created"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/transcript": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canonical transcript"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/tree": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session tree"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/fork": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session forked"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/activity": {
+      "get": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session activity"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{id}/sessions": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Child session created"
+          }
+        }
+      }
+    },
+    "/v1/web-search": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Web search settings"
+          }
+        }
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Web search settings saved"
+          }
+        }
+      }
+    },
+    "/v1/web-search/test": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Web search provider test"
+          }
+        }
+      }
+    },
+    "/v1/web-search/usage": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Web search usage"
+          }
+        }
+      }
+    },
+    "/v1/web-search/credentials/{provider}": {
+      "delete": {
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Web search credential deleted"
           }
         }
       }

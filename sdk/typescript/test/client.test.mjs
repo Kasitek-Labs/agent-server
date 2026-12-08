@@ -64,18 +64,18 @@ test("retries safe GET requests on 5xx", async () => {
   assert.equal(calls, 2);
 });
 
-test("paginates conversation messages", async () => {
+test("paginates session messages", async () => {
   let requested = "";
   const client = new AgentServerClient({
     baseUrl: "https://agent.example",
     apiKey: "key",
     fetchImpl: async (url) => {
       requested = String(url);
-      return new Response(JSON.stringify({ conversation: { id: "c1", activeAgentId: "a1" }, messages: [] }), { status: 200 });
+      return new Response(JSON.stringify({ session: { id: "s1", activeAgentId: "a1" }, messages: [] }), { status: 200 });
     },
   });
-  await client.getConversation("c1", { limit: 10, before: "5" });
-  assert.equal(requested, "https://agent.example/v1/conversations/c1?limit=10&before=5");
+  await client.getSession("s1", { limit: 10, before: "5" });
+  assert.equal(requested, "https://agent.example/v1/sessions/s1?limit=10&before=5");
 });
 
 test("streams SSE run events", async () => {
