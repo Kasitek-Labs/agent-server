@@ -5,8 +5,8 @@ import type {
   PendingApproval,
   ToolApprovalDecision,
   ToolApprovalRequest,
-} from "kasitek-agent-runtime";
-import { approvalScopeKey } from "kasitek-agent-runtime";
+} from "agent-runtime";
+import { approvalScopeKey } from "agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 
 interface ApprovalDecisionRow {

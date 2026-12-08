@@ -1,10 +1,8 @@
 # agent-server
 
-Self-hostable, API-first agent management server built on the [`agent-runtime`](../agent-runtime) repository (package `kasitek-agent-runtime`).
+Self-hostable, API-first agent management server built on [`agent-runtime`](../agent-runtime).
 
 > Status: V1 implementation in progress. This repo now contains a working TypeScript API/worker, PostgreSQL schema, runtime integration, multi-agent sessions, tools, approvals, SSE, and tests.
-
-> Repository: [`iamenochchirima/agent-server`](https://github.com/iamenochchirima/agent-server). The package and container names remain `kasitek-agent-server` until release; only the repository and checkout directory use the unprefixed name.
 
 ## Related repositories
 
@@ -147,7 +145,7 @@ Tests create and reset a dedicated test database schema. Use a separate database
 - [Knowledge deployment](docs/knowledge/deployment.md)
 - [Activity and provenance](docs/knowledge/activity.md)
 - [Architecture](docs/architecture/context.md)
-- [Implementation plan](https://linear.app/kasitek/document/kasitek-agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
+- [Implementation plan](https://linear.app/kasitek/document/agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
 - [Verification](docs/verification/test-strategy.md)
 - [Implementation test matrix](docs/verification/implementation-matrix.md)
 - [Operations runbook](docs/operations/runbook.md)

@@ -6,7 +6,7 @@ import type {
   ApprovalRuleMatch,
   ToolRisk,
   ToolSource,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 
 const MODES: readonly ApprovalMode[] = ["ask", "auto", "full", "custom"];

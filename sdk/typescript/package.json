@@ -1,9 +1,9 @@
 {
-  "name": "@kasitek/agent-server-client",
+  "name": "agent-server-client",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "TypeScript client for kasitek-agent-server.",
+  "description": "TypeScript client for agent-server.",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -11,7 +11,7 @@ import type { ServerConfig } from "../config.js";
 import { secretsKeyFor } from "../providers.js";
 import { decryptMcpCredentials, encryptMcpCredentials } from "./crypto.js";
 import { McpAuthRequired } from "./errors.js";
-import type { JsonObject } from "kasitek-agent-runtime";
+import type { JsonObject } from "agent-runtime";
 import type { McpConnectionRow, McpCredentials } from "./types.js";
 
 export interface McpOAuthProviderOptions {

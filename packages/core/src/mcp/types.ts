@@ -1,4 +1,4 @@
-import type { JsonObject, JsonSchema, ToolRisk } from "kasitek-agent-runtime";
+import type { JsonObject, JsonSchema, ToolRisk } from "agent-runtime";
 
 export type McpAuthType = "none" | "bearer" | "oauth";
 export type McpConnectionStatus = "pending" | "connected" | "needs_auth" | "error" | "disabled";

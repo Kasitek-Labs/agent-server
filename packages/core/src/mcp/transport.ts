@@ -9,7 +9,7 @@ import type {
   JsonValue,
   McpCallToolResult,
   McpClientTransport,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import { McpAuthRequired } from "./errors.js";
 import type { McpToolDescriptor, McpTransportType } from "./types.js";
 
@@ -129,7 +129,7 @@ export class McpSdkTransport implements McpClientTransport {
     if (this.closed) throw new Error("MCP transport is closed");
     if (this.client) return this.client;
     const client = new Client(
-      { name: "kasitek-agent-server", version: "0.1.0" },
+      { name: "agent-server", version: "0.1.0" },
       { capabilities: {} },
     );
     const url = new URL(this.options.serverUrl);

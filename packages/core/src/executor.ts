@@ -17,7 +17,7 @@ import {
   type RunSource,
   type RunState,
   type McpClientTransport,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import { engineConnectionFor, type ServerConfig } from "./config.js";
 import { PgAgentSessionStore, PgSessionRouteStore } from "./session-store.js";
@@ -30,7 +30,7 @@ import {
 import { createEngineClient } from "./engine-executor.js";
 import { EngineSessionPort } from "./engine-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
-import { SessionRouter } from "kasitek-agent-runtime";
+import { SessionRouter } from "agent-runtime";
 import {
   RunClaimLostError,
   WorkerCrashError,
@@ -135,7 +135,7 @@ async function mcpTools(
           requiresApproval: (() => {
             const approval = tool.requiresApproval ?? mcp.requiresApproval;
             if (typeof approval !== "function") return approval;
-            return (toolName: string, args: Record<string, unknown>, identity: import("kasitek-agent-runtime").RunIdentity) =>
+            return (toolName: string, args: Record<string, unknown>, identity: import("agent-runtime").RunIdentity) =>
               approval(args as never, identity);
           })(),
         }
@@ -935,10 +935,10 @@ export class LocalRunExecutor implements RunExecutor {
       event.type === "run.started" ? "running" :
       event.type === "run.waiting" ? "waiting" :
       event.type === "run.paused" ? "paused" :
-      event.type === "run.completed" ? "completed" :
-      event.type === "run.failed" ? "failed" :
-      event.type === "run.cancelled" ? "cancelled" :
-      event.type === "run.handoff" ? "handoff" : undefined;
+      event.type === "run.cancelled" ? "cancelled" : undefined;
+    // Terminal completed/failed/handoff statuses are written by commitOutcome
+    // in the same transaction as output/error. Projecting them from the event
+    // stream would expose a terminal status before its output exists.
     if (!status) return;
     try {
       await this.setRunStatus(runId, tenantId, status, claim);

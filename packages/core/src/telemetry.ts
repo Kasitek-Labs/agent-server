@@ -116,7 +116,7 @@ export class OtlpHttpTracer implements ServerTracer {
 
   constructor(options: OtlpTracerOptions) {
     this.endpoint = options.endpoint.replace(/\/$/, "");
-    this.serviceName = options.serviceName ?? "kasitek-agent-server";
+    this.serviceName = options.serviceName ?? "agent-server";
     this.headers = options.headers ?? {};
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.sampleRatio = Math.min(1, Math.max(0, options.sampleRatio ?? 1));
@@ -175,7 +175,7 @@ export class OtlpHttpTracer implements ServerTracer {
               },
               scopeSpans: [
                 {
-                  scope: { name: "kasitek-agent-server" },
+                  scope: { name: "agent-server" },
                   spans: spans.map((span) => ({
                     traceId: span.traceId,
                     spanId: span.spanId,

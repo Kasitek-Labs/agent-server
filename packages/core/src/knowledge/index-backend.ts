@@ -1,4 +1,4 @@
-import type { JsonObject } from "kasitek-agent-runtime";
+import type { JsonObject } from "agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 
 export interface KnowledgeIndexPoint {
