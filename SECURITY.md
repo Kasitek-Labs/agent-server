@@ -14,11 +14,11 @@ Older pre-release snapshots are not supported. Before 1.0, breaking changes may 
 
 Use GitHub private vulnerability reporting:
 
-https://github.com/iamenochchirima/agent-server/security/advisories/new
+https://github.com/Kasitek-Labs/agent-server/security/advisories/new
 
 Do not open a public issue for a suspected vulnerability.
 
-If private reporting is unavailable, contact the maintainer [@iamenochchirima](https://github.com/iamenochchirima). Include:
+If private reporting is unavailable, email [contact@kasitek.co.za](mailto:contact@kasitek.co.za) or contact the maintainer [@iamenochchirima](https://github.com/iamenochchirima). Include:
 
 - affected version or commit
 - a description of the impact

@@ -26,11 +26,11 @@ jobs:
           path: agent-server
       - uses: actions/checkout@v4
         with:
-          repository: iamenochchirima/agent-runtime
+          repository: Kasitek-Labs/agent-runtime
           path: agent-runtime
       - uses: actions/checkout@v4
         with:
-          repository: iamenochchirima/execution-engine
+          repository: Kasitek-Labs/execution-engine
           path: execution-engine
       - uses: dtolnay/rust-toolchain@1.91.0
       - uses: Swatinem/rust-cache@v2
@@ -101,11 +101,11 @@ jobs:
           path: agent-server
       - uses: actions/checkout@v4
         with:
-          repository: iamenochchirima/agent-runtime
+          repository: Kasitek-Labs/agent-runtime
           path: agent-runtime
       - uses: actions/checkout@v4
         with:
-          repository: iamenochchirima/execution-engine
+          repository: Kasitek-Labs/execution-engine
           path: execution-engine
       - uses: dtolnay/rust-toolchain@1.91.0
       - uses: Swatinem/rust-cache@v2

@@ -22,9 +22,9 @@ The server provides the control plane and operational layer around agent executi
 The Docker build expects sibling checkouts of the KasiTek Labs repositories in the same workspace directory:
 
 ```bash
-git clone https://github.com/iamenochchirima/agent-runtime.git
-git clone https://github.com/iamenochchirima/execution-engine.git
-git clone https://github.com/iamenochchirima/agent-server.git
+git clone https://github.com/Kasitek-Labs/agent-runtime.git
+git clone https://github.com/Kasitek-Labs/execution-engine.git
+git clone https://github.com/Kasitek-Labs/agent-server.git
 cd agent-server
 docker compose up --build
 ```
@@ -58,9 +58,9 @@ The Agent Server connects the runtime and execution engine behind a standalone s
 
 | Project | Description |
 |---|---|
-| [Agent Runtime](https://github.com/iamenochchirima/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
-| [Execution Engine](https://github.com/iamenochchirima/execution-engine) | Durable execution, scheduling, and workload management. |
-| [Evals](https://github.com/iamenochchirima/evals) | Evaluate agent behaviour, reliability, and performance. |
+| [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
+| [Execution Engine](https://github.com/Kasitek-Labs/execution-engine) | Durable execution, scheduling, and workload management. |
+| [Evals](https://github.com/Kasitek-Labs/evals) | Evaluate agent behaviour, reliability, and performance. |
 
 ## Documentation
 
