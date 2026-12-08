@@ -17,7 +17,7 @@ import {
   type RunSource,
   type RunState,
   type McpClientTransport,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import { engineConnectionFor, type ServerConfig } from "./config.js";
 import { PgAgentSessionStore, PgSessionRouteStore } from "./session-store.js";
@@ -30,7 +30,7 @@ import {
 import { createEngineClient } from "./engine-executor.js";
 import { EngineSessionPort } from "./engine-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
-import { SessionRouter } from "kasitek-agent-runtime";
+import { SessionRouter } from "agent-runtime";
 import {
   RunClaimLostError,
   WorkerCrashError,
@@ -135,7 +135,7 @@ async function mcpTools(
           requiresApproval: (() => {
             const approval = tool.requiresApproval ?? mcp.requiresApproval;
             if (typeof approval !== "function") return approval;
-            return (toolName: string, args: Record<string, unknown>, identity: import("kasitek-agent-runtime").RunIdentity) =>
+            return (toolName: string, args: Record<string, unknown>, identity: import("agent-runtime").RunIdentity) =>
               approval(args as never, identity);
           })(),
         }

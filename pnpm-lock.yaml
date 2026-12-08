@@ -11,15 +11,15 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@3.25.76)
+      agent-runtime:
+        specifier: file:../agent-runtime
+        version: file:../agent-runtime
       fastify:
         specifier: ^5.2.0
         version: 5.12.8
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
-      kasitek-agent-runtime:
-        specifier: file:../agent-runtime
-        version: file:../agent-runtime
       kysely:
         specifier: ^0.29.9
         version: 0.29.9
@@ -623,6 +623,10 @@ packages:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
     engines: {node: '>= 14'}
 
+  agent-runtime@file:../agent-runtime:
+    resolution: {directory: ../agent-runtime, type: directory}
+    engines: {node: '>=24'}
+
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
     peerDependencies:
@@ -1095,10 +1099,6 @@ packages:
 
   jszip@3.10.2:
     resolution: {integrity: sha512-3l+rb15IOWtUhU0H5MFqES/T6Kh7abYwjosBey/vD6hDt8zoEffkSC5Ws5SGtgVw3gBx2NEbhTeSW1+kWkpyTQ==}
-
-  kasitek-agent-runtime@file:../agent-runtime:
-    resolution: {directory: ../agent-runtime, type: directory}
-    engines: {node: '>=24'}
 
   keyv@5.6.0:
     resolution: {integrity: sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==}
@@ -2285,6 +2285,8 @@ snapshots:
 
   agent-base@7.1.4: {}
 
+  agent-runtime@file:../agent-runtime: {}
+
   ajv-formats@3.0.1(ajv@8.20.0):
     optionalDependencies:
       ajv: 8.20.0
@@ -2810,8 +2812,6 @@ snapshots:
       pako: 1.0.11
       readable-stream: 2.3.8
       setimmediate: 1.0.5
-
-  kasitek-agent-runtime@file:../agent-runtime: {}
 
   keyv@5.6.0:
     dependencies:

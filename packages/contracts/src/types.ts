@@ -10,7 +10,7 @@ import type {
   ToolAnnotations,
   ToolRisk,
   ToolSource,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import type { CitationMode } from "../../core/src/knowledge/contracts.js";
 
 export interface ToolConfig {

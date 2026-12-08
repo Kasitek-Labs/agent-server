@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   createScriptedModelAdapter,
   type ModelProviderPort,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";
@@ -28,7 +28,7 @@ import type { AgentVersionConfig, ToolConfig } from "../packages/contracts/src/t
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for engine API tests");
 
-const engineBinary = join(process.cwd(), "..", "execution-engine", "target", "debug", "kasitek-engine-server");
+const engineBinary = join(process.cwd(), "..", "execution-engine", "target", "debug", "engine-server");
 const engineRequired = process.env.ENGINE_BINARY_REQUIRED === "true";
 if (!existsSync(engineBinary) && engineRequired) {
   throw new Error(`engine binary is required: ${engineBinary}`);

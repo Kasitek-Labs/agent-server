@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ToolExecutionContext } from "kasitek-agent-runtime";
+import type { ToolExecutionContext } from "agent-runtime";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { PgToolEffectStore } from "../packages/core/src/tool-effects.js";
 import { buildAgentDefinition } from "../packages/core/src/runtime.js";

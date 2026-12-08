@@ -1,4 +1,4 @@
-import type { JsonObject } from "kasitek-agent-runtime";
+import type { JsonObject } from "agent-runtime";
 
 export type CitationMode = "none" | "document" | "link" | "detailed";
 
@@ -61,7 +61,7 @@ export interface KnowledgeSearchRequest {
 }
 
 export interface KnowledgeSearchResult {
-  snippets: import("kasitek-agent-runtime").KnowledgeSnippet[];
+  snippets: import("agent-runtime").KnowledgeSnippet[];
   citations: KnowledgeCitation[];
   provenance: KnowledgeProvenance[];
   noEvidence: boolean;
