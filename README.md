@@ -1,6 +1,6 @@
-# kasitek-agent-server
+# agent-server
 
-Self-hostable, API-first agent management server built on [`kasitek-agent-runtime`](../kasitek-agent-runtime).
+Self-hostable, API-first agent management server built on [`kasitek-agent-runtime`](../agent-runtime).
 
 > Status: V1 implementation in progress. This repo now contains a working TypeScript API/worker, PostgreSQL schema, runtime integration, multi-agent sessions, tools, approvals, SSE, and tests.
 

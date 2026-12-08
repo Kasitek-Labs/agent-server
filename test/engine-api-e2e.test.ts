@@ -28,7 +28,7 @@ import type { AgentVersionConfig, ToolConfig } from "../packages/contracts/src/t
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required for engine API tests");
 
-const engineBinary = join(process.cwd(), "..", "kasitek-execution-engine", "target", "debug", "kasitek-engine-server");
+const engineBinary = join(process.cwd(), "..", "execution-engine", "target", "debug", "kasitek-engine-server");
 const engineRequired = process.env.ENGINE_BINARY_REQUIRED === "true";
 if (!existsSync(engineBinary) && engineRequired) {
   throw new Error(`engine binary is required: ${engineBinary}`);

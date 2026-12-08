@@ -1,30 +1,30 @@
 FROM node:24-alpine AS base
-ARG REPO_DIR=kasitek-agent-server
+ARG REPO_DIR=agent-server
 ENV CI=true
 RUN corepack enable
 WORKDIR /app
 
 # Runtime dependency
-COPY kasitek-agent-runtime/package.json kasitek-agent-runtime/pnpm-lock.yaml kasitek-agent-runtime/tsconfig.json /app/kasitek-agent-runtime/
-COPY kasitek-agent-runtime/src /app/kasitek-agent-runtime/src
-WORKDIR /app/kasitek-agent-runtime
+COPY agent-runtime/package.json agent-runtime/pnpm-lock.yaml agent-runtime/tsconfig.json /app/agent-runtime/
+COPY agent-runtime/src /app/agent-runtime/src
+WORKDIR /app/agent-runtime
 RUN pnpm install --frozen-lockfile && pnpm build
 
 # Agent server
 WORKDIR /app
-COPY ${REPO_DIR}/package.json ${REPO_DIR}/pnpm-lock.yaml ${REPO_DIR}/tsconfig.json /app/kasitek-agent-server/
-COPY ${REPO_DIR}/apps /app/kasitek-agent-server/apps
-COPY ${REPO_DIR}/packages /app/kasitek-agent-server/packages
-COPY ${REPO_DIR}/ui /app/kasitek-agent-server/ui
-COPY ${REPO_DIR}/scripts /app/kasitek-agent-server/scripts
-WORKDIR /app/kasitek-agent-server
+COPY ${REPO_DIR}/package.json ${REPO_DIR}/pnpm-lock.yaml ${REPO_DIR}/tsconfig.json /app/agent-server/
+COPY ${REPO_DIR}/apps /app/agent-server/apps
+COPY ${REPO_DIR}/packages /app/agent-server/packages
+COPY ${REPO_DIR}/ui /app/agent-server/ui
+COPY ${REPO_DIR}/scripts /app/agent-server/scripts
+WORKDIR /app/agent-server
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM node:24-alpine AS runtime
 RUN corepack enable
 WORKDIR /app
-COPY --from=base /app/kasitek-agent-runtime /app/kasitek-agent-runtime
-COPY --from=base /app/kasitek-agent-server /app/kasitek-agent-server
-WORKDIR /app/kasitek-agent-server
+COPY --from=base /app/agent-runtime /app/agent-runtime
+COPY --from=base /app/agent-server /app/agent-server
+WORKDIR /app/agent-server
 ENV NODE_ENV=production
 CMD ["node", "dist/apps/api/src/api-main.js"]
