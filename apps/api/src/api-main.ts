@@ -18,6 +18,7 @@ await seedIdentity(db, {
   tenantName: config.tenantName,
   principalId: config.principalId,
   principalName: config.principalName,
+  role: config.role,
   apiKey: config.apiKey,
 });
 await ensureBootstrapAdmin(db, {
