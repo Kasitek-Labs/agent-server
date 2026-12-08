@@ -935,10 +935,10 @@ export class LocalRunExecutor implements RunExecutor {
       event.type === "run.started" ? "running" :
       event.type === "run.waiting" ? "waiting" :
       event.type === "run.paused" ? "paused" :
-      event.type === "run.completed" ? "completed" :
-      event.type === "run.failed" ? "failed" :
-      event.type === "run.cancelled" ? "cancelled" :
-      event.type === "run.handoff" ? "handoff" : undefined;
+      event.type === "run.cancelled" ? "cancelled" : undefined;
+    // Terminal completed/failed/handoff statuses are written by commitOutcome
+    // in the same transaction as output/error. Projecting them from the event
+    // stream would expose a terminal status before its output exists.
     if (!status) return;
     try {
       await this.setRunStatus(runId, tenantId, status, claim);
