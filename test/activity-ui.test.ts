@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { chromium } from "playwright";
-import { createScriptedModelAdapter, type ModelProviderPort } from "agent-runtime";
+import { createScriptedModelAdapter, type ModelProviderPort } from "@kasitek/agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { LocalRunExecutor } from "../packages/core/src/executor.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";

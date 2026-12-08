@@ -1,4 +1,4 @@
-import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "agent-runtime";
+import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "@kasitek/agent-runtime";
 import { engineConnectionFor, type ServerConfig } from "./config.js";
 import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";

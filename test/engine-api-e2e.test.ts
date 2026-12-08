@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   createScriptedModelAdapter,
   type ModelProviderPort,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";

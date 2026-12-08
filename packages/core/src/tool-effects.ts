@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { JsonValue } from "agent-runtime";
+import type { JsonValue } from "@kasitek/agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import { checkQuota } from "./quotas.js";
 

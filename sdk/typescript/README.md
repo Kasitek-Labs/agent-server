@@ -16,7 +16,7 @@ typed `client.GET/POST/...` calls. `AgentServerClient` adds token refresh,
 pagination, retries, timeouts, and SSE helpers.
 
 ```ts
-import { AgentServerClient, createOpenAPIClient } from "agent-server-client";
+import { AgentServerClient, createOpenAPIClient } from "@kasitek/agent-server-client";
 
 const client = new AgentServerClient({
   baseUrl: "https://agent-server.example",

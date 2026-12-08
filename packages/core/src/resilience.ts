@@ -3,7 +3,7 @@ import type {
   ModelProviderPort,
   ModelRequest,
   ModelResponse,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 
 export const providerMetrics = {
   requests: 0,

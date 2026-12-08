@@ -4,7 +4,7 @@ import {
   listModelProviderPresets,
   type ModelCapabilities,
   type ModelProviderPreset,
-} from "agent-runtime";
+} from "@kasitek/agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import type { ServerConfig } from "./config.js";
 import { createResilientModelProvider } from "./resilience.js";
