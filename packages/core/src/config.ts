@@ -282,7 +282,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     workerSecret: z.string().optional(),
   });
   const engines = parsed.ENGINE_TENANTS_JSON
-    ? z.record(engineSchema).parse(JSON.parse(parsed.ENGINE_TENANTS_JSON))
+    ? z.record(z.string(), engineSchema).parse(JSON.parse(parsed.ENGINE_TENANTS_JSON))
     : undefined;
   const production = env.NODE_ENV === "production";
   return {
