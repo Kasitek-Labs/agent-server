@@ -138,7 +138,7 @@ async function waitForRun(runId: string, expected: string): Promise<Record<strin
 
 beforeAll(async () => {
   if (!existsSync(engineBinary)) return;
-  engineDirectory = await mkdtemp(join(tmpdir(), "kasitek-engine-api-"));
+  engineDirectory = await mkdtemp(join(tmpdir(), "engine-api-"));
   const port = 23_000 + Math.floor(Math.random() * 10_000);
   engineUrl = `http://127.0.0.1:${port}`;
   const { DATABASE_URL: _serverDatabase, ...baseEnv } = process.env;

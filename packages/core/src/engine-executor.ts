@@ -84,7 +84,7 @@ export async function submitEngineRun(
 }
 
 export class EngineExecutionAdapter implements ExecutionAdapter {
-  readonly id = "kasitek-engine";
+  readonly id = "engine";
   private committed = 0;
   constructor(
     private readonly session: EngineRunSession,

@@ -51,7 +51,7 @@ describe("engine worker contract", () => {
       // Local contract test requires the built Rust engine.
       return;
     }
-    const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-contract-"));
+    const directory = await mkdtemp(join(tmpdir(), "engine-contract-"));
     const port = 21_000 + Math.floor(Math.random() * 10_000);
     const address = `127.0.0.1:${port}`;
     const { DATABASE_URL: _serverDatabase, ...baseEnv } = process.env;
@@ -148,7 +148,7 @@ describe("engine worker contract", () => {
       }
       return;
     }
-    const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-approval-"));
+    const directory = await mkdtemp(join(tmpdir(), "engine-approval-"));
     const port = 22_000 + Math.floor(Math.random() * 10_000);
     const address = `127.0.0.1:${port}`;
     const server = spawn(engineBinary, [], {
@@ -222,7 +222,7 @@ describe("engine worker contract", () => {
       }
       return;
     }
-    const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-child-session-"));
+    const directory = await mkdtemp(join(tmpdir(), "engine-child-session-"));
     const port = 23_000 + Math.floor(Math.random() * 10_000);
     const address = `127.0.0.1:${port}`;
     const server = spawn(engineBinary, [], {
