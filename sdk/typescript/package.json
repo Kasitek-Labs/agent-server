@@ -22,12 +22,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iamenochchirima/agent-server.git",
+    "url": "git+https://github.com/Kasitek-Labs/agent-server.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/iamenochchirima/agent-server#readme",
+  "homepage": "https://github.com/Kasitek-Labs/agent-server#readme",
   "bugs": {
-    "url": "https://github.com/iamenochchirima/agent-server/issues"
+    "url": "https://github.com/Kasitek-Labs/agent-server/issues"
   },
   "publishConfig": {
     "access": "public"
