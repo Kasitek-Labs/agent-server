@@ -1604,6 +1604,7 @@ const APPROVAL_MODE_LABELS = {
   custom: "Custom",
 };
 const APPROVAL_SCOPE_LABELS = {
+  session: "This session",
   conversation: "This conversation",
   agent: "This agent",
   connection: "This connection",

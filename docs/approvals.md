@@ -32,7 +32,7 @@ overridden by an approval or by full-access mode.
 ## Scopes
 
 - `once` — this exact request
-- `conversation` — this conversation, tool, and target
+- `session` — this session (conversation), tool, and target; the legacy `conversation` value is still accepted
 - `agent` — this agent, tool, and target
 - `connection` — this connection and tool
 - `tool` — this tool across the tenant

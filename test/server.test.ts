@@ -2040,7 +2040,7 @@ describe("agent server", () => {
       await page.click("#send");
       await page.waitForSelector(".approval-card", { timeout: 20000 });
       expect(await page.isVisible(".approval-card")).toBe(true);
-      await page.selectOption(".approval-scope", "conversation");
+      await page.selectOption(".approval-scope", "session");
       await page.click('[data-action="allow-scope"]');
       await page.waitForFunction(
         () => document.querySelector("#transcript")?.textContent?.includes("scope ui done"),
@@ -2752,7 +2752,7 @@ describe("agent server", () => {
     const approval = inbox.body.approvals[0];
     const decided = await request("POST", `/v1/approvals/${approval.id}/decision`, {
       approved: true,
-      scope: "conversation",
+      scope: "session",
     });
     expect(decided.status).toBe(200);
     const conversation = await request("GET", `/v1/conversations/${conversationId}`);
@@ -2765,7 +2765,7 @@ describe("agent server", () => {
       `select scope from approval_decisions where run_id = $1`,
       [waiting.body.runId],
     );
-    expect(decision?.scope).toBe("conversation");
+    expect(decision?.scope).toBe("session");
   });
 
   it("applies edited arguments and rejects edits that fail schema validation", async () => {

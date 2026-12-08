@@ -2,9 +2,9 @@ import type {
   AgentMessage,
   AgentSessionDescriptor,
   AgentSessionStore,
-  ConversationRecord,
-  ConversationStore,
   RunState,
+  SessionRouteRecord,
+  SessionRouteStore,
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
 
@@ -111,15 +111,15 @@ export class PgAgentSessionStore implements AgentSessionStore {
   }
 }
 
-export class PgConversationStore implements ConversationStore {
+export class PgSessionRouteStore implements SessionRouteStore {
   constructor(
     private readonly db: Database,
     private readonly tenantId: string,
-    private readonly conversationId: string,
+    private readonly sessionId: string,
   ) {}
 
-  async get(id: string): Promise<ConversationRecord | undefined> {
-    if (id !== this.conversationId) return undefined;
+  async get(id: string): Promise<SessionRouteRecord | undefined> {
+    if (id !== this.sessionId) return undefined;
     const row = await this.db.one<{
       active_agent_id: string;
       parent_agent_id: string | null;
@@ -131,7 +131,7 @@ export class PgConversationStore implements ConversationStore {
     );
     if (!row) return undefined;
     return {
-      conversationId: id,
+      sessionId: id,
       activeAgentId: row.active_agent_id,
       ...(row.parent_agent_id ? { parentAgentId: row.parent_agent_id } : {}),
       createdAtMs: row.updated_at.getTime(),
@@ -139,7 +139,7 @@ export class PgConversationStore implements ConversationStore {
     };
   }
 
-  async put(record: ConversationRecord): Promise<void> {
+  async put(record: SessionRouteRecord): Promise<void> {
     await this.db.query(
       `insert into conversation_routes(conversation_id, active_agent_id, parent_agent_id, updated_at)
        values ($1, $2, $3, now())
@@ -147,12 +147,12 @@ export class PgConversationStore implements ConversationStore {
          set active_agent_id = excluded.active_agent_id,
              parent_agent_id = excluded.parent_agent_id,
              updated_at = now()`,
-      [record.conversationId, record.activeAgentId, record.parentAgentId ?? null],
+      [record.sessionId, record.activeAgentId, record.parentAgentId ?? null],
     );
     await this.db.query(
       `update conversations set active_agent_id = $2, parent_agent_id = $3, updated_at = now()
        where id = $1 and tenant_id = $4`,
-      [record.conversationId, record.activeAgentId, record.parentAgentId ?? null, this.tenantId],
+      [record.sessionId, record.activeAgentId, record.parentAgentId ?? null, this.tenantId],
     );
   }
 }

@@ -18,7 +18,7 @@ import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js"
 import { EngineRunSession } from "../packages/core/src/engine-run-session.js";
 import { createSessionPort } from "../packages/core/src/runtime.js";
 
-const engineBinary = join(process.cwd(), "..", "kasitek-execution-engine", "target", "debug", "kasitek-engine-server");
+const engineBinary = join(process.cwd(), "..", "execution-engine", "target", "debug", "kasitek-engine-server");
 const token = "contract-token";
 const tenant = "contract-tenant";
 

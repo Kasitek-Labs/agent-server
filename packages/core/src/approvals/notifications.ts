@@ -39,7 +39,7 @@ export async function notifyApprovalRequested(
       tenantId: context.tenantId,
       runId: context.runId,
       agentId: context.agentId ?? request.agentId ?? null,
-      conversationId: context.conversationId ?? request.conversationId ?? null,
+      conversationId: context.conversationId ?? request.sessionId ?? null,
       request,
     }),
     signal: AbortSignal.timeout(5_000),
