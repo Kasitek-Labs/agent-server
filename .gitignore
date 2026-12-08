@@ -6,5 +6,6 @@ dist/
 *.tsbuildinfo
 coverage/
 
-backups/
-data/
+# Local runtime data and backups
+/data/
+/backups/

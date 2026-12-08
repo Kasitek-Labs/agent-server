@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { RunEvent } from "kasitek-agent-runtime";
+import type { RunEvent } from "agent-runtime";
 import { activityFromRunEvent } from "../packages/core/src/knowledge/activity.js";
 
 const context = { tenantId: "tenant-a", sessionId: "session-a", agentId: "agent-a" };

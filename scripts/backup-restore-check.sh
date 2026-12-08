@@ -3,7 +3,7 @@ set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 RESTORE_DB="${RESTORE_DB:-kasitek_agent_server_restore_check}"
-DUMP_FILE="${DUMP_FILE:-/tmp/kasitek-agent-server-backup.sql}"
+DUMP_FILE="${DUMP_FILE:-/tmp/agent-server-backup.sql}"
 
 database_url() {
   python3 - "$DATABASE_URL" "$1" <<'PY'

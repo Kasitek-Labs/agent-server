@@ -1,4 +1,4 @@
-import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "kasitek-agent-runtime";
+import { ApprovalSuspensionSignal, BudgetExceededError, type ApprovalDecision, type ApprovalRequest, type ExecutionAdapter, type ExecutionStepContext } from "agent-runtime";
 import { engineConnectionFor, type ServerConfig } from "./config.js";
 import type { Database } from "../../db/src/db.js";
 import type { LocalRunExecutor } from "./executor.js";
@@ -84,7 +84,7 @@ export async function submitEngineRun(
 }
 
 export class EngineExecutionAdapter implements ExecutionAdapter {
-  readonly id = "kasitek-engine";
+  readonly id = "engine";
   private committed = 0;
   constructor(
     private readonly session: EngineRunSession,

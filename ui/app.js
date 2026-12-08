@@ -2075,6 +2075,7 @@ const APPROVAL_MODE_LABELS = {
 };
 const APPROVAL_SCOPE_LABELS = {
   session: "This session",
+  conversation: "This conversation",
   agent: "This agent",
   connection: "This connection",
   tool: "This tool",

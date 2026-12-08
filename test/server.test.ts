@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import {
   createScriptedModelAdapter,
   type ModelProviderPort,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import { buildApp, type AppDependencies } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { hashApiKey, seedIdentity } from "../packages/core/src/auth.js";
@@ -2386,6 +2386,12 @@ describe("agent server", () => {
     const browser = await chromium.launch({ headless: true, executablePath });
     try {
       const page = await browser.newPage();
+      const waitForIdle = () =>
+        page.waitForFunction(
+          () => !document.querySelector("#send")?.classList.contains("is-stop"),
+          null,
+          { timeout: 20000 },
+        );
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await signIn(page);
       await page.waitForSelector(".agent-item", { timeout: 15000 });
@@ -2428,6 +2434,7 @@ describe("agent server", () => {
         null,
         { timeout: 20000 },
       );
+      await waitForIdle();
 
       await page.fill("#message", "write again");
       await page.click("#send");
@@ -2441,6 +2448,7 @@ describe("agent server", () => {
         null,
         { timeout: 20000 },
       );
+      await waitForIdle();
       await page.click("#approvalsTabHistory");
       await page.waitForSelector("#approvalsList .approval-status-pill.approved", {
         timeout: 15000,
@@ -2456,6 +2464,7 @@ describe("agent server", () => {
         null,
         { timeout: 20000 },
       );
+      await waitForIdle();
 
       await page.click("#approvalModeButton");
       await page.click('[data-approval-mode="ask"]');
@@ -2468,6 +2477,7 @@ describe("agent server", () => {
         null,
         { timeout: 20000 },
       );
+      await waitForIdle();
 
       await page.setViewportSize({ width: 390, height: 800 });
       await page.fill("#message", "scope it");

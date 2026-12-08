@@ -7,7 +7,7 @@ import type {
   KnowledgeSnippet,
   RetrievalConfig,
   RunEvent,
-} from "kasitek-agent-runtime";
+} from "agent-runtime";
 import type { Database } from "../../../db/src/db.js";
 import type { KnowledgeConfig } from "../config.js";
 import type { ServerTracer } from "../telemetry.js";

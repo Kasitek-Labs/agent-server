@@ -1,6 +1,6 @@
 {
   "title": "Kasitek Agent Server",
-  "uid": "kasitek-agent-server",
+  "uid": "agent-server",
   "schemaVersion": 39,
   "version": 1,
   "refresh": "30s",

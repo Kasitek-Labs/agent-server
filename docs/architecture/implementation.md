@@ -4,9 +4,9 @@
 
 ## Runtime integration
 
-The server imports `kasitek-agent-runtime` as a package. Workers construct agent definitions from immutable versions, resolve tools/delegates, and run the runtime in-process for the local executor.
+The server imports `agent-runtime` as a package. Workers construct agent definitions from immutable versions, resolve tools/delegates, and run the runtime in-process for the local executor.
 
-Server-owned Postgres stores implement `AgentSessionStore` and `ConversationStore`; `ConversationRouter` persists `activeAgentId`.
+Server-owned Postgres stores implement `AgentSessionStore` and `SessionRouteStore`; `SessionRouter` persists `activeAgentId`.
 
 ## Execution modes
 

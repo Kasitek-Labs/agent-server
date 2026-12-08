@@ -53,8 +53,8 @@ import type {
   ToolAnnotations,
   ToolRisk,
   ToolSource,
-} from "kasitek-agent-runtime";
-import { approvalScopesFor, evaluateApproval } from "kasitek-agent-runtime";
+} from "agent-runtime";
+import { approvalScopesFor, evaluateApproval } from "agent-runtime";
 import { LocalRunExecutor } from "../../../packages/core/src/executor.js";
 import { createEngineClientForTenant } from "../../../packages/core/src/engine-executor.js";
 import { EngineSessionPort } from "../../../packages/core/src/engine-session.js";
@@ -241,8 +241,8 @@ async function agentKnowledgeFor(
   agentVersionId: string,
   config: AgentVersionConfig,
 ): Promise<{
-  port?: import("kasitek-agent-runtime").KnowledgePort;
-  retrieval?: import("kasitek-agent-runtime").RetrievalConfig;
+  port?: import("agent-runtime").KnowledgePort;
+  retrieval?: import("agent-runtime").RetrievalConfig;
   citationMode?: CitationMode;
 }> {
   const attachment = await knowledge.agentKnowledgeConfig(tenantId, agentVersionId);
@@ -698,7 +698,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const challenge = query.code_challenge ?? "";
     const responseType = query.response_type ?? "";
     const method = query.code_challenge_method ?? "";
-    if (clientId !== "kasitek-evals") return reply.code(400).type("text/plain").send("unknown oauth client");
+    if (clientId !== "evals") return reply.code(400).type("text/plain").send("unknown oauth client");
     if (responseType !== "code") return reply.code(400).type("text/plain").send("response_type must be code");
     if (method !== "S256" || !challenge) return reply.code(400).type("text/plain").send("PKCE S256 is required");
     if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/oauth\/callback$/.test(redirectUri)) {
@@ -738,7 +738,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     const clientId = String(body.client_id ?? "");
     const redirectUri = String(body.redirect_uri ?? "");
     const verifier = String(body.code_verifier ?? "");
-    if (clientId !== "kasitek-evals") return reply.code(400).send({ error: "invalid_client" });
+    if (clientId !== "evals") return reply.code(400).send({ error: "invalid_client" });
     const grant = oauthCodes.get(code);
     if (!grant || grant.expiresAt <= Date.now()) {
       oauthCodes.delete(code);
@@ -755,7 +755,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
     await deps.db.query(
       `insert into api_keys(key_hash, tenant_id, principal_id, label, expires_at)
        values ($1, $2, $3, $4, $5)`,
-      [tokenHash, grant.tenantId, grant.principalId, "oauth:kasitek-evals", expiresAt],
+      [tokenHash, grant.tenantId, grant.principalId, "oauth:evals", expiresAt],
     );
     reply.header("cache-control", "no-store");
     return {
@@ -773,7 +773,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (key) {
         const keyHash = hashApiKey(key);
         oauthTokenScopes.delete(keyHash);
-        await deps.db.query(`update api_keys set revoked_at = now() where key_hash = $1 and label = 'oauth:kasitek-evals'`, [keyHash]);
+        await deps.db.query(`update api_keys set revoked_at = now() where key_hash = $1 and label = 'oauth:evals'`, [keyHash]);
       }
     }
     return { revoked: true };
@@ -3784,14 +3784,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         };
       }
     }
-    const scope = item.scope ?? "once";
-    if (!row.scopes.includes(scope)) {
+    const requestedScope = (item.scope ?? "once") as string;
+    // The runtime renamed the conversation scope to session. Accept the old
+    // name from existing clients and stored approval requests.
+    const scope = (requestedScope === "conversation" ? "session" : requestedScope) as ApprovalScope;
+    const availableScopes = row.scopes.map((value) => (value === "conversation" ? "session" : value));
+    if (!availableScopes.includes(scope)) {
       return {
         ok: false,
         status: 400,
         error: {
           code: "INVALID_SCOPE",
-          message: `scope must be one of ${row.scopes.join(", ")}`,
+          message: `scope must be one of ${availableScopes.join(", ")}`,
         },
       };
     }
@@ -4152,8 +4156,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "APPROVAL_NOT_PENDING", message: "approval request is no longer pending" } };
     }
-    const scopes = Array.isArray(approvalRequest.scopes) ? approvalRequest.scopes : ["once"];
-    const scope = body.scope ?? "once";
+    const scopes = (Array.isArray(approvalRequest.scopes) ? approvalRequest.scopes : ["once"]).map(
+      (value) => (value === "conversation" ? "session" : value),
+    );
+    const requestedScope = (body.scope ?? "once") as string;
+    const scope = (requestedScope === "conversation" ? "session" : requestedScope) as ApprovalScope;
     if (!scopes.includes(scope)) {
       reply.code(400);
       return { error: { code: "INVALID_SCOPE", message: `scope must be one of ${scopes.join(", ")}` } };

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright";
-import { createScriptedModelAdapter } from "kasitek-agent-runtime";
+import { createScriptedModelAdapter } from "agent-runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";

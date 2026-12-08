@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createScriptedModelAdapter } from "kasitek-agent-runtime";
+import { createScriptedModelAdapter } from "agent-runtime";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { EngineHttpClient } from "../packages/core/src/engine-client.js";
 import { EngineDispatcher } from "../packages/core/src/engine-dispatcher.js";
@@ -22,7 +22,7 @@ const engineBinary = join(
   "execution-engine",
   "target",
   "debug",
-  "kasitek-engine-server",
+  "engine-server",
 );
 
 let db: Database;

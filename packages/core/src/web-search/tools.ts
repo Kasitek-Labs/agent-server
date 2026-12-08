@@ -1,4 +1,4 @@
-import type { JsonObject, ToolDefinition } from "kasitek-agent-runtime";
+import type { JsonObject, ToolDefinition } from "agent-runtime";
 import type { WebSearchServicePort } from "./contracts.js";
 
 function errorResult(error: unknown): { error: string } {
