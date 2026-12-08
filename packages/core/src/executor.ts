@@ -20,7 +20,7 @@ import {
 } from "kasitek-agent-runtime";
 import type { Database } from "../../db/src/db.js";
 import { engineConnectionFor, type ServerConfig } from "./config.js";
-import { PgAgentSessionStore, PgConversationStore } from "./session-store.js";
+import { PgAgentSessionStore, PgSessionRouteStore } from "./session-store.js";
 import {
   buildAgentDefinition,
   createSessionPort,
@@ -30,7 +30,7 @@ import {
 import { createEngineClient } from "./engine-executor.js";
 import { EngineSessionPort } from "./engine-session.js";
 import type { AgentVersionConfig, RunRow, ToolConfig } from "../../contracts/src/types.js";
-import { ConversationRouter } from "kasitek-agent-runtime";
+import { SessionRouter } from "kasitek-agent-runtime";
 import {
   RunClaimLostError,
   WorkerCrashError,
@@ -1217,8 +1217,8 @@ export class LocalRunExecutor implements RunExecutor {
       }
     }
     if (committed && outcome.status === "Handoff") {
-      const router = new ConversationRouter({
-        store: new PgConversationStore(db, run.tenant_id, run.conversation_id),
+      const router = new SessionRouter({
+        store: new PgSessionRouteStore(db, run.tenant_id, run.conversation_id),
       });
       await router.route(run.conversation_id, outcome);
     }

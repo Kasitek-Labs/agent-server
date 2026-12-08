@@ -29,6 +29,7 @@ export function approvalRequestFromPending(
   return {
     id: pending.requestId ?? pending.opId,
     runId,
+    ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
     callId: pending.callId,
     toolName: pending.toolName,
     ...(pending.displayName ? { displayName: pending.displayName } : {}),
@@ -68,7 +69,12 @@ export class PgApprovalStore implements ApprovalStore {
   ): Promise<ToolApprovalDecision | undefined> {
     const keys = request.scopes
       .filter((scope) => scope !== "once")
-      .map((scope) => approvalScopeKey(request, scope));
+      .flatMap((scope) => {
+        const key = approvalScopeKey(request, scope);
+        // Reads decisions written before the runtime renamed the conversation
+        // scope to session. New rows use the session key.
+        return scope === "session" ? [key, key.replace(/^session:/, "conversation:")] : [key];
+      });
     if (keys.length === 0) return undefined;
     const row = await this.db.one<ApprovalDecisionRow>(
       `select request_id, scope, approved, reason, edited_arguments, decided_by,
@@ -84,7 +90,7 @@ export class PgApprovalStore implements ApprovalStore {
     if (!row) return undefined;
     return {
       requestId: row.request_id,
-      scope: row.scope as ToolApprovalDecision["scope"],
+      scope: (row.scope === "conversation" ? "session" : row.scope) as ToolApprovalDecision["scope"],
       approved: row.approved,
       decidedAtMs: row.decided_at.getTime(),
       ...(row.reason ? { reason: row.reason } : {}),

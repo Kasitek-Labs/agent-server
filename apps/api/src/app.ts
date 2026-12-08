@@ -3402,14 +3402,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         };
       }
     }
-    const scope = item.scope ?? "once";
-    if (!row.scopes.includes(scope)) {
+    const requestedScope = (item.scope ?? "once") as string;
+    // The runtime renamed the conversation scope to session. Accept the old
+    // name from existing clients and stored approval requests.
+    const scope = (requestedScope === "conversation" ? "session" : requestedScope) as ApprovalScope;
+    const availableScopes = row.scopes.map((value) => (value === "conversation" ? "session" : value));
+    if (!availableScopes.includes(scope)) {
       return {
         ok: false,
         status: 400,
         error: {
           code: "INVALID_SCOPE",
-          message: `scope must be one of ${row.scopes.join(", ")}`,
+          message: `scope must be one of ${availableScopes.join(", ")}`,
         },
       };
     }
@@ -3770,8 +3774,11 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       reply.code(409);
       return { error: { code: "APPROVAL_NOT_PENDING", message: "approval request is no longer pending" } };
     }
-    const scopes = Array.isArray(approvalRequest.scopes) ? approvalRequest.scopes : ["once"];
-    const scope = body.scope ?? "once";
+    const scopes = (Array.isArray(approvalRequest.scopes) ? approvalRequest.scopes : ["once"]).map(
+      (value) => (value === "conversation" ? "session" : value),
+    );
+    const requestedScope = (body.scope ?? "once") as string;
+    const scope = (requestedScope === "conversation" ? "session" : requestedScope) as ApprovalScope;
     if (!scopes.includes(scope)) {
       reply.code(400);
       return { error: { code: "INVALID_SCOPE", message: `scope must be one of ${scopes.join(", ")}` } };
