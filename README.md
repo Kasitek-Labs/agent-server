@@ -202,6 +202,8 @@ Tests reset a dedicated test database schema. Use a separate database from devel
 - [Production readiness](docs/verification/production-readiness.md)
 - [OpenAPI](docs/openapi.json)
 
+- [Security policy](SECURITY.md)
+
 ## Related repositories
 
 - [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
