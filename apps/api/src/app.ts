@@ -126,7 +126,7 @@ interface ToolBody {
 const toolSchema = z.object({
   name: z.string().min(1),
   description: z.string().min(1),
-  inputSchema: z.record(z.unknown()),
+  inputSchema: z.record(z.string(), z.unknown()),
   kind: z.enum(["echo", "http", "mcp", "custom"]).optional(),
   url: z.string().url().optional(),
   requiredGrants: z.array(z.string()).optional(),
@@ -159,10 +159,10 @@ const agentConfigSchema = z.object({
   toolIds: z.array(z.string()).optional(),
   knowledgeBaseIds: z.array(z.string().min(1)).optional(),
   citationMode: z.enum(["none", "document", "link", "detailed"]).optional(),
-  limits: z.record(z.unknown()).optional(),
-  context: z.record(z.unknown()).optional(),
-  retrieval: z.record(z.unknown()).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  limits: z.record(z.string(), z.unknown()).optional(),
+  context: z.record(z.string(), z.unknown()).optional(),
+  retrieval: z.record(z.string(), z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   handoffs: z.array(z.object({ agentId: z.string().min(1), description: z.string().min(1) }).passthrough()).optional(),
   delegates: z.array(z.object({ agentId: z.string().min(1) }).passthrough()).optional(),
 }).passthrough();
