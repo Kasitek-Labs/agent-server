@@ -1,50 +1,150 @@
 # agent-server
 
-Self-hostable, API-first agent management server built on [`agent-runtime`](../agent-runtime).
+**The control plane for agents.** Self-hostable, API-first, and built to run agents in production rather than demo them on a laptop.
 
-> Status: V1 implementation in progress. This repo now contains a working TypeScript API/worker, PostgreSQL schema, runtime integration, multi-agent sessions, tools, approvals, SSE, and tests.
+`agent-server` owns the things an agent loop should not: tenants, agents, versions, deployments, sessions, runs, tools, approvals, knowledge, web search, MCP connections, SSE streams, and the operator UI. Execution happens through [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime), either in-process or through [`execution-engine`](https://github.com/iamenochchirima/execution-engine).
 
-## Related repositories
+## Where it fits
 
-- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
-- [`execution-engine`](https://github.com/iamenochchirima/execution-engine) — durable execution backend for engine mode.
-- [`evals`](https://github.com/iamenochchirima/evals) — standalone evaluation harness for agents.
+```mermaid
+flowchart TB
+  subgraph Clients["Clients"]
+    UI["Operator UI"]
+    SDK["API clients / SDKs"]
+    EV["evals"]
+  end
+
+  subgraph Server["agent-server"]
+    API["REST + SSE API"]
+    STATE["agents · sessions · runs"]
+    OUTBOX["outbox / dispatcher"]
+    WORKER["workers"]
+  end
+
+  subgraph Runtime["agent-runtime"]
+    LOOP["agent loop"]
+    CTX["context · policy · budgets"]
+    PORTS["model · tool · MCP adapters"]
+  end
+
+  ENGINE["execution-engine<br/>leases · steps · journal"]
+  MODELS["model providers"]
+  TOOLS["tools · MCP · knowledge"]
+
+  UI --> API
+  SDK --> API
+  EV -->|run + grade| API
+  API --> STATE --> OUTBOX
+  OUTBOX -->|inline / queue| WORKER
+  OUTBOX -->|engine mode| ENGINE
+  ENGINE -->|lease| WORKER
+  WORKER --> LOOP --> CTX --> PORTS
+  PORTS --> MODELS
+  PORTS --> TOOLS
+
+  classDef current fill:#fff3cd,stroke:#b8860b,stroke-width:2px
+  class API,STATE,OUTBOX,WORKER current
+```
+
+## What it manages
+
+| Area | What you get |
+|---|---|
+| Agents | Drafts, immutable versions, deployments, version pinning |
+| Sessions | Root/child session tree, transcript history, steering, resume |
+| Runs | Submission, status, events, cancellation, approvals |
+| Tools | Postgres-backed tools, per-agent bindings, MCP transport |
+| Knowledge | PDF/DOCX/PPTX/Markdown/HTML/CSV/JSON/email ingestion, hybrid retrieval, citations, reranking |
+| Web search | Tavily, Brave, Exa, SSRF-safe page fetch |
+| Operations | Tenant isolation, API keys, quotas, rate limits, metrics, audit events |
+| UI | Operator console for agents, sessions, runs, approvals, and activity |
+
+## Three execution modes
+
+| Mode | How a run executes | Best for |
+|---|---|---|
+| `inline` | Inside the API process | Local development, small deployments |
+| `queue` | Postgres outbox → worker process | Durable server-side execution without a separate engine |
+| `engine` | Outbox → `execution-engine` → leased worker | Long runs, crashes, approvals, step-level recovery |
+
+In engine mode the API, dispatcher, reconciler, event projector, and workers stay separate processes. The engine owns leases and the step journal; `agent-server` owns sessions, transcripts, and the operator view.
+
+## Run path
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as agent-server API
+  participant D as Postgres / outbox
+  participant E as execution-engine
+  participant W as Worker
+  participant R as agent-runtime
+
+  C->>A: POST /v1/sessions/:id/messages
+  A->>D: create run + outbox job
+  D->>E: dispatcher submits run
+  E->>W: lease run
+  W->>R: execute loop
+  R-->>W: model/tool steps + events
+  W->>E: journal steps, complete
+  E-->>A: status + events
+  A-->>C: SSE stream
+```
 
 ## Quick start
 
-Requirements: Node 24+, pnpm, PostgreSQL.
+### Docker
+
+The server builds `agent-runtime` from a sibling checkout. For engine mode it also builds `execution-engine`. Keep the repositories side by side:
+
+```text
+workspace/
+  agent-runtime/
+  execution-engine/
+  agent-server/
+  evals/
+```
+
+Then start the default stack (Postgres, API, worker, knowledge worker):
+
+```bash
+git clone https://github.com/iamenochchirima/agent-runtime.git
+git clone https://github.com/iamenochchirima/execution-engine.git
+git clone https://github.com/iamenochchirima/agent-server.git
+cd agent-server
+docker compose up --build
+```
+
+Open **http://localhost:3100/ui**.
+
+For durable engine mode:
+
+```bash
+EXECUTION_MODE=engine docker compose --profile engine up --build
+```
+
+### Local development
 
 ```bash
 pnpm install
 cp .env.example .env
 # point DATABASE_URL at a dedicated database
 pnpm build
-pnpm test
 pnpm dev:api
 ```
 
-For a separate Postgres worker:
+Run queue mode with a separate worker (in two terminals):
 
 ```bash
+EXECUTION_MODE=queue pnpm dev:api
 EXECUTION_MODE=queue pnpm dev:worker
 ```
 
-For the durable execution engine:
+Run engine mode with the supervisor (dispatcher, reconciler, event projector, approval dispatcher, and workers in one process):
 
 ```bash
 EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:api
-EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-dispatcher
-EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-reconciler
-EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-event-projector
-EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-worker
-```
-
-Engine mode uses a dispatcher (outbox → engine), a reconciler (engine → server status),
-an event projector (engine SSE → server audit), and worker processes. Keep at least two
-worker slots for delegated child tasks:
-
-```bash
-ENGINE_WORKER_CONCURRENCY=4 ...
+EXECUTION_MODE=engine ENGINE_URL=http://127.0.0.1:8080 ENGINE_TOKEN=... pnpm dev:engine-supervisor
 ```
 
 Per-tenant engine deployments can be mapped explicitly:
@@ -53,66 +153,26 @@ Per-tenant engine deployments can be mapped explicitly:
 ENGINE_TENANTS_JSON='{"tenant-a":{"baseUrl":"https://engine-a","token":"...","tenantId":"engine-a"}}'
 ```
 
-Tenants without an entry fall back to `ENGINE_URL`/`ENGINE_TOKEN`.
+Tenants without an entry fall back to `ENGINE_URL` / `ENGINE_TOKEN`.
 
-Open `http://localhost:3100/ui` for the operator UI. The UI does not store
-the API key in the browser: it exchanges the key for an HttpOnly, SameSite
-session cookie and proxies requests through `/ui/api/*`. Set
-`UI_SESSION_SECRET` (32+ characters) in production; `UI_SECURE_COOKIES`
-defaults to true in production. Do not put a long-lived API key in a browser
-when exposing the UI beyond localhost/VPN.
+## UI and auth
 
-## API
+The operator UI is served at `/ui`. It does not store a long-lived API key in the browser: it exchanges the key for an HttpOnly, SameSite session cookie and proxies requests through `/ui/api/*`.
 
-```text
-GET  /ui
-GET  /health
-GET  /ready
+Set `UI_SESSION_SECRET` in production. `UI_SECURE_COOKIES` defaults to true in production. Do not expose the UI beyond localhost or a trusted network without TLS.
 
-POST /v1/agents
-GET  /v1/agents
-POST /v1/agents/:id/versions
-POST /v1/agents/:id/deploy
+## API surface
 
-POST /v1/tools
-GET  /v1/tools
+| Area | Main routes |
+|---|---|
+| Agents | `/v1/agents`, `/v1/agents/:id/versions`, `/v1/agents/:id/deploy` |
+| Sessions | `/v1/sessions`, `/:id/messages`, `/:id/tree`, `/:id/events/stream` |
+| Runs | `/v1/runs/:id`, `/events`, `/events/stream`, `/cancel`, `/approve` |
+| Tools | `/v1/tools` and agent tool bindings |
+| Approvals | `/v1/approvals`, policies, decisions, history |
+| Operations | `/health`, `/ready`, `/metrics` |
 
-POST /v1/sessions
-GET  /v1/sessions
-GET  /v1/sessions/:id
-PATCH /v1/sessions/:id
-GET  /v1/sessions/:id/tree
-GET  /v1/sessions/:id/events/stream
-POST /v1/sessions/:id/sessions
-POST /v1/sessions/:id/messages
-POST /v1/sessions/:id/steer
-POST /v1/sessions/:id/ask
-POST /v1/sessions/:id/wait
-POST /v1/sessions/:id/resume
-POST /v1/sessions/:id/close
-POST /v1/sessions/:id/cancel
-
-GET  /v1/runs/:id
-GET  /v1/runs/:id/events
-GET  /v1/runs/:id/events/stream
-POST /v1/runs/:id/cancel
-POST /v1/runs/:id/approve
-```
-
-All `/v1` routes require `Authorization: Bearer <api-key>`.
-
-## What works
-
-- Agent drafts, immutable versions, deployments, version pinning.
-- Postgres tools table and agent tool bindings.
-- Conversations, messages, active-agent routing, session tree.
-- Inline execution and Postgres outbox worker execution.
-- Runtime task/session delegation, handoff, approvals, cancellation.
-- Durable conversation/session state in Postgres across app/worker restart.
-- SSE event replay with `Last-Event-ID`.
-- Live assistant text streaming over SSE, with batched deltas persisted for replay and excluded from activity lists.
-- Tenant-scoped API keys and tests.
-- Production RAG: PDF/DOCX/PPTX/Markdown/HTML/CSV/JSON/email ingestion, parent/child chunking, deterministic and hosted embeddings, pgvector or Qdrant, hybrid dense + full-text retrieval, reranking, ACLs, citations, evaluation, durable jobs, and activity events.
+All `/v1` routes require `Authorization: Bearer <api-key>`. The committed [OpenAPI schema](docs/openapi.json) is the source of truth.
 
 ## Testing
 
@@ -122,48 +182,28 @@ pnpm typecheck
 pnpm build
 ```
 
-Tests create and reset a dedicated test database schema. Use a separate database from development/production.
+Tests reset a dedicated test database schema. Use a separate database from development or production.
 
 ## Current limits
 
-- Engine mode is implemented for run submission, worker leasing, step journaling, completion, and approval wait resolution.
-- [Approvals](docs/approvals.md) covers policy modes, scopes, audit, escalation, and the tool-agnostic approval UX.
-- MCP tools are discovered and invoked through the runtime adapter.
 - Multi-replica SSE fan-out and HA are not implemented.
 - pgvector is fixed at 1536 dimensions; use Qdrant for other dimensions.
 - OCR and malware scanning are optional hooks, not bundled engines.
-- The 1M/10M-chunk benchmark paths are documented but require dedicated infrastructure; the committed baseline is 10k chunks.
+- The 1M/10M-chunk benchmark paths require dedicated infrastructure; the committed baseline is 10k chunks.
 
 ## Documentation
 
-- [Knowledge and RAG](docs/knowledge/README.md)
-- [Knowledge operations](docs/knowledge/operations.md)
-- [Knowledge security](docs/knowledge/security.md)
-- [Knowledge evaluation](docs/knowledge/evaluation.md)
-- [Knowledge frontend contract](docs/knowledge/frontend-contract.md)
-- [Knowledge capacity](docs/knowledge/capacity.md)
-- [1M/10M benchmark runbook](docs/knowledge/scale-benchmark.md)
-- [Knowledge deployment](docs/knowledge/deployment.md)
-- [Activity and provenance](docs/knowledge/activity.md)
 - [Architecture](docs/architecture/context.md)
-- [Implementation plan](https://linear.app/kasitek/document/agent-server-v1-architecture-and-implementation-plan-9c96dc6c03ab)
-- [Verification](docs/verification/test-strategy.md)
-- [Implementation test matrix](docs/verification/implementation-matrix.md)
+- [Concepts](docs/architecture/concepts.md)
+- [Approvals](docs/approvals.md)
+- [Knowledge and RAG](docs/knowledge/README.md)
 - [Operations runbook](docs/operations/runbook.md)
-- [SLOs and alerts](docs/operations/slo.md)
-- [Release gate](docs/operations/release-gate.md)
-- [Production readiness matrix](docs/verification/production-readiness.md)
 - [Threat model](docs/security/threat-model.md)
-- [Risk register](docs/risks.md)
+- [Production readiness](docs/verification/production-readiness.md)
 - [OpenAPI](docs/openapi.json)
-- [API versioning](docs/api-versioning.md)
-- [Accounts and registration](docs/authentication.md)
-- [Database migrations](docs/migrations.md)
-- [Secret references](docs/secrets.md)
-- [External-effect contract](docs/external-effects.md)
 
+## Related repositories
 
-
-## Web search
-
-Agents can search the live web with Tavily, Brave, or Exa and read pages with an SSRF-safe fetch tool. Configure provider keys in Settings → Web search, then enable Web access per agent.
+- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — embeddable agent loop and contracts.
+- [`execution-engine`](https://github.com/iamenochchirima/execution-engine) — durable execution backend for engine mode.
+- [`evals`](https://github.com/iamenochchirima/evals) — evaluation harness for measuring agent quality.
