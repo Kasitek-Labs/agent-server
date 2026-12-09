@@ -141,7 +141,7 @@ curl -sS -X POST "http://localhost:3100/v1/knowledge-bases/$KB/search" \
 The same flow through the SDK:
 
 ```ts
-import { AgentServerClient } from "@kasitek/agent-server-client";
+import { AgentServerClient } from "@kasitek/agents-client";
 
 const client = new AgentServerClient({
   baseUrl: "http://localhost:3100",
