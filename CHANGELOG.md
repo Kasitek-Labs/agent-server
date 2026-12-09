@@ -7,20 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-- Rebranded repository and product from `agent-server` to **KasiTek Agents** (`Kasitek-Labs/agents`, `ghcr.io/kasitek-labs/agents`, `@kasitek/agents-client`).
-- Adopted the **Sustainable Use License v1.0 (`SUL-1.0`)** for KasiTek Agents while keeping the TypeScript client SDK (`sdk/typescript`) under **Apache-2.0**.
-- Switched `@kasitek/agent-runtime` dependency from local `file:../agent-runtime` to published npm `^0.1.0` and made `Dockerfile` standalone.
+## [0.1.0] - 2026-12-09
 
 ### Added
-- Added image-based Community self-hosting Docker Compose stack under [`deploy/compose.yaml`](deploy/compose.yaml) and [`deploy/.env.example`](deploy/.env.example).
-
-## [0.1.0] - 2026-12-08
-
-### Added
-- First public release (`Kasitek-Labs/agent-server`, renamed to `Kasitek-Labs/agents`).
-- Self-hosted agent control plane with Fastify API, SSE streaming, built-in web UI, PostgreSQL + pgvector storage, knowledge ingestion/retrieval, MCP connections, approval policies, and durable execution via `execution-engine`.
-- Published TypeScript client SDK and container image.
+- First public release of **KasiTek Agents** (`Kasitek-Labs/agents`) under the **Sustainable Use License v1.0 (`SUL-1.0`)**, with the TypeScript client SDK (`@kasitek/agents-client`) under **Apache-2.0**.
+- Self-hosted agent control plane with Fastify API, SSE streaming, built-in operator UI, PostgreSQL + pgvector storage, knowledge ingestion/retrieval, MCP connectors, approval policies, `@kasitek/runtime` execution, and durable workers backed by **KasiTek Execution** (`Kasitek-Labs/execution`).
+- Image-based Community self-hosting Docker Compose stack under [`deploy/compose.yaml`](deploy/compose.yaml) and [`deploy/.env.example`](deploy/.env.example).
+- Standalone `Dockerfile`, published container image (`ghcr.io/kasitek-labs/agents`), and npm TypeScript SDK (`@kasitek/agents-client`) with provenance.
 
 ## [0.0.0]
 
