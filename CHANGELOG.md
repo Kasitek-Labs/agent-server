@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Rebranded repository and product from `agent-server` to **KasiTek Agents** (`Kasitek-Labs/agents`, `ghcr.io/kasitek-labs/agents`, `@kasitek/agents-client`).
+- Adopted the **Sustainable Use License v1.0 (`SUL-1.0`)** for KasiTek Agents while keeping the TypeScript client SDK (`sdk/typescript`) under **Apache-2.0**.
+- Switched `@kasitek/agent-runtime` dependency from local `file:../agent-runtime` to published npm `^0.1.0` and made `Dockerfile` standalone.
+
+### Added
+- Added image-based Community self-hosting Docker Compose stack under [`deploy/compose.yaml`](deploy/compose.yaml) and [`deploy/.env.example`](deploy/.env.example).
+
 ## [0.1.0] - 2026-12-08
 
 ### Added
-- First public open-source release under Apache-2.0 (`Kasitek-Labs/agent-server`).
+- First public release (`Kasitek-Labs/agent-server`, renamed to `Kasitek-Labs/agents`).
 - Self-hosted agent control plane with Fastify API, SSE streaming, built-in web UI, PostgreSQL + pgvector storage, knowledge ingestion/retrieval, MCP connections, approval policies, and durable execution via `execution-engine`.
-- Published TypeScript client SDK (`@kasitek/agent-server-client`) and container image (`ghcr.io/kasitek-labs/agent-server`).
+- Published TypeScript client SDK and container image.
 
 ## [0.0.0]
 
@@ -20,5 +28,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs, sessions, multi-agent handoff, approvals, SSE, Postgres stores,
   queue worker, execution-engine worker, API keys, metrics, Docker, CI.
 
-[Unreleased]: https://github.com/Kasitek-Labs/agent-server/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Kasitek-Labs/agent-server/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Kasitek-Labs/agents/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Kasitek-Labs/agents/releases/tag/v0.1.0

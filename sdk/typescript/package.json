@@ -1,11 +1,12 @@
 {
-  "name": "@kasitek/agent-server-client",
+  "name": "@kasitek/agents-client",
   "version": "0.1.0",
   "type": "module",
-  "description": "TypeScript client for agent-server.",
+  "description": "TypeScript client for KasiTek Agents.",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "exports": {
     ".": {
@@ -25,12 +26,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kasitek-Labs/agent-server.git",
+    "url": "git+https://github.com/Kasitek-Labs/agents.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/Kasitek-Labs/agent-server#readme",
+  "homepage": "https://github.com/Kasitek-Labs/agents#readme",
   "bugs": {
-    "url": "https://github.com/Kasitek-Labs/agent-server/issues"
+    "url": "https://github.com/Kasitek-Labs/agents/issues"
   },
   "publishConfig": {
     "access": "public"

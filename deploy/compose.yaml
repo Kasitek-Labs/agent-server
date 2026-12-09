@@ -1,0 +1,144 @@
+# KasiTek Agents — Community Self-Hosted Stack (Docker Compose)
+#
+# Quick start:
+#   cp .env.example .env
+#   # Edit secrets and OPENAI_API_KEY in .env
+#   docker compose up -d
+#
+# Durable execution mode (adds Execution Engine):
+#   EXECUTION_MODE=engine docker compose --profile engine up -d
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kasitek_agents}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-kasitek_agents}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: ghcr.io/kasitek-labs/agents:${KASITEK_AGENTS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kasitek_agents}
+      SERVER_API_KEY: ${SERVER_API_KEY:?Set SERVER_API_KEY in .env}
+      UI_SESSION_SECRET: ${UI_SESSION_SECRET:?Set UI_SESSION_SECRET (min 32 chars) in .env}
+      SECRETS_KEY: ${SECRETS_KEY:?Set SECRETS_KEY (min 32 chars) in .env}
+      UI_SECURE_COOKIES: ${UI_SECURE_COOKIES:-false}
+      EXECUTION_MODE: ${EXECUTION_MODE:-queue}
+      REGISTRATION_MODE: ${REGISTRATION_MODE:-setup}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
+      ENGINE_TOKEN: ${ENGINE_TOKEN:-}
+      ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-default}
+      ENGINE_WORKER_SECRET: ${ENGINE_WORKER_SECRET:-}
+      KNOWLEDGE_STORAGE_DIR: /data/knowledge
+      KNOWLEDGE_EMBEDDING_PROVIDER: ${KNOWLEDGE_EMBEDDING_PROVIDER:-deterministic}
+      KNOWLEDGE_EMBEDDING_MODEL: ${KNOWLEDGE_EMBEDDING_MODEL:-deterministic-1536}
+      KNOWLEDGE_EMBEDDING_DIM: ${KNOWLEDGE_EMBEDDING_DIM:-1536}
+      KNOWLEDGE_EMBEDDING_API_KEY: ${KNOWLEDGE_EMBEDDING_API_KEY:-}
+      KNOWLEDGE_WORKER_INLINE: "false"
+      PORT: "3100"
+    volumes:
+      - knowledgedata:/data/knowledge
+    ports:
+      - "${PORT:-3100}:3100"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    image: ghcr.io/kasitek-labs/agents:${KASITEK_AGENTS_VERSION:-latest}
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - if [ "$$EXECUTION_MODE" = "engine" ]; then node dist/apps/worker/src/engine-supervisor-main.js; else node dist/apps/worker/src/worker-main.js; fi
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kasitek_agents}
+      UI_SESSION_SECRET: ${UI_SESSION_SECRET}
+      SECRETS_KEY: ${SECRETS_KEY}
+      EXECUTION_MODE: ${EXECUTION_MODE:-queue}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3100}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      ENGINE_URL: ${ENGINE_URL:-http://engine:8080}
+      ENGINE_TOKEN: ${ENGINE_TOKEN:-}
+      ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-default}
+      ENGINE_WORKER_SECRET: ${ENGINE_WORKER_SECRET:-}
+      ENGINE_WORKER_CONCURRENCY: ${ENGINE_WORKER_CONCURRENCY:-4}
+      WORKER_ID: worker-1
+      MIGRATE_ON_START: "false"
+      KNOWLEDGE_STORAGE_DIR: /data/knowledge
+      KNOWLEDGE_EMBEDDING_PROVIDER: ${KNOWLEDGE_EMBEDDING_PROVIDER:-deterministic}
+      KNOWLEDGE_EMBEDDING_MODEL: ${KNOWLEDGE_EMBEDDING_MODEL:-deterministic-1536}
+      KNOWLEDGE_EMBEDDING_DIM: ${KNOWLEDGE_EMBEDDING_DIM:-1536}
+      KNOWLEDGE_EMBEDDING_API_KEY: ${KNOWLEDGE_EMBEDDING_API_KEY:-}
+      KNOWLEDGE_WORKER_INLINE: "false"
+    volumes:
+      - knowledgedata:/data/knowledge
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  knowledge-worker:
+    image: ghcr.io/kasitek-labs/agents:${KASITEK_AGENTS_VERSION:-latest}
+    restart: unless-stopped
+    command: ["node", "dist/apps/worker/src/knowledge-worker-main.js"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kasitek_agents}
+      SECRETS_KEY: ${SECRETS_KEY}
+      EXECUTION_MODE: ${EXECUTION_MODE:-queue}
+      KNOWLEDGE_STORAGE_DIR: /data/knowledge
+      KNOWLEDGE_EMBEDDING_PROVIDER: ${KNOWLEDGE_EMBEDDING_PROVIDER:-deterministic}
+      KNOWLEDGE_EMBEDDING_MODEL: ${KNOWLEDGE_EMBEDDING_MODEL:-deterministic-1536}
+      KNOWLEDGE_EMBEDDING_DIM: ${KNOWLEDGE_EMBEDDING_DIM:-1536}
+      KNOWLEDGE_EMBEDDING_API_KEY: ${KNOWLEDGE_EMBEDDING_API_KEY:-}
+      WORKER_ID: knowledge-worker-1
+      MIGRATE_ON_START: "false"
+    volumes:
+      - knowledgedata:/data/knowledge
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  engine:
+    profiles: ["engine"]
+    image: ghcr.io/kasitek-labs/execution-engine:${KASITEK_ENGINE_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      ENGINE_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kasitek_agents}
+      ENGINE_AUTH_TOKEN: ${ENGINE_TOKEN:-}
+      ENGINE_TENANT_ID: ${ENGINE_TENANT_ID:-tenant-default}
+      ENGINE_WORKER_SECRET: ${ENGINE_WORKER_SECRET:-}
+      RUST_LOG: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  pgdata:
+  knowledgedata:

@@ -1,6 +1,12 @@
-# agent-server-client
+# @kasitek/agents-client
 
-Server-side TypeScript client for `agent-server`.
+Server-side TypeScript client for **KasiTek Agents**, licensed under **Apache-2.0**.
+
+## Install
+
+```bash
+pnpm add @kasitek/agents-client
+```
 
 ## Security model
 
@@ -16,10 +22,10 @@ typed `client.GET/POST/...` calls. `AgentServerClient` adds token refresh,
 pagination, retries, timeouts, and SSE helpers.
 
 ```ts
-import { AgentServerClient, createOpenAPIClient } from "@kasitek/agent-server-client";
+import { AgentServerClient, createOpenAPIClient } from "@kasitek/agents-client";
 
 const client = new AgentServerClient({
-  baseUrl: "https://agent-server.example",
+  baseUrl: "https://agents.example.com",
   tokenProvider: async () => getShortLivedToken(),
 });
 

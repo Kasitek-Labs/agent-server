@@ -14,7 +14,7 @@ Older pre-release snapshots are not supported. Before 1.0, breaking changes may 
 
 Use GitHub private vulnerability reporting:
 
-https://github.com/Kasitek-Labs/agent-server/security/advisories/new
+https://github.com/Kasitek-Labs/agents/security/advisories/new
 
 Do not open a public issue for a suspected vulnerability.
 
