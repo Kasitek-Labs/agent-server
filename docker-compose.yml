@@ -15,10 +15,8 @@ services:
 
   api:
     build:
-      context: ..
-      dockerfile: ${REPO_DIR:-agent-server}/Dockerfile
-      args:
-        REPO_DIR: ${REPO_DIR:-agent-server}
+      context: .
+      dockerfile: Dockerfile
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
       SERVER_API_KEY: dev-key
@@ -62,10 +60,8 @@ services:
 
   worker:
     build:
-      context: ..
-      dockerfile: ${REPO_DIR:-agent-server}/Dockerfile
-      args:
-        REPO_DIR: ${REPO_DIR:-agent-server}
+      context: .
+      dockerfile: Dockerfile
     command:
       - sh
       - -c
@@ -113,10 +109,8 @@ services:
 
   knowledge-worker:
     build:
-      context: ..
-      dockerfile: ${REPO_DIR:-agent-server}/Dockerfile
-      args:
-        REPO_DIR: ${REPO_DIR:-agent-server}
+      context: .
+      dockerfile: Dockerfile
     command: ["node", "dist/apps/worker/src/knowledge-worker-main.js"]
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server
@@ -140,7 +134,7 @@ services:
     profiles: ["engine"]
     build:
       context: ..
-      dockerfile: ${REPO_DIR:-agent-server}/docker/engine.Dockerfile
+      dockerfile: ${REPO_DIR:-agents}/docker/engine.Dockerfile
     environment:
       ENGINE_ADDR: 0.0.0.0:8080
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/kasitek_agent_server

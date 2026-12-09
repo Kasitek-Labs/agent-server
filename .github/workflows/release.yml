@@ -14,26 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: agent-server
-      - uses: actions/checkout@v4
-        with:
-          repository: Kasitek-Labs/agent-runtime
-          path: agent-runtime
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build runtime
-        working-directory: agent-runtime
-        run: pnpm install --frozen-lockfile && pnpm build
+          cache: pnpm
       - name: Verify server build
-        working-directory: agent-server
         run: pnpm install --frozen-lockfile && pnpm lint && pnpm typecheck && pnpm build
       - name: Verify TypeScript SDK
-        working-directory: agent-server/sdk/typescript
+        working-directory: sdk/typescript
         run: pnpm install --frozen-lockfile --ignore-workspace && pnpm build && pnpm test
 
   github-release:
@@ -51,7 +40,7 @@ jobs:
 
   docker:
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -60,12 +49,6 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: agent-server
-      - uses: actions/checkout@v4
-        with:
-          repository: Kasitek-Labs/agent-runtime
-          path: agent-runtime
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -75,7 +58,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/kasitek-labs/agent-server
+          images: ghcr.io/kasitek-labs/agents
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -85,9 +68,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./agent-server/Dockerfile
-          build-args: |
-            REPO_DIR=agent-server
+          file: ./Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -95,7 +76,7 @@ jobs:
           cache-to: type=gha,mode=max
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/kasitek-labs/agent-server
+          subject-name: ghcr.io/kasitek-labs/agents
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
@@ -108,48 +89,21 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: agent-server
-      - uses: actions/checkout@v4
-        with:
-          repository: Kasitek-Labs/agent-runtime
-          path: agent-runtime
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"
-      - name: Build and publish @kasitek/agent-server-client
-        working-directory: agent-server/sdk/typescript
+      - name: Build and publish @kasitek/agents-client
+        working-directory: sdk/typescript
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           pnpm install --frozen-lockfile --ignore-workspace
           pnpm build
           VERSION=$(node -p "require('./package.json').version")
-          if npm view "@kasitek/agent-server-client@${VERSION}" version >/dev/null 2>&1; then
-            echo "@kasitek/agent-server-client@${VERSION} is already published on npm; skipping."
+          if npm view "@kasitek/agents-client@${VERSION}" version >/dev/null 2>&1; then
+            echo "@kasitek/agents-client@${VERSION} is already published on npm; skipping."
           else
             npm publish --provenance --access public
           fi
-      - name: Build and publish @kasitek/agent-server (when public & registry-pinned)
-        working-directory: agent-server
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          IS_PRIVATE=$(node -p "Boolean(require('./package.json').private)")
-          RUNTIME_DEP=$(node -p "require('./package.json').dependencies['@kasitek/agent-runtime'] || ''")
-          VERSION=$(node -p "require('./package.json').version")
-          if [ "${IS_PRIVATE}" = "true" ] || [[ "${RUNTIME_DEP}" == file:* ]]; then
-            echo "@kasitek/agent-server is still private or uses a local file: dependency (${RUNTIME_DEP}); skipping npm publish."
-            exit 0
-          fi
-          if npm view "@kasitek/agent-server@${VERSION}" version >/dev/null 2>&1; then
-            echo "@kasitek/agent-server@${VERSION} is already published on npm; skipping."
-            exit 0
-          fi
-          pnpm install --frozen-lockfile
-          pnpm build
-          npm publish --provenance --access public

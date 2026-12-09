@@ -1,0 +1,8 @@
+.git
+node_modules
+dist
+data
+sdk/typescript/node_modules
+sdk/typescript/dist
+.env
+*.log

@@ -23,11 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: agent-server
-      - uses: actions/checkout@v4
-        with:
-          repository: Kasitek-Labs/agent-runtime
-          path: agent-runtime
+          path: agents
       - uses: actions/checkout@v4
         with:
           repository: Kasitek-Labs/execution-engine
@@ -42,42 +38,45 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install runtime
-        working-directory: agent-runtime
-        run: pnpm install --frozen-lockfile && pnpm build
       - name: Build and test engine
         working-directory: execution-engine
         run: cargo build -p engine-server && cargo test -p engine-server
       - name: Install server
-        working-directory: agent-server
+        working-directory: agents
         run: pnpm install --frozen-lockfile
       - name: Lint, typecheck, and build
-        working-directory: agent-server
+        working-directory: agents
         run: pnpm lint && pnpm typecheck && pnpm build
       - name: OpenAPI spec freshness
-        working-directory: agent-server
+        working-directory: agents
         run: pnpm generate:openapi && pnpm generate:sdk && git diff --exit-code docs/openapi.json sdk/typescript/src/generated.ts sdk/typescript/src/schema.ts
       - name: Migrate
-        working-directory: agent-server
+        working-directory: agents
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
         run: pnpm migrate
-      - name: Validate engine Compose profile
-        working-directory: agent-server
+      - name: Validate Compose files
+        working-directory: agents
         env:
           EXECUTION_MODE: engine
-        run: docker compose --profile engine config >/dev/null
+          POSTGRES_PASSWORD: test
+          SERVER_API_KEY: test
+          UI_SESSION_SECRET: test-ui-session-secret-at-least-32-chars
+          SECRETS_KEY: test-secrets-key-at-least-32-chars
+        run: |
+          docker compose --profile engine config >/dev/null
+          docker compose -f deploy/compose.yaml --profile engine config >/dev/null
       - name: Install Playwright chromium
-        working-directory: agent-server
+        working-directory: agents
         run: pnpm exec playwright install --with-deps chromium
       - name: Test
-        working-directory: agent-server
+        working-directory: agents
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
           ENGINE_BINARY_REQUIRED: "true"
         run: pnpm test
       - name: SDK build and tests
-        working-directory: agent-server/sdk/typescript
+        working-directory: agents/sdk/typescript
         run: pnpm install --frozen-lockfile --ignore-workspace && pnpm build && pnpm test
 
   engine-mode:
@@ -98,11 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: agent-server
-      - uses: actions/checkout@v4
-        with:
-          repository: Kasitek-Labs/agent-runtime
-          path: agent-runtime
+          path: agents
       - uses: actions/checkout@v4
         with:
           repository: Kasitek-Labs/execution-engine
@@ -117,22 +112,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install runtime
-        working-directory: agent-runtime
-        run: pnpm install --frozen-lockfile && pnpm build
       - name: Build engine
         working-directory: execution-engine
         run: cargo build -p engine-server && cargo test -p engine-server
       - name: Install server
-        working-directory: agent-server
+        working-directory: agents
         run: pnpm install --frozen-lockfile && pnpm build
       - name: Migrate
-        working-directory: agent-server
+        working-directory: agents
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
         run: pnpm migrate
       - name: Engine mode tests
-        working-directory: agent-server
+        working-directory: agents
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
           ENGINE_BINARY_REQUIRED: "true"
