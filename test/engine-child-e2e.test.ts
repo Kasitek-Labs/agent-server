@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/runtime";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { EngineHttpClient } from "../packages/core/src/engine-client.js";
 import { EngineDispatcher } from "../packages/core/src/engine-dispatcher.js";
@@ -19,10 +19,10 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required for engine child e2e
 const engineBinary = join(
   process.cwd(),
   "..",
-  "execution-engine",
+  "execution",
   "target",
   "debug",
-  "engine-server",
+  "kasitek-execution-server",
 );
 
 let db: Database;

@@ -2,7 +2,7 @@
 
 A self-hostable, fair-code platform for deploying, managing, and operating AI agents.
 
-KasiTek Agents provides the control plane and operational layer around agent execution — including versioning, deployments, sessions, approvals, knowledge retrieval, MCP connectors, and an operator UI. It is built with TypeScript and PostgreSQL, powered by the open-source [KasiTek Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime), and scales from a single process to durable workers backed by the [KasiTek Execution Engine](https://github.com/Kasitek-Labs/execution-engine).
+KasiTek Agents provides the control plane and operational layer around agent execution — including versioning, deployments, sessions, approvals, knowledge retrieval, MCP connectors, and an operator UI. It is built with TypeScript and PostgreSQL, powered by the open-source [KasiTek Runtime](https://github.com/Kasitek-Labs/runtime), and scales from a single process to durable workers backed by the [KasiTek Execution](https://github.com/Kasitek-Labs/execution).
 
 ## Offerings
 
@@ -64,8 +64,8 @@ The official TypeScript client (`@kasitek/agents-client`, in [`sdk/typescript`](
 
 | Project | Purpose | License |
 |---|---|---|
-| [KasiTek Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight, zero-dependency runtime for building and executing AI agents. | Apache-2.0 |
-| [KasiTek Execution Engine](https://github.com/Kasitek-Labs/execution-engine) | Durable execution, scheduling, and workload management. | Apache-2.0 |
+| [KasiTek Runtime](https://github.com/Kasitek-Labs/runtime) | Lightweight, zero-dependency runtime for building and executing AI agents. | Apache-2.0 |
+| [KasiTek Execution](https://github.com/Kasitek-Labs/execution) | Durable execution, scheduling, and workload management. | Apache-2.0 |
 | [KasiTek Evals](https://github.com/Kasitek-Labs/evals) | Evaluation harness for testing agent behaviour, reliability, and performance. | Apache-2.0 |
 | **KasiTek Agents** *(this repo)* | Self-hostable platform for deploying, managing, and operating AI agents. | SUL-1.0 *(SDK: Apache-2.0)* |
 

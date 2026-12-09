@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { existsSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { chromium } from "playwright";
-import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/runtime";
 import { buildApp } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";

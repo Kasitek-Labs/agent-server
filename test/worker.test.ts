@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/runtime";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { LocalWorker } from "../apps/worker/src/worker.js";
 import { LocalRunExecutor } from "../packages/core/src/executor.js";

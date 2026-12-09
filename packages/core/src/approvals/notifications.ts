@@ -1,4 +1,4 @@
-import type { PendingApproval } from "@kasitek/agent-runtime";
+import type { PendingApproval } from "@kasitek/runtime";
 import type { ServerConfig } from "../config.js";
 
 export interface ApprovalNotificationContext {

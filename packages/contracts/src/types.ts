@@ -12,7 +12,7 @@ import type {
   ToolAnnotations,
   ToolRisk,
   ToolSource,
-} from "@kasitek/agent-runtime";
+} from "@kasitek/runtime";
 import type { CitationMode } from "../../core/src/knowledge/contracts.js";
 
 /** Context policy as persisted in an agent version. Summarizers are host functions. */

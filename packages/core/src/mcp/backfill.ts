@@ -3,7 +3,7 @@ import type { Database } from "../../../db/src/db.js";
 import type { ServerConfig } from "../config.js";
 import { secretsKeyFor } from "../providers.js";
 import { decryptMcpCredentials, encryptMcpCredentials } from "./crypto.js";
-import type { JsonObject } from "@kasitek/agent-runtime";
+import type { JsonObject } from "@kasitek/runtime";
 import type { McpAuthType, McpTransportType } from "./types.js";
 
 export interface LegacyMcpBackfillResult {

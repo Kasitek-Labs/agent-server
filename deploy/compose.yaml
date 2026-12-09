@@ -121,7 +121,7 @@ services:
 
   engine:
     profiles: ["engine"]
-    image: ghcr.io/kasitek-labs/execution-engine:${KASITEK_ENGINE_VERSION:-latest}
+    image: ghcr.io/kasitek-labs/execution:${KASITEK_ENGINE_VERSION:-latest}
     restart: unless-stopped
     environment:
       ENGINE_ADDR: 0.0.0.0:8080

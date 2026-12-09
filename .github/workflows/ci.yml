@@ -26,12 +26,12 @@ jobs:
           path: agents
       - uses: actions/checkout@v4
         with:
-          repository: Kasitek-Labs/execution-engine
-          path: execution-engine
+          repository: Kasitek-Labs/execution
+          path: execution
       - uses: dtolnay/rust-toolchain@1.91.0
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: execution-engine
+          workspaces: execution
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -39,8 +39,8 @@ jobs:
         with:
           node-version: 24
       - name: Build and test engine
-        working-directory: execution-engine
-        run: cargo build -p engine-server && cargo test -p engine-server
+        working-directory: execution
+        run: cargo build -p kasitek-execution-server && cargo test -p kasitek-execution-server
       - name: Install server
         working-directory: agents
         run: pnpm install --frozen-lockfile
@@ -100,12 +100,12 @@ jobs:
           path: agents
       - uses: actions/checkout@v4
         with:
-          repository: Kasitek-Labs/execution-engine
-          path: execution-engine
+          repository: Kasitek-Labs/execution
+          path: execution
       - uses: dtolnay/rust-toolchain@1.91.0
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: execution-engine
+          workspaces: execution
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -113,8 +113,8 @@ jobs:
         with:
           node-version: 24
       - name: Build engine
-        working-directory: execution-engine
-        run: cargo build -p engine-server && cargo test -p engine-server
+        working-directory: execution
+        run: cargo build -p kasitek-execution-server && cargo test -p kasitek-execution-server
       - name: Install server
         working-directory: agents
         run: pnpm install --frozen-lockfile && pnpm build

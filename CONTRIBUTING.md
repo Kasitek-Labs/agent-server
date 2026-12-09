@@ -28,7 +28,7 @@ cp .env.example .env
 pnpm build
 ```
 
-For engine-mode tests, also clone [`Kasitek-Labs/execution-engine`](https://github.com/Kasitek-Labs/execution-engine) as a sibling directory and build `engine-server` (`cargo build -p engine-server`).
+For engine-mode tests, also clone [`Kasitek-Labs/execution`](https://github.com/Kasitek-Labs/execution) as a sibling directory and build `kasitek-execution-server` (`cargo build -p kasitek-execution-server`).
 
 ## Verification
 

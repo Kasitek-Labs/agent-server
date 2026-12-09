@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BudgetExceededError } from "@kasitek/agent-runtime";
+import { BudgetExceededError } from "@kasitek/runtime";
 import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
 import { EngineRunSession, type EngineRunSessionClient } from "../packages/core/src/engine-run-session.js";
 import type { EngineLease, EngineStepRecord } from "../packages/core/src/engine-client.js";

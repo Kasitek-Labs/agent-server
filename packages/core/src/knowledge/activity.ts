@@ -1,4 +1,4 @@
-import type { JsonObject, RunEvent } from "@kasitek/agent-runtime";
+import type { JsonObject, RunEvent } from "@kasitek/runtime";
 import type { Database } from "../../../db/src/db.js";
 import type { ActivityEvent } from "./contracts.js";
 import { redactSecrets } from "../security.js";

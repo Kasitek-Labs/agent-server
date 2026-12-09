@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { seedIdentity } from "../packages/core/src/auth.js";
 import { buildApp } from "../apps/api/src/app.js";
-import { createScriptedModelAdapter } from "@kasitek/agent-runtime";
+import { createScriptedModelAdapter } from "@kasitek/runtime";
 import type { ServerConfig } from "../packages/core/src/config.js";
 import {
   MCP_CATALOGUE,
