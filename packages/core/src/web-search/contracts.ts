@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@kasitek/agent-runtime";
+import type { ToolDefinition } from "@kasitek/runtime";
 
 export type WebSearchProviderId = "tavily" | "brave" | "exa";
 

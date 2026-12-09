@@ -11,7 +11,7 @@ import type {
   RunOutcome,
   SpawnRequest,
   WaitOptions,
-} from "@kasitek/agent-runtime";
+} from "@kasitek/runtime";
 import type { Database } from "../../db/src/db.js";
 import type { EngineHttpClient } from "./engine-client.js";
 import type { JsonValue } from "./engine-client.js";

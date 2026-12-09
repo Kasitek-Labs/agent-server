@@ -1,4 +1,4 @@
-import type { RunSource } from "@kasitek/agent-runtime";
+import type { RunSource } from "@kasitek/runtime";
 import { z } from "zod";
 import type { CitationMode } from "./knowledge/contracts.js";
 

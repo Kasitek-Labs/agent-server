@@ -12,13 +12,13 @@ import {
   TerminalRunError,
   type AgentDefinition,
   type ToolDefinition,
-} from "@kasitek/agent-runtime";
+} from "@kasitek/runtime";
 import { EngineHttpClient, EngineApiError } from "../packages/core/src/engine-client.js";
 import { EngineExecutionAdapter } from "../packages/core/src/engine-executor.js";
 import { EngineRunSession } from "../packages/core/src/engine-run-session.js";
 import { createSessionPort } from "../packages/core/src/runtime.js";
 
-const engineBinary = join(process.cwd(), "..", "execution-engine", "target", "debug", "engine-server");
+const engineBinary = join(process.cwd(), "..", "execution", "target", "debug", "kasitek-execution-server");
 const token = "contract-token";
 const tenant = "contract-tenant";
 

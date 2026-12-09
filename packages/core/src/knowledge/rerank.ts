@@ -1,4 +1,4 @@
-import type { JsonObject } from "@kasitek/agent-runtime";
+import type { JsonObject } from "@kasitek/runtime";
 import type { RerankRequest, RerankResult, Reranker } from "./contracts.js";
 
 const STOPWORDS = new Set([

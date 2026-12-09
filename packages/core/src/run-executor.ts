@@ -1,4 +1,4 @@
-import type { ApprovalDecision, ExecutionAdapter } from "@kasitek/agent-runtime";
+import type { ApprovalDecision, ExecutionAdapter } from "@kasitek/runtime";
 
 export interface RunClaim {
   jobId: string;

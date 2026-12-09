@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import {
   createScriptedModelAdapter,
   type ModelProviderPort,
-} from "@kasitek/agent-runtime";
+} from "@kasitek/runtime";
 import { buildApp, type AppDependencies } from "../apps/api/src/app.js";
 import { createDatabase, migrate, resetDatabase, type Database } from "../packages/db/src/db.js";
 import { hashApiKey, seedIdentity } from "../packages/core/src/auth.js";

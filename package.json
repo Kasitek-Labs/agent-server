@@ -68,7 +68,7 @@
     "turndown": "^7.2.5",
     "unpdf": "^2.2.3",
     "zod": "^4.6.6",
-    "@kasitek/agent-runtime": "^0.1.0"
+    "@kasitek/runtime": "^0.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
