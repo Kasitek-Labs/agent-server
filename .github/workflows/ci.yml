@@ -79,9 +79,22 @@ jobs:
         working-directory: agents
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        # Run the drill inside a postgres:16 client container: the runner's
+        # apt postgresql-client is v18, whose psql emits
+        # `SET transaction_timeout` that a PG16 server rejects.
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
-          bash scripts/backup-restore-check.sh
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" postgres:16 bash -c '
+            set -euo pipefail
+            RESTORE_DB=kasitek_agent_server_restore_check
+            BASE_URL="${DATABASE_URL%/*}/postgres"
+            RESTORE_URL="${DATABASE_URL%/*}/$RESTORE_DB"
+            psql "$BASE_URL" -v ON_ERROR_STOP=1 -c "drop database if exists $RESTORE_DB" >/dev/null
+            psql "$BASE_URL" -v ON_ERROR_STOP=1 -c "create database $RESTORE_DB" >/dev/null
+            pg_dump "$DATABASE_URL" --no-owner --no-acl > /tmp/agent-server-backup.sql
+            psql "$RESTORE_URL" -v ON_ERROR_STOP=1 < /tmp/agent-server-backup.sql >/dev/null
+            COUNT=$(psql "$RESTORE_URL" -tAc "select count(*) from information_schema.tables where table_schema = '''public''';")
+            echo "backup_restore_ok tables=$COUNT"
+          '
       - name: Load smoke
         working-directory: agents
         env:
