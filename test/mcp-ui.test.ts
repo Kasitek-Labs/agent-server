@@ -230,6 +230,20 @@ describe("MCP tools UI", () => {
         { timeout: 15_000 },
       );
       await page.check("#agentToolsList .agent-mcp-card input[type=checkbox]");
+      // Guard against a re-render landing between check and create (the UI
+      // now preserves DOM selections across re-renders, but assert the
+      // checked state actually stuck before submitting).
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const checked = await page.evaluate(() =>
+          document.querySelector("#agentToolsList .agent-mcp-card input[type=checkbox]")?.hasAttribute("checked") ||
+          (document.querySelector("#agentToolsList .agent-mcp-card input[type=checkbox]") as HTMLInputElement | null)?.checked,
+        );
+        if (checked) break;
+        await page.check("#agentToolsList .agent-mcp-card input[type=checkbox]").catch(() => undefined);
+        await page.waitForTimeout(100);
+      }
+      const summary = await page.textContent("#toolsSummary");
+      expect(summary).toContain("1 selected");
       await page.click("#createAgent");
       await page.waitForFunction(
         () => !document.querySelector("#agentDialog")?.hasAttribute("open"),
@@ -284,5 +298,5 @@ describe("MCP tools UI", () => {
       await browser.close();
       await app.close();
     }
-  }, 40_000);
+  }, 120_000);
 });

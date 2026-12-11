@@ -3690,8 +3690,17 @@ async function handleMcpCallback() {
 }
 
 function renderToolChoices() {
-  const selected = new Set(state.dialogConfig.toolIds || []);
   const container = $("agentToolsList");
+  // Preserve the user's in-dialog selections across re-renders (e.g. an MCP
+  // refresh completing while the agent dialog is open): once choices have
+  // been rendered, the DOM checkboxes are the source of truth, not the
+  // dialogConfig snapshot taken when the dialog opened.
+  const renderedInputs = container ? container.querySelectorAll("input") : [];
+  const selected = new Set(
+    renderedInputs.length > 0
+      ? [...container.querySelectorAll("input:checked")].map((input) => input.value)
+      : state.dialogConfig.toolIds || [],
+  );
   container.replaceChildren();
   const mcpTools = state.tools.filter(
     (tool) => tool.kind === "mcp" || tool.config?.mcp?.connectionId,
