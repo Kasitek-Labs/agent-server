@@ -510,6 +510,34 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       },
     });
   });
+  // Uniform envelope normalization: stamp requestId into any JSON error
+  // envelope that lacks one (route-level { error: { code, message } }
+  // returns, uiError, auth shortcuts), so every API error carries all of
+  // code + message + requestId. Non-JSON payloads (SSE, assets) untouched.
+  app.addHook("onSend", (request, reply, payload, done) => {
+    try {
+      const contentType = String(reply.getHeader("content-type") ?? "");
+      if (typeof payload === "string" && contentType.includes("application/json")) {
+        const parsed = JSON.parse(payload) as { error?: { code?: unknown; requestId?: unknown } };
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          parsed.error &&
+          typeof parsed.error === "object" &&
+          typeof parsed.error.code === "string" &&
+          parsed.error.requestId === undefined
+        ) {
+          parsed.error.requestId = request.id;
+          done(null, JSON.stringify(parsed));
+          return;
+        }
+      }
+    } catch {
+      // Fall through with the original payload.
+    }
+    done();
+  });
+
   // Uniform envelope for unmatched routes (Fastify's default 404 is not
   // shaped like our other errors).
   app.setNotFoundHandler((request, reply) => {
