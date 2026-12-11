@@ -3043,6 +3043,11 @@ function openAgentDialog(mode) {
   $("agentDialogNote").textContent = editing
     ? "Saved changes apply to new chats."
     : "The agent is deployed and ready to chat.";
+  // renderToolChoices preserves the checked DOM state across re-renders
+  // (so background MCP refreshes cannot discard in-dialog selections).
+  // Clear the container first so a newly opened dialog starts from this
+  // agent's config snapshot instead of the previous dialog's checkboxes.
+  $("agentToolsList").replaceChildren();
   renderToolChoices();
   renderDelegationChoices();
   $("agentKnowledgeTab").hidden = !editing;

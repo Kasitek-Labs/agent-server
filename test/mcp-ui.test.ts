@@ -269,6 +269,30 @@ describe("MCP tools UI", () => {
         { timeout: 15_000 },
       );
 
+      // Regression: reopening the create dialog must not inherit the
+      // previous dialog's tool checkboxes (renderToolChoices preserves the
+      // checked DOM state across re-renders, so the open path clears it).
+      await page.click("#newAgent");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("#agentDialog")?.hasAttribute("open") &&
+          document.querySelector("#agentToolsList")?.textContent?.includes("UI MCP"),
+        null,
+        { timeout: 15_000 },
+      );
+      expect(
+        await page.evaluate(
+          () => document.querySelectorAll("#agentToolsList input:checked").length,
+        ),
+      ).toBe(0);
+      expect(await page.textContent("#toolsSummary")).toBe("None");
+      await page.click("#agentDialogCancel");
+      await page.waitForFunction(
+        () => !document.querySelector("#agentDialog")?.hasAttribute("open"),
+        null,
+        { timeout: 15_000 },
+      );
+
       const connection = await db.one<{ id: string }>(
         `select id from mcp_connections where tenant_id = $1 and name = 'UI MCP'`,
         ["tenant-a"],
