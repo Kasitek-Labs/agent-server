@@ -1,4 +1,4 @@
-FROM node:24-alpine AS base
+FROM node:25-alpine AS base
 ENV CI=true
 RUN corepack enable
 WORKDIR /app
@@ -10,7 +10,7 @@ COPY ui /app/ui
 COPY scripts /app/scripts
 RUN pnpm install --frozen-lockfile && pnpm build
 
-FROM node:24-alpine AS runtime
+FROM node:25-alpine AS runtime
 RUN corepack enable
 WORKDIR /app
 COPY --from=base /app /app
