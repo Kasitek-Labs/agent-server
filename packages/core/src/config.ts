@@ -272,6 +272,17 @@ const envSchema = z.object({
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const parsed = envSchema.parse(env);
+  // Fail closed in production: never silently run on development defaults.
+  if (env.NODE_ENV === "production") {
+    if (parsed.SERVER_API_KEY === "dev-key") {
+      throw new Error(
+        "SERVER_API_KEY is required in production (refusing the development default)",
+      );
+    }
+    if (!parsed.UI_SESSION_SECRET) {
+      throw new Error("UI_SESSION_SECRET (32+ characters) is required in production");
+    }
+  }
   const baseUrl =
     parsed.OPENAI_BASE_URL ??
     (parsed.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined);
@@ -281,9 +292,19 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     tenantId: z.string().optional(),
     workerSecret: z.string().optional(),
   });
-  const engines = parsed.ENGINE_TENANTS_JSON
-    ? z.record(z.string(), engineSchema).parse(JSON.parse(parsed.ENGINE_TENANTS_JSON))
-    : undefined;
+  let engines: Record<string, z.infer<typeof engineSchema>> | undefined;
+  if (parsed.ENGINE_TENANTS_JSON) {
+    let rawEngines: unknown;
+    try {
+      rawEngines = JSON.parse(parsed.ENGINE_TENANTS_JSON);
+    } catch (cause) {
+      throw new Error(
+        `ENGINE_TENANTS_JSON is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
+      );
+    }
+    engines = z.record(z.string(), engineSchema).parse(rawEngines);
+  }
   const production = env.NODE_ENV === "production";
   return {
     port: parsed.PORT,
