@@ -21,10 +21,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: agents
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Kasitek-Labs/execution
           path: execution
@@ -95,10 +95,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: agents
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Kasitek-Labs/execution
           path: execution
