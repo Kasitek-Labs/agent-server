@@ -14,6 +14,8 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0006 Unified session tree and canonical transcript](0006-unified-session-tree.md)
 - [0007 Web search](0007-web-search.md)
 - [0008 Context checkpoints and model-aware compaction](0008-context-checkpoints.md)
+- [0009 Multi-replica API servers with DB-polled SSE](0009-multi-replica-sse.md)
+- [0010 Queue mode is production-supported with claim fencing](0010-queue-mode-fencing.md)
 
 ## ADR template
 - Context: problem and constraints.
