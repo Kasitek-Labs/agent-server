@@ -75,6 +75,23 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
           ENGINE_BINARY_REQUIRED: "true"
         run: pnpm test
+      - name: Backup/restore drill
+        working-directory: agents
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          bash scripts/backup-restore-check.sh
+      - name: Load smoke
+        working-directory: agents
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        run: |
+          (pnpm start:api > /tmp/server.log 2>&1 & echo $! > /tmp/server.pid)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3100/health >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:3100/health >/dev/null || { cat /tmp/server.log; exit 1; }
+          REQUESTS=100 CONCURRENCY=10 node scripts/load-smoke.mjs || { cat /tmp/server.log; exit 1; }
+          kill $(cat /tmp/server.pid) 2>/dev/null || true
       - name: SDK build and tests
         working-directory: agents/sdk/typescript
         run: pnpm install --frozen-lockfile --ignore-workspace && pnpm build && pnpm test
