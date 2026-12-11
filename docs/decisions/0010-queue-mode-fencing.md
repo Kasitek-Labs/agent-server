@@ -1,4 +1,4 @@
-# ADR 0005: Queue mode is production-supported with claim fencing
+# ADR 0010: Queue mode is production-supported with claim fencing
 
 > Status: accepted · 4 December 2026
 
