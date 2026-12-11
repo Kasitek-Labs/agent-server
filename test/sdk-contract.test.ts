@@ -69,9 +69,14 @@ describe("SDK live contract (real server)", () => {
   });
 
   it("rejects unauthenticated calls with 401 UNAUTHORIZED", async () => {
-    const client = new AgentServerClient({ baseUrl });
-    const error = (await client.listAgents().catch((e) => e)) as AgentServerError;
-    expect(error.status).toBe(401);
-    expect(error.code).toBe("UNAUTHORIZED");
+    // The SDK client cannot be constructed without credentials (by
+    // design), so exercise the server's unauthenticated shape directly.
+    const response = await fetch(`${baseUrl}/v1/agents`);
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as {
+      error: { code: string; message: string; requestId: string };
+    };
+    expect(body.error.code).toBe("UNAUTHORIZED");
+    expect(body.error.requestId).toBeTruthy();
   });
 });
