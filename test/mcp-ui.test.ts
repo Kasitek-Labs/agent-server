@@ -154,6 +154,19 @@ describe("MCP tools UI", () => {
     const browser = await chromium.launch({ headless: true, executablePath });
     try {
       const page = await browser.newPage();
+      // Diagnostics for the intermittent toolIds-missing failure: capture
+      // what the UI actually submitted and any page errors.
+      const consoleErrors: string[] = [];
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+      page.on("pageerror", (err) => consoleErrors.push(`pageerror: ${err.message}`));
+      const submittedAgentBodies: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "POST" && req.url().includes("/v1/agents")) {
+          submittedAgentBodies.push(req.postData() ?? "<no body>");
+        }
+      });
       await page.goto(`http://127.0.0.1:${address.port}/ui`);
       await page.click("#useApiKey");
       await page.fill("#apiKey", "test-key");
@@ -277,6 +290,39 @@ describe("MCP tools UI", () => {
         );
         if (agent?.config.toolIds?.length) break;
         await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!agent?.config.toolIds?.length) {
+        const domState = await page
+          .evaluate(() => ({
+            checkedValues: [...document.querySelectorAll("#agentToolsList input:checked")].map(
+              (el) => (el as HTMLInputElement).value,
+            ),
+            allValues: [...document.querySelectorAll("#agentToolsList input")].map(
+              (el) => (el as HTMLInputElement).value,
+            ),
+            summary: document.querySelector("#toolsSummary")?.textContent ?? null,
+            dialogOpen: document.querySelector("#agentDialog")?.hasAttribute("open") ?? null,
+            status: document.querySelector("#status")?.textContent ?? null,
+          }))
+          .catch((err) => ({ evaluateError: String(err) }));
+        const allVersions = await db
+          .query<{ version: number; config: unknown }>(
+            `select av.version, av.config from agent_versions av
+             join agents a on a.id = av.agent_id
+             where a.tenant_id = $1 and a.name = 'ui-mcp-agent' order by av.version`,
+            ["tenant-a"],
+          )
+          .catch(() => []);
+        throw new Error(
+          [
+            "agent config missing toolIds after poll",
+            `expected tool id: ${tool!.id}`,
+            `submitted POST /v1/agents bodies: ${JSON.stringify(submittedAgentBodies)}`,
+            `db versions: ${JSON.stringify(allVersions)}`,
+            `dom state at failure: ${JSON.stringify(domState)}`,
+            `console errors: ${JSON.stringify(consoleErrors)}`,
+          ].join("\n"),
+        );
       }
       expect(agent?.config.toolIds).toEqual([tool!.id]);
 
