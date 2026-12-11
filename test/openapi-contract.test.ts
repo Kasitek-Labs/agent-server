@@ -151,9 +151,10 @@ describe("OpenAPI contract", () => {
   it("keeps stable error shapes for unauthenticated and missing resources", async () => {
     const unauthenticated = await app.inject({ method: "GET", url: "/v1/agents" });
     expect(unauthenticated.statusCode).toBe(401);
-    expect(unauthenticated.json()).toEqual({
+    expect(unauthenticated.json()).toMatchObject({
       error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" },
     });
+    expect((unauthenticated.json() as { error: { requestId?: string } }).error.requestId).toBeTypeOf("string");
 
     const missing = await app.inject({
       method: "POST",
