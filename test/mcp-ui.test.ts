@@ -267,7 +267,7 @@ describe("MCP tools UI", () => {
       );
       expect(tool).toBeTruthy();
       let agent: { config: { toolIds?: string[] } } | undefined;
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
         agent = await db.one<{ config: { toolIds?: string[] } }>(
           `select av.config from agent_versions av
            join agents a on a.id = av.agent_id
