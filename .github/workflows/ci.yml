@@ -75,6 +75,36 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
           ENGINE_BINARY_REQUIRED: "true"
         run: pnpm test
+      - name: Backup/restore drill
+        working-directory: agents
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        # Run the drill inside a postgres:16 client container: the runner's
+        # apt postgresql-client is v18, whose psql emits
+        # `SET transaction_timeout` that a PG16 server rejects.
+        run: |
+          docker run --rm --network host -e DATABASE_URL="$DATABASE_URL" postgres:16 bash -c '
+            set -euo pipefail
+            RESTORE_DB=kasitek_agent_server_restore_check
+            BASE_URL="${DATABASE_URL%/*}/postgres"
+            RESTORE_URL="${DATABASE_URL%/*}/$RESTORE_DB"
+            psql "$BASE_URL" -v ON_ERROR_STOP=1 -c "drop database if exists $RESTORE_DB" >/dev/null
+            psql "$BASE_URL" -v ON_ERROR_STOP=1 -c "create database $RESTORE_DB" >/dev/null
+            pg_dump "$DATABASE_URL" --no-owner --no-acl > /tmp/agent-server-backup.sql
+            psql "$RESTORE_URL" -v ON_ERROR_STOP=1 < /tmp/agent-server-backup.sql >/dev/null
+            COUNT=$(psql "$RESTORE_URL" -tAc "select count(*) from pg_tables where schemaname = current_schema();")
+            echo "backup_restore_ok tables=$COUNT"
+          '
+      - name: Load smoke
+        working-directory: agents
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/kasitek_agent_server_test
+        run: |
+          (pnpm start:api > /tmp/server.log 2>&1 & echo $! > /tmp/server.pid)
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3100/health >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:3100/health >/dev/null || { cat /tmp/server.log; exit 1; }
+          REQUESTS=100 CONCURRENCY=10 node scripts/load-smoke.mjs || { cat /tmp/server.log; exit 1; }
+          kill $(cat /tmp/server.pid) 2>/dev/null || true
       - name: SDK build and tests
         working-directory: agents/sdk/typescript
         run: pnpm install --frozen-lockfile --ignore-workspace && pnpm build && pnpm test
