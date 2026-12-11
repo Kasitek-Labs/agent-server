@@ -300,6 +300,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     } catch (cause) {
       throw new Error(
         `ENGINE_TENANTS_JSON is not valid JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
       );
     }
     engines = z.record(z.string(), engineSchema).parse(rawEngines);
