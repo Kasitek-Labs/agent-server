@@ -194,9 +194,9 @@ async function readUiAsset(name: string): Promise<string> {
   throw new Error(`UI asset not found: ${name}`);
 }
 
-function uiError(reply: FastifyReply, status: number, code: string, message: string): { error: { code: string; message: string } } {
+function uiError(reply: FastifyReply, status: number, code: string, message: string): { error: { code: string; message: string; requestId: string } } {
   reply.code(status);
-  return { error: { code, message } };
+  return { error: { code, message, requestId: reply.request.id } };
 }
 
 function parseApiKeyExpiry(value: string | undefined): Date | undefined {
@@ -337,7 +337,7 @@ async function audit(
 async function requireAuth(request: FastifyRequest, reply: FastifyReply): Promise<void> {
   const auth = await authenticate((request.server as unknown as { db: Database }).db, request.headers.authorization);
   if (!auth) {
-    reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required" } });
+    reply.code(401).send({ error: { code: "UNAUTHORIZED", message: "A valid bearer API key is required", requestId: request.id } });
     return;
   }
   request.auth = auth;
@@ -505,9 +505,18 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         message:
           process.env.NODE_ENV === "production"
             ? "Internal server error"
-            : error instanceof Error
-              ? error.message
-              : String(error),
+            : redactSecrets(error instanceof Error ? error.message : String(error)),
+        requestId: request.id,
+      },
+    });
+  });
+  // Uniform envelope for unmatched routes (Fastify's default 404 is not
+  // shaped like our other errors).
+  app.setNotFoundHandler((request, reply) => {
+    reply.code(404).send({
+      error: {
+        code: "NOT_FOUND",
+        message: `Route ${request.method} ${request.url} not found`,
         requestId: request.id,
       },
     });
