@@ -92,7 +92,7 @@ jobs:
             psql "$BASE_URL" -v ON_ERROR_STOP=1 -c "create database $RESTORE_DB" >/dev/null
             pg_dump "$DATABASE_URL" --no-owner --no-acl > /tmp/agent-server-backup.sql
             psql "$RESTORE_URL" -v ON_ERROR_STOP=1 < /tmp/agent-server-backup.sql >/dev/null
-            COUNT=$(psql "$RESTORE_URL" -tAc "select count(*) from information_schema.tables where table_schema = 'public';")
+            COUNT=$(psql "$RESTORE_URL" -tAc "select count(*) from pg_tables where schemaname = current_schema();")
             echo "backup_restore_ok tables=$COUNT"
           '
       - name: Load smoke
