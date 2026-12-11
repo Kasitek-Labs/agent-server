@@ -28,7 +28,7 @@ jobs:
         with:
           repository: Kasitek-Labs/execution
           path: execution
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: execution
@@ -132,7 +132,7 @@ jobs:
         with:
           repository: Kasitek-Labs/execution
           path: execution
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: execution
